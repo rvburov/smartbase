@@ -1,6 +1,5 @@
 using SmartBase.Extensions.AssemblyCalc;
 using SmartBase.Extensions.Automations;
-using SmartBase.Extensions.DocRegistry;
 using SmartBase.Extensions.DocsCollection;
 using SmartBase.Extensions.PdfAnalyzer;
 using SmartBase.Extensions.PdfWatermark;
@@ -24,7 +23,6 @@ public static class ExtensionRegistry
         new PdfAnalyzerExtension(),
         new DocsCollectionExtension(),
         new TimeCollectorExtension(),
-        new DocRegistryExtension(),
         new PdfWatermarkExtension(),
         new AutomationsExtension(),
     ];

@@ -296,4 +296,4 @@ dotnet run --project Tests/Extensions/PdfWatermark/Ui
 
 ## Связанные документы
 
-[[overview]], [[doc-registry]], [[pdf-analyzer]], [[../../testing/extension-tests]]
+[[overview]], [[pdf-analyzer]], [[../../testing/extension-tests]]

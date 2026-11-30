@@ -47,7 +47,7 @@ grep -rl ExtensionsShared Tests/Extensions
 
 | Набор | Что глобально |
 |---|---|
-| `DocsCollection`, `TimeCollector`, `DocRegistry` | `SqliteConnection.ClearAllPools()` при уборке файловой БД + регистрация текущего пользователя через статику `CurrentUser` |
+| `DocsCollection`, `TimeCollector` | `SqliteConnection.ClearAllPools()` при уборке файловой БД + регистрация текущего пользователя через статику `CurrentUser` |
 | `Registry` | `AppSettings.AttachStore` — статическое поле |
 
 Остальные наборы чистые либо работают в своих временных папках, и параллельность им на пользу —

@@ -14,6 +14,9 @@
 После исправлений последние результаты всех 24 нагрузочных вариантов успешны;
 [сводка повторных прогонов](#нагрузка-после-исправлений-26102026) отделена от исходных падений.
 
+С 30.11.2026 «Регистрация КД» удалена из программы. Прежние результаты с этим расширением
+сохранены как история проверок.
+
 ## Текущее состояние после исправлений
 
 Последний полный `Integration`: **2200 случаев, 2194 PASS, 0 FAIL, 6 известных пропусков**.
@@ -227,14 +230,12 @@
 | Анализ PDF (`PdfAnalyzer`) | `PdfAnalyzerEngineTests`, `PdfAnalyzerRunTests`, `DocumentCodes*Tests`, `PdfStandSmokeTests` | Есть 8 независимых PDF/отчетов с разбором результата; общий изменяемый вход и отмена отдельно | `./Tests/run-extensions.sh PdfAnalyzer` |
 | Сборка документов (`DocsCollection`) | `DocsCollectionScanTests`, `DocsCollectionShellTests`, `DocsCollectionFillTests`, `DocsCollectionVolumeTests` | Есть 8 обходов/заполнений собственных коллекций и сохранность файлов; меняющийся общий каталог отдельно | `./Tests/run-extensions.sh DocsCollection` |
 | Сбор времени (`TimeCollector`) | `TimeCollectorEngineTests`, `TimeCollectorRunTests`, `TimeCollectionWriterTests`, `OperationColumnsTests` | Есть 8 независимых книг, номера/строки результата и SHA-256 входов; общий выходной файл отдельно | `./Tests/run-extensions.sh TimeCollector` |
-| Реестр документов (`DocRegistry`) | `DocRegistrarTests`, `RegistryFileTests`, `MessageRegistrationTests`, `RegisterMessageActionTests`, `ScenarioRunTests` и другие | Есть 8 независимых журналов и 8 регистраторов одной серии (001–008); занятый явный ключ проверяется отдельно; kill/recovery журнала отдельно | `./Tests/run-extensions.sh DocRegistry` |
 | Маркировка PDF (`PdfWatermark`) | `PdfWatermarkEngineTests`, `WatermarkStampTests`, `IssueJournalTests`, `CopyNumberTests`, `PdfStandSmokeTests` | Есть 8 независимых маркировок, 8 выдач общего документа и устаревшие снимки журнала с проверкой уникальности; kill/recovery и отказ выхода отдельно | `./Tests/run-extensions.sh PdfWatermark` |
 | Автоматизации (`Automations`) | `SumByKeyTests`, `SheetActionTests`, `AutomationRegistryTests` | Есть 8 вызовов общих stateless SumByKey/SheetAction с независимыми книгами; общий целевой файл отдельно | `./Tests/run-extensions.sh Automations` |
 
-Всего в девяти `ConcurrentEngineTests` определено 13 случаев: девять независимых нагрузок
-и четыре проверки общих журналов/ключей. Повторная ручная регистрация документа или
-повторная выдача копии сами по себе не являются идемпотентной транспортной доставкой:
-DocRegistry и PdfWatermark вправе выдать следующий номер. Повтор Inbox с тем же MessageId
+Всего в восьми `ConcurrentEngineTests` определено 10 случаев. Восемь проверяют независимые
+нагрузки, два — общие журналы и ключи. Повторная выдача копии сама по себе допускает
+следующий номер в PdfWatermark. Повтор Inbox с тем же MessageId
 проверяется отдельно по его контракту квитанций.
 
 Контракт регистрации, действий и настроек всех расширений проверяет отдельный набор

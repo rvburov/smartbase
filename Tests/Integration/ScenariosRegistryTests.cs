@@ -109,6 +109,7 @@ public sealed class ScenariosRegistryTests
         {
             int id;
 
+            // Исторический Id удаленного расширения: старые сценарии сохраняются целиком.
             var step = ScenarioStep.OfAction("doc-registry", "register", 3, 7,
                                              new Dictionary<string, string>
                                              {
