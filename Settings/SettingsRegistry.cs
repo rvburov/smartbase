@@ -23,7 +23,6 @@ public static class SettingsRegistry
         new("notes",      "Заметки",                   "IconNotebook"),
         new("library",    "Библиотека документов",     "IconBook"),
         new("extensions", "Расширения",                "IconBlocks"),
-        new("integrations", "Интеграции",              "IconWorkflow"),
         new("shortcuts",  "Сочетания клавиш",          "IconKeyboard"),
         new("guide",      "Инструкция пользователя",   "IconBook"),
         new("logs",       "Диагностика",               "IconCode"),

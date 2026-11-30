@@ -212,33 +212,6 @@ public partial class App : Application
         // Настройки приложения хранятся в app.db.
         AppSettings.AttachStore(registry);
 
-        // Рабочий журнал результатов обмена. Его недоступность не останавливает интеграции.
-        try
-        {
-            var journal = new Database.RunJournal(AppSettings.RunJournalPath);
-            journal.Trim();   // уборка раз в запуск: расти файлу незачем
-            Database.RunJournal.Attach(journal);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Журнал обмена не открылся: {Path:l}", AppSettings.RunJournalPath);
-        }
-
-        // Память о повторах входящего канала — рядом с рабочим журналом, в том же файле.
-        // Ее сбой прием не останавливает: повтор в худшем случае обновит те же записи теми
-        // же значениями, а отказать из-за недоступной памяти значило бы остановить обмен.
-        try
-        {
-            var replies = new Database.IngressReplies(AppSettings.RunJournalPath);
-            replies.Forget(DateTimeOffset.Now);   // уборка раз в запуск, как у журнала
-            Database.IngressReplies.Attach(replies);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Память о повторах приема не открылась: {Path:l}",
-                        AppSettings.RunJournalPath);
-        }
-
         // Автозапуск: сверяем запись в системе с настройкой — вернуть пропавшую (переустановка,
         // чистилка автозагрузки), переписать устаревшую (сменилась папка установки; у версий до
         // 1.0.5 в команде оставался --background), снять лишнюю. Именно здесь, а не в Program:
@@ -275,7 +248,7 @@ public partial class App : Application
         return registry;
     }
 
-    /// <summary>UI-часть подготовки: проверки описателей расширений и автоматизаций, уборка их
+    /// <summary>UI-часть подготовки: проверки описателей расширений, уборка их
     /// настроек, размер шрифта, высота строк конструктора и масштаб — все, что пишет в ресурсы
     /// приложения, — на UI-потоке до построения окна.</summary>
     private static void PrepareUi(DatabaseRegistry registry)
@@ -283,10 +256,6 @@ public partial class App : Application
         // Расширения: Id — ключ и строки сайдбара, и группы настроек «ext.<Id>.…»,
         // поэтому тезки недопустимы (проверка падает с явным сообщением).
         Extensions.ExtensionRegistry.EnsureUniqueIds();
-
-        // Автоматизации находятся по сборке, а их ключ хранится в шаге сценария: тезки
-        // означали бы шаг, выполняющий не то, что настроили.
-        Extensions.Automations.AutomationRegistry.EnsureUniqueKeys();
 
         // Убрать настройки расширений, которых в сборке больше нет: удалили папку
         // расширения и строку реестра — при первом же запуске уходят и его строки из

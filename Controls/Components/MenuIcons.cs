@@ -103,11 +103,8 @@ public static class MenuIcons
     /// </summary>
     public static Control ActionsHeader() => Header(Play, "Действия");
 
-    /// <summary>
-    /// Пункт, приехавший из интеграций, — та же иконка, что у раздела «Интеграции» в настройках:
-    /// человек должен узнать, где это настраивается, не читая текста.
-    /// </summary>
-    public static Control IntegrationHeader(string text) => Header(Workflow, text);
+    /// <summary>Пункт дополнительного действия над данными.</summary>
+    public static Control ActionHeader(string text) => Header(Workflow, text);
 
     /// <summary>
     /// Пункт без иконки, но с ее отступом — чтобы текст стоял в одну линию с соседями по меню.

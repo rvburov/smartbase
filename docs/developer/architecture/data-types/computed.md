@@ -14,8 +14,6 @@
   — общая SQL-проекция аудита для фильтра, счетчиков, списка значений и сортировки.
 - [ConstructorRepository.cs](../../../../Database/Repositories/ConstructorRepository.cs) —
   подключение проекции к фильтрам и потоковой выгрузке таблицы.
-- [ConstructorRepository.ApiRead.cs](../../../../Database/Repositories/ConstructorRepository.ApiRead.cs)
-  — значения выбранных полей в чтении через API.
 - [ColumnSort](../../../../Core/Models/ColumnSort.cs) — ключ времени с учетом смещения и долей секунды.
 
 ## Как работает

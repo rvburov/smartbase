@@ -31,7 +31,6 @@
 //   --only sidebarops — раскладка строк боковой панели после сворачивания баз, подключения базы,
 //   переноса коллекции в группу и обратно, удаления коллекции.
 //   --only sidebarfilter — самостоятельная проверка фильтра баз календаря/задач/библиотеки на малых БД.
-//   --only integrationdownload [--out DIR] — окна получения файла и правки сценария на стендовых настройках.
 //   --only libraryops — чужая правка до открытой ленты библиотеки: документ соседа появляется без
 //   перезахода, с чипом и в подвале; о прежних файлах диск не спрашивается; правки подряд
 //   сливаются в одно перечитывание. Затем сбои: кеш не принимает запись — чтение срывается
@@ -76,7 +75,6 @@ var detailMs = double.Parse(Arg("--detail") ?? "1000");   // пауза не к�
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 if (only == "sidebarfilter") return SidebarFilterChecks.Run();
-if (only == "integrationdownload") return IntegrationDownloadChecks.Run(Arg("--out"));
 
 // Настоящий старт App (сплэш, фоновая подготовка, окно) без экрана — --only app. Папку данных
 // отладочная сборка берет рядом с ближайшей меткой SmartBase.csproj вверх от программы
@@ -265,7 +263,7 @@ if (only == "frames") dbSet = "main";
 
 // ── Папка данных стенда ──────────────────────────────────────────────────────
 Directory.CreateDirectory(runDir);
-foreach (var name in new[] { "app.db", "main.db", "integrations.db", DocTextIndex.FileName })
+foreach (var name in new[] { "app.db", "main.db", DocTextIndex.FileName })
     foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
         if (File.Exists(Path.Combine(runDir, name + suffix))) File.Delete(Path.Combine(runDir, name + suffix));
 var mainPath   = Path.Combine(runDir, "main.db");

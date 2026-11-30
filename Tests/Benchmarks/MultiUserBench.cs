@@ -23,7 +23,7 @@ internal static class MultiUserBench
         {
             Console.Error.WriteLine(ex.Message);
             Console.Error.WriteLine("multiuser --provider sqlite|postgres [--profile wal|shared] " +
-                "[--scenario lifecycle|hotcell|rollback|planning|library|integrations|access|structure] [--clients 1000] [--rounds 1] " +
+                "[--scenario lifecycle|hotcell|rollback|planning|library|access|structure] [--clients 1000] [--rounds 1] " +
                 "[--timeout-seconds 180] [--p95-ms N] [--out НОВАЯ_ПАПКА]");
             return 2;
         }
@@ -46,7 +46,6 @@ internal static class MultiUserBench
             {
                 "planning" => MultiUserPlanningScenario.Create(fixture),
                 "library" => MultiUserLibraryScenario.Create(fixture),
-                "integrations" => MultiUserIntegrationScenario.Create(fixture),
                 "access" => MultiUserAccessScenario.Create(fixture),
                 "structure" => MultiUserStructureScenario.Create(fixture),
                 _ => (IMultiUserScenario?)null,
@@ -319,8 +318,8 @@ internal sealed record MultiUserOptions(string Provider, string Profile, string 
         if (provider is not ("sqlite" or "postgres")) throw new ArgumentException("--provider: sqlite или postgres");
         if (provider == "sqlite" ? profile is not ("wal" or "shared") : profile != "server")
             throw new ArgumentException("--profile: wal/shared только для SQLite; у PostgreSQL профиль server");
-        if (scenario is not ("lifecycle" or "hotcell" or "rollback" or "planning" or "library" or "integrations" or "access" or "structure"))
-            throw new ArgumentException("--scenario: lifecycle, hotcell, rollback, planning, library, integrations, access или structure");
+        if (scenario is not ("lifecycle" or "hotcell" or "rollback" or "planning" or "library" or "access" or "structure"))
+            throw new ArgumentException("--scenario: lifecycle, hotcell, rollback, planning, library, access или structure");
         double? p95 = null;
         if (values.TryGetValue("--p95-ms", out var threshold))
         {

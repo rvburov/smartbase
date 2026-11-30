@@ -14,14 +14,8 @@ public enum SecretState
 /// сделать.</summary>
 public enum SecretKind
 {
-    /// <summary>Секрет соединения интеграции: токен или пароль сторонней программы.</summary>
-    Connection,
-
-    /// <summary>Токен-робот: им сторонняя программа стучится к нам.</summary>
-    RobotToken,
-
     /// <summary>Пароль базы данных — им человек допускает себя сам.</summary>
-    DatabasePassword,
+    DatabasePassword = 2,
 
     /// <summary>Пароль подключения к серверу PostgreSQL.</summary>
     PgPassword,
@@ -46,7 +40,7 @@ public enum SecretTone
 }
 
 /// <summary>
-/// Строка менеджера паролей (docs/ROADMAP-API.md, шаг 16).
+/// Строка менеджера паролей .
 /// </summary>
 /// <param name="Kind">Род секрета.</param>
 /// <param name="Id">Ключ того, к чему секрет относится: соединения, токена или базы (у пароля базы
@@ -100,78 +94,20 @@ public sealed record InventoryDatabase(int             Id,
                                        bool            PasswordAccessEnabled,
                                        DateTimeOffset? LastPasswordUnlock);
 
-/// <summary>Соединение интеграции: есть ли секрет и когда им последний раз подписали запрос.</summary>
-/// <param name="LastRun">Последний запуск любого запроса этого соединения — он же последнее
-/// пользование секретом: секрет подписывает каждый из них, и отдельной отметки ему не надо.</param>
-public sealed record InventoryConnection(int             Id,
-                                         string          Name,
-                                         string          Address,
-                                         bool            HasSecret,
-                                         DateTimeOffset? LastRun);
-
-/// <summary>Токен входящего канала.</summary>
-/// <param name="DbId">База, в которую токену разрешено писать.</param>
-public sealed record InventoryToken(int             Id,
-                                    string          Name,
-                                    int             DbId,
-                                    bool            Enabled,
-                                    DateTimeOffset? Created,
-                                    DateTimeOffset? Used);
-
 /// <summary>Все, из чего складывается опись.</summary>
 /// <param name="Databases">ОТКРЫТЫЕ базы: у закрытой, недоступной или сжимаемой читать нечего,
 /// и в описи ее нет вовсе.</param>
-/// <param name="IntegrationsAllowed">Разрешена ли человеку настройка обмена — право
-/// <see cref="SmartBase.Core.Models.PermAction.IntegrationsSetup"/> во ВСЕХ допущенных базах, то
-/// самое, которым проверяются кнопки этих строк и экраны раздела «Интеграции».</param>
-public sealed record InventoryFacts(IReadOnlyList<InventoryDatabase>   Databases,
-                                    IReadOnlyList<InventoryConnection> Connections,
-                                    IReadOnlyList<InventoryToken>      Tokens,
-                                    bool                               IntegrationsAllowed);
+public sealed record InventoryFacts(IReadOnlyList<InventoryDatabase> Databases);
 
 /// <summary>Итог описи.</summary>
 /// <param name="Admin">Текущий пользователь — администратор хотя бы одной открытой базы. Ложь —
 /// экран показывает одну строку-заглушку (<see cref="SecretsInventory.NoAccessTitle"/>).</param>
-/// <param name="Integrations">В описи есть то, что заводит меню «Добавить пароль»: соединения и
-/// токены. Ложь — меню прячут целиком: оба его пункта уперлись бы в отказ.</param>
 /// <param name="Entries">Строки по порядку показа.</param>
 public sealed record InventoryListing(bool                       Admin,
-                                      bool                       Integrations,
                                       IReadOnlyList<SecretEntry> Entries);
 
-/// <summary>
-/// Опись секретов машины — «что где заведено», а не просмотрщик паролей
-/// (docs/ROADMAP-API.md, шаг 16).
-///
-/// <b>Зачем она вообще.</b> Секреты заводятся в четырех разных местах: соединение интеграции, токен
-/// робота, пароль базы, пароль сервера PostgreSQL. Заводят их в разное
-/// время и разные люди, а спрашивают потом одним вопросом — «что у нас тут заведено и что из
-/// этого давно мертво». Опись отвечает на него одним списком.
-///
-/// <b>Кто что видит.</b> Пароли видит и меняет администратор, и границ у описи две. Первая по
-/// базе: пароль базы и пароль ее сервера — только ее администратору. Вторая по праву на обмен:
-/// соединения и токены роботов показываются, только если человеку разрешена
-/// настройка интеграций (<see cref="InventoryFacts.IntegrationsAllowed"/>) — тем же правом
-/// проверяются кнопки этих строк, и показывать то, чего трогать нельзя, значит дразнить, а не
-/// защищать. Токену вдобавок нужно админство его базы. Закрытых баз в описи нет: пароль базы лежит
-/// внутри ее файла, у закрытой читать его негде, а строка «неизвестно» ничего не дает тому, кто
-/// пришел что-то поменять. Человек без админства видит одну строку с объяснением — пустой экран
-/// читался бы как поломка.
-///
-/// <b>В списке все МЕСТА, а не только заполненные.</b> Вопрос «где я поставил пароль, а где нет»
-/// — ровно тот, ради которого опись и заводят: место без пароля стоит в списке наравне с
-/// остальными и отмечено словами (<see cref="SecretState.NotSet"/>).
-///
-/// <b>Главная польза — мертвые секреты.</b> Секрет, которым три месяца не пользовались, это не
-/// бездействующая настройка, а открытая дверь (<see cref="Stale"/>). Такие строки наверху.
-///
-/// <b>Чего опись не делает.</b> Она не показывает значения — ни одного. Секрет соединения можно
-/// заменить или удалить, но не прочитать. От токенов и паролей баз хранится один отпечаток: это
-/// устройство хранения, а не ограничение экрана.
-///
-/// Сборка описи — чистая функция от уже прочитанных данных (<see cref="Build"/>): она не ходит ни
-/// в базу, ни в хранилище ОС. Так правила проверяются тестами, а не глазами на живом экране.
-/// </summary>
+/// <summary>Опись паролей открытых баз и серверов PostgreSQL. Доступна администратору
+/// соответствующей базы; значения паролей не показывает.</summary>
 public static class SecretsInventory
 {
     /// <summary>
@@ -188,9 +124,8 @@ public static class SecretsInventory
     /// базу у коллеги, должен понять, почему здесь пусто, а не искать настройку видимости.
     /// </summary>
     public const string NoAccessText =
-        "Пароли видит и меняет только администратор. Пароль базы данных, пароль ее сервера "
-        + "PostgreSQL и токены роботов этой базы доступны администратору самой базы. Соединения "
-        + "со сторонними программами доступны тому, кому разрешена настройка интеграций. "
+        "Пароли видит и меняет только администратор. Пароль базы данных и пароль подключения "
+        + "к PostgreSQL доступны администратору этой базы. "
         + "Вы не администратор ни одной из открытых баз данных.";
 
     // ── Опись ─────────────────────────────────────────────────────────────────
@@ -203,7 +138,7 @@ public static class SecretsInventory
     {
         var admins = facts.Databases.Where(d => d.IsAdmin).ToList();
 
-        if (admins.Count == 0) return new InventoryListing(false, false, []);
+        if (admins.Count == 0) return new InventoryListing(false, []);
 
         var entries = new List<SecretEntry>();
 
@@ -214,24 +149,7 @@ public static class SecretsInventory
             if (database.IsPostgres) entries.Add(ServerPassword(database));
         }
 
-        // Соединения и токены общие на машину, и порог у них общий: право
-        // «Интеграции: настройка» во всех допущенных базах. Тем же правом проверяются кнопки этих
-        // строк и весь раздел «Интеграции» — одно правило вместо двух. Разъедься они, и человек
-        // видел бы ровно то, чего ему делать нельзя, а администратор соседней базы не мог бы
-        // закрыть ему обмен целиком: открыл бы ту базу, где право осталось.
-        if (facts.IntegrationsAllowed)
-        {
-            foreach (var connection in facts.Connections)
-                entries.Add(Connection(connection, now));
-
-            // Токен — только базы, которую человек администрирует: права роботу выдает ее
-            // администратор, и чужой токен ему здесь нечем ни настроить, ни отозвать осмысленно.
-            foreach (var token in facts.Tokens)
-                if (admins.FirstOrDefault(d => d.Id == token.DbId) is { } owner)
-                    entries.Add(RobotToken(token, owner.Name, now));
-        }
-
-        return new InventoryListing(true, facts.IntegrationsAllowed, Ordered(entries, now));
+        return new InventoryListing(true, Ordered(entries, now));
     }
 
     /// <summary>
@@ -326,63 +244,6 @@ public static class SecretsInventory
             ServerOf(database.PgHost, database.PgPort, database.PgDatabase),
             database.HasServerPassword ? SecretState.Set : SecretState.NotSet,
             Since: null, Watched: false);
-
-    /// <summary>
-    /// Секрет соединения: им подписывается каждый запрос, поэтому он «давно не нужен», если запросов
-    /// через соединение давно не было. Значение не показывается — его заменяют или удаляют.
-    /// </summary>
-    private static SecretEntry Connection(InventoryConnection connection, DateTimeOffset now)
-    {
-        var entry = new SecretEntry(
-            SecretKind.Connection,
-            connection.Id,
-            $"Соединение «{connection.Name}»",
-            "", SecretTone.Muted,
-            "Настройка: «Настройки → Интеграции → Соединения»",
-            connection.Address.Length > 0 ? connection.Address : "адрес не указан",
-            connection.HasSecret ? SecretState.Set : SecretState.NotSet,
-            connection.LastRun,
-            Watched:    connection.HasSecret);
-
-        if (!connection.HasSecret)
-            return entry with { Status = "не установлен" };
-
-        var stale = Stale(entry, now);
-
-        return entry with
-        {
-            Status = stale ? "давно не нужен" : "установлен",
-            Tone   = ToneOf(SecretState.Set, stale),
-        };
-    }
-
-    /// <summary>
-    /// Токен-робот. Не показывается никогда: от него хранится один отпечаток. Выключенный токен
-    /// дверь не открывает, и «давно не нужным» не считается — его выключили нарочно.
-    /// </summary>
-    private static SecretEntry RobotToken(InventoryToken token, string database, DateTimeOffset now)
-    {
-        var entry = new SecretEntry(
-            SecretKind.RobotToken,
-            token.Id,
-            $"Токен «{token.Name}»",
-            "", SecretTone.Muted,
-            "Выдача и отзыв: «Настройки → Интеграции → Доступ извне»",
-            $"база «{database}»",
-            SecretState.Set,
-            // Ни разу не использованный токен отсчитывает простой от выдачи: выданный вчера еще
-            // не мертв, а выданный полгода назад и ни разу не пришедший — да.
-            token.Used ?? token.Created,
-            Watched:    token.Enabled);
-
-        var stale = Stale(entry, now);
-
-        return entry with
-        {
-            Status = !token.Enabled ? "выключен" : stale ? "давно не нужен" : "установлен",
-            Tone   = ToneOf(SecretState.Set, stale),
-        };
-    }
 
     // ── Порядок ───────────────────────────────────────────────────────────────
 

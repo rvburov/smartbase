@@ -1526,7 +1526,7 @@ Avalonia 11.2.3» в таблице, переключатель разработ
 Обновлено на этапе 6а ✅: этот план (этап 6а, архитектура, стенды, решения),
 [theming.md](../../ui/theming.md) (стили приложения без `DataGrid`, ловушка цвета текста,
 приоритеты значений шаблона и стилей, полосы служебных таблиц), [scrolling.md](../../ui/scrolling.md),
-[profile.md](../../features/profile.md), [integrations/overview.md](../../features/integrations/overview.md),
+[profile.md](../../features/profile.md),
 [changelog.md](changelog.md), [overview.md](overview.md), [table.md](../../features/constructor/table.md)
 (пути к сетке), [benchmarks.md](../../testing/benchmarks.md), [Tests/README.md](../../../../Tests/README.md),
 [ROADMAP.md](../../../ROADMAP.md) (мера 9); комментарии в `Controls.axaml`, `Icons.axaml`,

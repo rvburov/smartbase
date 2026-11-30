@@ -6,13 +6,11 @@ using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Entities;
 using SmartBase.Database.Repositories;
-using SmartBase.Integrations;
 using SmartBase.Utils;
 
 namespace SmartBase.Tests.Integration;
 
 /// <summary>Аудит берется из заголовка записи во всех читающих путях, без EAV и чужой схемы.</summary>
-[Collection(EgressCollection.Name)]
 public sealed class AuditColumnQueryTests
 {
     private static readonly string[] Types = ["created_by", "updated_by", "created_at", "updated_at"];
@@ -196,137 +194,6 @@ public sealed class AuditColumnQueryTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repo.GetColumnValueTotalsAsync(collection, auditKey, ct: cancelled.Token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repo.GetFilteredRecordIdsAsync(collection,
             new Dictionary<string, HashSet<string>>(), false, auditKey, true, "created_at", cancelled.Token));
-    }
-
-    [SkippableTheory]
-    [InlineData("sqlite")]
-    [InlineData("postgres")]
-    public void Api_reads_exact_audit_snapshots(string provider)
-    {
-        using var data = new AuditData(provider);
-        var repo = data.Database.Repo;
-
-
-        var keys = new[] { data.Fields["updated_at"].ToString(), ConstructorRepository.ApiTitleKey, data.Fields["created_by"].ToString() };
-        var first = repo.ApiReadIsolated(data.Collection, keys, "", 0, 2);
-        Assert.Null(first.Trouble);
-        Assert.True(first.More);
-        Assert.Equal(data.Ids.Take(2), first.Rows.Select(r => r.Id));
-        for (var i = 0; i < 2; i++) Assert.Equal(
-            new[] { data.Raw[data.Ids[i]]["updated_at"], $"R{i + 1}", data.Raw[data.Ids[i]]["created_by"] }, first.Rows[i].Values);
-        var next = repo.ApiReadIsolated(data.Collection, keys, "", first.Rows[^1].Id, 2);
-        Assert.False(next.More);
-        Assert.Equal(data.Ids.Skip(2), next.Rows.Select(r => r.Id));
-
-
-
-    }
-
-    [SkippableTheory]
-    [InlineData("sqlite")]
-    [InlineData("postgres")]
-    public void Saved_outgoing_bindings_read_fresh_audit_for_all_and_selected_rows_after_type_change(string provider)
-    {
-        using var data = new AuditData(provider, auditFieldsAsText: true);
-        var repo = data.Database.Repo;
-        var root = Directory.CreateTempSubdirectory("sb_audit_outgoing_").FullName;
-        var appDb = Path.Combine(root, "app.db");
-        try
-        {
-
-
-            using var registry = DatabaseRegistry.Open(Path.Combine(root, "default.db"), appDb);
-            var cards = registry.Integrations;
-            var connection = cards.Save(IntegrationConnection.New() with
-                { Name = "Проверка аудита", Address = "https://api.example.test" });
-            var cases = new List<(IntegrationRequest Request, OutgoingBinding Binding, int[] Expected)>();
-
-            void Save(OutgoingBinding binding, int[] expected)
-            {
-                Assert.Empty(binding.Problems());
-                var request = cards.SaveRequest(IntegrationRequest.New() with
-                {
-                    ConnectionId = connection.Id, Name = $"Состав {cases.Count}",
-                    Method = RequestMethod.Post, Path = "/audit",
-                });
-                cards.SaveOutgoing(request.Id, binding);
-                Assert.Equal(JsonSerializer.Serialize(binding), JsonSerializer.Serialize(cards.Outgoing(request.Id)!));
-                cases.Add((request, binding, expected));
-            }
-
-            // Сохраняем обычные текстовые поля, доступные окну исходящей привязки.
-            // Имена и id сохраняются в app.db до штатной смены типа через UpdateField.
-            Assert.All(repo.GetFields(data.Collection), field => Assert.Equal("text", field.FieldType));
-            Save(new OutgoingBinding(data.Database.Manager.DbId, data.Collection,
-                [.. Types.Reverse().Select(type => new OutgoingField(data.Fields[type], type)),
-                 new OutgoingField(null, "title")]), data.Ids);
-            foreach (var type in Types)
-            {
-                var wanted = data.Raw[data.Ids[0]][type];
-                foreach (var test in new[] { ScenarioTest.Equals, ScenarioTest.NotEquals, ScenarioTest.Empty })
-                {
-                    var expected = data.Ids.Where(id => test switch
-                    {
-                        ScenarioTest.Equals => data.Raw[id][type] == wanted,
-                        ScenarioTest.NotEquals => data.Raw[id][type] != wanted,
-                        _ => data.Raw[id][type] == "",
-                    }).ToArray();
-                    // Поле условия не входит в исходящий состав: оно читается как extra.
-                    Save(new OutgoingBinding(data.Database.Manager.DbId, data.Collection,
-                        [new OutgoingField(null, "title")], Conditions:
-                        [new ScenarioCondition(type, test, test == ScenarioTest.Empty ? "" : wanted)]), expected);
-                }
-            }
-            foreach (var field in repo.GetFields(data.Collection))
-            {
-                field.FieldType = Types.Single(type => data.Fields[type] == field.Id);
-                repo.UpdateField(field);
-            }
-
-            var foreign = SampleData.AddCollection(repo, "Другое выделение").Id!.Value;
-            var foreignId = SampleData.AddRecord(repo, foreign, "Чужая строка", 1).Id!.Value;
-            var selectedIds = data.Ids.Reverse().Append(foreignId).ToArray();
-            foreach (var scenario in cases)
-            {
-                // Сохраненная привязка не меняется от смены типа; реальный OutgoingSource
-                // перечитывает ее из app.db и проходит прежние проверки привязки и вывода данных.
-                Assert.Equal(JsonSerializer.Serialize(scenario.Binding), JsonSerializer.Serialize(cards.Outgoing(scenario.Request.Id)!));
-                var full = OutgoingSource.Build(cards, scenario.Request, [data.Database.Manager]);
-                var selected = OutgoingSource.Build(cards, scenario.Request, [data.Database.Manager], selectedIds);
-                Assert.Null(full.Trouble);
-                Assert.Null(selected.Trouble);
-                Assert.NotNull(full.Payload);
-                Assert.NotNull(selected.Payload);
-                foreach (var payload in new[] { full.Payload!, selected.Payload! })
-                {
-                    Assert.Equal(scenario.Expected.Length, payload.Rows);
-                    using var json = JsonDocument.Parse(payload.Body);
-                    var rows = json.RootElement.EnumerateArray().ToArray();
-                    Assert.Equal(scenario.Expected.Length, rows.Length);
-                    for (var index = 0; index < rows.Length; index++)
-                    {
-                        var id = scenario.Expected[index];
-                        Assert.Equal(scenario.Binding.Fields.Select(field => field.Name),
-                            rows[index].EnumerateObject().Select(property => property.Name));
-                        foreach (var field in scenario.Binding.Fields)
-                        {
-                            var expected = field.FieldId is int fid
-                                ? data.Raw[id][Types.Single(type => data.Fields[type] == fid)]
-                                : $"R{Array.IndexOf(data.Ids, id) + 1}";
-                            Assert.Equal(expected, rows[index].GetProperty(field.Name).GetString());
-                        }
-                    }
-                }
-                Assert.Equal(full.Payload!.Body, selected.Payload!.Body);
-            }
-        }
-        finally
-        {
-
-
-            TempDatabase.Cleanup(appDb);
-            Directory.Delete(root, recursive: true);
-        }
     }
 
     private static void Counts(IEnumerable<string> expected, IEnumerable<(string Value, int Count)> actual) =>

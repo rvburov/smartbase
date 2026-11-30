@@ -90,24 +90,6 @@ public partial class MainWindow : Window
         _changes     = new ChangePoller(workspace, _health);
         // Резервное копирование по расписанию (раздел «Настройки → Резервное копирование»).
         _backup      = new BackupService(workspace.Registry);
-        // Прием файлов из папки обмена по расписанию («Настройки → Интеграции → Прием»).
-        // Список баз передается вызываемым: потерянную базу монитор доступности размонтирует,
-        // и правило «база недоступна — не запускаемся» держится само.
-        _inbox       = new InboxService(GrantedDbs);
-        // Прием по сети («Настройки → Интеграции → Доступ извне»): режим и порт выбирает
-        // пользователь, отправитель предъявляет токен.
-        _ingress     = new IngressService(GrantedDbs, AppSettings.SystemDbPath);
-        // Сценарии по расписанию («Настройки → Интеграции»). Реестр сценариев лежит в app.db,
-        // базы передаются вызываемым списком, сообщения шага идут карточками в углу окна.
-        _scenarios   = new ScenarioService(workspace.Registry.Integrations, GrantedDbs,
-                                           SmartBase.Extensions.ExtensionRegistry.All,
-                                           Controls.Widgets.AppNotifications.Info);
-        // Потоки событий («Настройки → Интеграции → Потоки»): слушаются те, чьи события
-        // заводят включенные сценарии. Сценарий на событие запускает тот же исполнитель, что и
-        // по расписанию.
-        _streams     = new StreamService(workspace.Registry.Integrations, GrantedDbs,
-                                         SmartBase.Extensions.ExtensionRegistry.All,
-                                         Controls.Widgets.AppNotifications.Info);
         // Резолвер чужих баз для межбазовых связей (тип «relation» с TargetDbId>0).
         RelationDbResolver.Configure(workspace);
         ConfigureRelationChanges();
@@ -237,11 +219,6 @@ public partial class MainWindow : Window
             ShowModule("settings");
             SettingsSidebar.Select("backup");
         });
-        _inbox.Swept += run => _settingsView?.OnInboxSwept(run);
-        _ingress.Changed += () => Dispatcher.UIThread.Post(() => _settingsView?.OnIngressChanged());
-        _scenarios.Ran += (_, _) => _settingsView?.OnScenarioRan();
-        _streams.Ran     += (_, _) => _settingsView?.OnScenarioRan();
-        _streams.Changed += () => _settingsView?.OnStreamChanged();
         _mountQueue.MaintenanceFinished += (dbId, error) => Dispatcher.UIThread.Post(() =>
         {
             var name = _workspace.Registry.GetAll().FirstOrDefault(d => d.Id == dbId)?.Name ?? "";
@@ -257,30 +234,6 @@ public partial class MainWindow : Window
         // Допущенные БД — для окна «Расположение» записи (перенос в другую коллекцию/БД).
         ConstructorModule.SetDatabases(GrantedDbs());
 
-        // Точки вызова обмена в разделе данных. Охват задает МЕСТО: меню строки таблицы —
-        // выделенные записи, меню коллекции в сайдбаре — вся коллекция, кнопка в нижней полосе
-        // открытой записи — она одна.
-        ConstructorModule.AttachIntegrations(workspace.Registry.Integrations, GrantedDbs);
-
-        // Сайдбар: вся коллекция целиком, и потому здесь же ручные сценарии. Запускает их ТА ЖЕ
-        // служба, что ходит по расписанию, — вторая дорога не отвечала бы на вопрос «а что будет
-        // само».
-        ConstructorSidebar.DataActions = (dbId, collectionId) =>
-            Views.ConstructorDb.IntegrationActions.Build(
-                this, workspace.Registry.Integrations, GrantedDbs(),
-                (scenario, ct) => _scenarios.RunNowAsync(scenario, ct),
-                dbId, collectionId, scenarios: true);
-
-        // Панель записи: те же действия, но над одной показанной записью. Ноль вместо базы
-        // означает «текущая» — панель могла быть открыта и межбазовым переходом, и тогда база
-        // записи и база приложения РАЗНЫЕ.
-        RecordPanel.DataActions = (dbId, collectionId) =>
-            Views.ConstructorDb.IntegrationActions.Build(
-                this, workspace.Registry.Integrations, GrantedDbs(), scenarioRun: null,
-                dbId > 0 ? dbId : _currentConstructorDbId, collectionId, scenarios: false);
-
-        // Боковые панели: календарь — только допущенные БД; конструктор — все смонтированные
-        // (недопущенные показываются замком, клик по замку — запрос доступа).
         CalendarSidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Calendar);
         TasksSidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Tasks);
         LibrarySidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Library);
@@ -544,17 +497,6 @@ public partial class MainWindow : Window
             _notifications.Start();
             // Резервное копирование: таймер расписаний + догон пропущенной копии первым тиком.
             _backup.Start();
-            // Прием файлов: таймер обхода папки обмена (сам разбор — только если включен).
-            _inbox.Start();
-            // Прием по сети: открыть порт, если его включали. Выключенный прием — состояние по
-            // умолчанию, и тогда здесь не происходит ничего.
-            _ingress.Apply();
-            // Сценарии: таймер расписаний. Выключенный сценарий не трогается, а тот, кому что-то
-            // мешает, пропускает тик молча и догонит пропущенное, когда помеха уйдет.
-            _scenarios.Start();
-            // Потоки событий: открыть те, чьи события заводят включенные сценарии. Нет таких —
-            // здесь не происходит ничего.
-            _streams.Start();
             // Календарь и «Задачи» — построить скрытыми в простое (MainWindow.Sections.cs).
             _ = PrebuildSectionsWhenIdleAsync();
 
@@ -627,20 +569,12 @@ public partial class MainWindow : Window
             _mountQueue.Dispose();
             _notifications.Dispose();
             _backup.Dispose();
-            _inbox.Dispose();
-            _ingress.Dispose();
-            _scenarios.Dispose();
-            _streams.Dispose();
             _watchdog.Dispose();
         };
     }
 
     private readonly UiWatchdog _watchdog;
     private readonly BackupService _backup;
-    private readonly InboxService  _inbox;
-    private readonly IngressService _ingress;
-    private readonly ScenarioService _scenarios;
-    private readonly StreamService   _streams;
 
     // Человеческое имя раздела для записей о медленном открытии.
     private static string ModuleTitle(string module) => module switch
@@ -1879,7 +1813,7 @@ public partial class MainWindow : Window
         // Пишем всегда, а не только при включенном восстановлении: настройку могут включить
         // позже, и тогда программа должна знать, куда возвращаться. Ноль здесь означает «база
         // приложения», и внутри сеанса этого хватает, но значение переживает перезапуск —
-        // записываем НАСТОЯЩИЙ id базы (как DataActions выше), иначе после старта с другой
+        // записываем НАСТОЯЩИЙ id базы (как при открытии записи), иначе после старта с другой
         // активной базой мы открыли бы запись с тем же номером из чужой базы.
         AppSettings.SaveConstructorLastRecord(dbId > 0 ? RelationDbResolver.RegistryIdFor(repo) : _currentConstructorDbId, recordId);
         ApplyColumns();

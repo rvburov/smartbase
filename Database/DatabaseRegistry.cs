@@ -18,14 +18,7 @@ public sealed class DatabaseRegistry : IDisposable, ISettingsDatabase
     {
         _db = db;
         IsFreshInstall = freshInstall;
-        Integrations   = new IntegrationsRegistry(db);
     }
-
-    /// <summary>
-    /// Соединения интеграций — они тоже живут в app.db и потому открываются вместе с реестром,
-    /// на том же контексте: второе подключение к app.db не нужно ни одному из них.
-    /// </summary>
-    public IntegrationsRegistry Integrations { get; }
 
     /// <summary>
     /// Чистая установка: до этого запуска у приложения не было НИ ОДНОЙ базы данных —
@@ -45,7 +38,6 @@ public sealed class DatabaseRegistry : IDisposable, ISettingsDatabase
         db.Database.EnsureCreated();   // создает app.db и таблицы, если их нет; существующие данные не трогает
         EnsureSettingsTable(db);       // app_settings могло не быть в старых app.db (EnsureCreated ее не достроит)
         EnsurePgColumns(db);           // Pg*-колонки реестра появились позже — достраиваем аддитивно
-        EnsureIntegrationTables(db);   // соединения интеграций появились позже — по тому же правилу
         db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");  // WAL: параллельные чтения во время записи
         // Самолечение раздутого app.db: реестр и настройки крошечные, раздуться нечему,
         // но для полноты — если файл вдруг раздулся свободными страницами, разово ужимаем.
@@ -90,77 +82,6 @@ public sealed class DatabaseRegistry : IDisposable, ISettingsDatabase
             "CREATE TABLE IF NOT EXISTS \"app_settings\" (" +
             "\"Key\" TEXT NOT NULL CONSTRAINT \"PK_app_settings\" PRIMARY KEY, " +
             "\"Value\" TEXT NOT NULL);");
-
-    // Таблицы интеграций появились позже: в существующих app.db их нет, а EnsureCreated()
-    // достраивать схему не умеет. Правило то же, что и у остальных: только аддитивно.
-    private static void EnsureIntegrationTables(SystemDbContext db)
-    {
-        db.Database.ExecuteSqlRaw(
-            "CREATE TABLE IF NOT EXISTS \"integration_connections\" (" +
-            "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_integration_connections\" PRIMARY KEY AUTOINCREMENT, " +
-            "\"Name\" TEXT NOT NULL, " +
-            "\"Address\" TEXT NOT NULL, " +
-            "\"Auth\" TEXT NOT NULL, " +
-            "\"AuthName\" TEXT NULL, " +
-            "\"Secret\" TEXT NULL, " +
-            "\"HeadersJson\" TEXT NULL, " +
-            "\"TimeoutSeconds\" INTEGER NOT NULL, " +
-            "\"Retries\" INTEGER NOT NULL);");
-
-        db.Database.ExecuteSqlRaw(
-            "CREATE TABLE IF NOT EXISTS \"integration_requests\" (" +
-            "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_integration_requests\" PRIMARY KEY AUTOINCREMENT, " +
-            "\"Name\" TEXT NOT NULL, " +
-            "\"ConnectionId\" INTEGER NOT NULL, " +
-            "\"Method\" TEXT NOT NULL, " +
-            "\"Path\" TEXT NOT NULL, " +
-            "\"HeadersJson\" TEXT NULL, " +
-            "\"Body\" TEXT NULL, " +
-            "\"Paging\" TEXT NOT NULL, " +
-            "\"PagingField\" TEXT NULL, " +
-            "\"ItemsPath\" TEXT NULL, " +
-            "\"BindingJson\" TEXT NULL, " +
-            "\"OutgoingJson\" TEXT NULL, " +
-            "\"LastRunAt\" TEXT NULL);");
-
-        // Привязки и отметка о последнем запуске появились позже самой таблицы: в app.db,
-        // созданных до них, этих колонок нет, а CREATE IF NOT EXISTS существующую таблицу не
-        // достраивает. Правило то же, что у остальных, — только аддитивно.
-        AddColumns(db, "integration_requests",
-                   [("BindingJson", "TEXT"), ("OutgoingJson", "TEXT"), ("LastRunAt", "TEXT")]);
-
-        db.Database.ExecuteSqlRaw(
-            "CREATE TABLE IF NOT EXISTS \"integration_scenarios\" (" +
-            "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_integration_scenarios\" PRIMARY KEY AUTOINCREMENT, " +
-            "\"Name\" TEXT NOT NULL, " +
-            "\"Enabled\" INTEGER NOT NULL, " +
-            "\"Trigger\" TEXT NOT NULL, " +
-            "\"StepsJson\" TEXT NULL, " +
-            "\"LastRunAt\" TEXT NULL);");
-
-        db.Database.ExecuteSqlRaw(
-            "CREATE TABLE IF NOT EXISTS \"integration_streams\" (" +
-            "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_integration_streams\" PRIMARY KEY AUTOINCREMENT, " +
-            "\"Name\" TEXT NOT NULL, " +
-            "\"ConnectionId\" INTEGER NOT NULL, " +
-            "\"Path\" TEXT NOT NULL, " +
-            "\"Protocol\" TEXT NOT NULL, " +
-            "\"TopicsJson\" TEXT NULL, " +
-            "\"ItemsPath\" TEXT NULL, " +
-            "\"KeyField\" TEXT NULL);");
-
-        db.Database.ExecuteSqlRaw(
-            "CREATE TABLE IF NOT EXISTS \"integration_tokens\" (" +
-            "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_integration_tokens\" PRIMARY KEY AUTOINCREMENT, " +
-            "\"Name\" TEXT NOT NULL, " +
-            "\"DbId\" INTEGER NOT NULL, " +
-            "\"Hash\" TEXT NOT NULL, " +
-            "\"RobotKey\" TEXT NOT NULL, " +
-            "\"CreatedAt\" TEXT NOT NULL, " +
-            "\"UsedAt\" TEXT NULL, " +
-            "\"Enabled\" INTEGER NOT NULL DEFAULT 1);");
-
-    }
 
     /// <summary>
     /// Дописать колонки, которых в таблице еще нет. Общий прием app.db: он никогда не

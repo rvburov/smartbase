@@ -12,8 +12,8 @@ using SmartBase.Views.Profile;
 
 /// <summary>
 /// Разделы модуля «Профиль» после снятия контура доступа: «Панель администратора» и «Менеджер
-/// паролей» на месте и открываются, разделов «Безопасность» и «Журнал безопасности» нет, меню
-/// «Добавить пароль» предлагает оба пункта.
+/// паролей» на месте и открываются, пароли обычных баз доступны. Разделов «Безопасность»,
+/// «Журнал безопасности» и меню создания соединений и токенов нет.
 /// </summary>
 internal static class ProfileAvailabilityChecks
 {
@@ -69,8 +69,10 @@ internal static class ProfileAvailabilityChecks
                 "«Менеджер паролей» открывается и строит опись");
             var add = profile.GetVisualDescendants().OfType<ComboBox>()
                 .FirstOrDefault(c => c.Name == "AddSecretCombo");
-            Expect(add is { IsVisible: true } && add.Items.Count == 2,
-                "меню «Добавить пароль» видно администратору и предлагает соединение и токен");
+            Expect(add is null, "меню создания соединений и токенов удалено");
+            Expect(profile.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(text => text.Text == "Пароль базы SQLite «Профиль стенда»"),
+                "менеджер паролей сохраняет строку пароля обычной базы");
 
             profile.ShowCategory("history");
             var grid = profile.FindControl<ServiceGrid>("HistoryGrid")!;

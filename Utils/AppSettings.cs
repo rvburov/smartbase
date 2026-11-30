@@ -53,10 +53,6 @@ public static class AppSettings
     public static string SystemDbPath { get; } = Path.Combine(AppDataDir, "app.db");
     // Диагностический лог (Serilog → SQLite): единый файл на приложение, не per-database.
     public static string LogsDbPath { get; } = Path.Combine(AppDataDir, "logs.db");
-    // Журнал запусков обмена: тоже единый на приложение и намеренно НЕ внутри файла базы —
-    // файл базы ездит по сетевой папке, и числа обмена раздули бы его на всех машинах разом
-    // (docs/ROADMAP-API.md, 10.10).
-    public static string RunJournalPath { get; } = Path.Combine(AppDataDir, "integrations.db");
     // Кеш текста документов для поиска по содержимому в библиотеке. Тоже единый на приложение и
     // намеренно НЕ внутри файла базы: текст документов измеряется гигабайтами и раздул бы базу,
     // ее бэкапы и дубли коллекций — при том что пересобирается из самих документов.
@@ -1277,77 +1273,6 @@ public static class AppSettings
     private static string ExtensionKey(string extensionId, string key) =>
         $"{ExtensionKeyPrefix}{extensionId}.{key}";
 
-    // ── Открытая вкладка раздела «Интеграции» ──────────────────────────────────
-    //
-    // Какая вкладка открывается при входе в раздел. Настройки как таковой нет — это память
-    // о последнем выборе, как у видов календаря: человек настраивает обмен в несколько
-    // заходов, и каждый раз возвращаться к первой вкладке было бы утомительно.
-    //
-    // Список значений задает Settings/IntegrationTabs.cs; проверка там же, поэтому
-    // незнакомое значение (правка app.db руками, откат на версию с другим набором вкладок)
-    // молча заменяется первой вкладкой, а не роняет раздел.
-    public static string LoadIntegrationsTab() => _store?.Get(KeyIntegrationsTab) ?? "";
-
-    public static void SaveIntegrationsTab(string key) => _store?.Set(KeyIntegrationsTab, key);
-
-    // ── Папка-приемник ─────────────────────────────────────────────────────────
-    //
-    // Корень обмена и база, в которую ложатся входящие файлы. Настройка МАШИННАЯ, и это не
-    // упущение: одну и ту же папку намеренно смотрят несколько компьютеров разом (захват идет
-    // переименованием, см. Integrations/InboxFolder.cs). Держи ее в общей базе — и включение
-    // приемника на одной машине включало бы его у всех.
-    //
-    public static string LoadInboxFolder() => _store?.Get(KeyInboxFolder) ?? "";
-
-    public static void SaveInboxFolder(string path) => _store?.Set(KeyInboxFolder, path ?? "");
-
-    /// <summary>База, в которую ложатся входящие файлы; 0 — не выбрана.</summary>
-    public static int LoadInboxDb() =>
-        int.TryParse(_store?.Get(KeyInboxDb), out var id) && id > 0 ? id : 0;
-
-    public static void SaveInboxDb(int dbId) => _store?.Set(KeyInboxDb, dbId.ToString());
-
-    /// <summary>
-    /// Разбирать папку самому, раз в полминуты. Выключено по умолчанию, и это правильный
-    /// умолчательный выбор: запись в базу без участия человека включают осознанно.
-    /// </summary>
-    public static bool LoadInboxAuto() => _store?.Get(KeyInboxAuto) == "1";
-
-    public static void SaveInboxAuto(bool enabled) => _store?.Set(KeyInboxAuto, enabled ? "1" : "0");
-
-    // ── Прием по сети ──────────────────────────────────────────────────────────
-    //
-    // Настройка тоже МАШИННАЯ, и тут иначе быть не может: порт открывает конкретный компьютер.
-    // Выключено по умолчанию — открытый порт заводят осознанно, а не обнаруживают.
-    //
-    // Режим и порт проверяются Integrations/IngressGate.cs до открытия слушателя.
-
-    /// <summary>Режим приема по сети; неизвестное значение читается как «выключено».</summary>
-    public static Integrations.IngressMode LoadIngressMode() => _store?.Get(KeyIngressMode) switch
-    {
-        "loopback" => Integrations.IngressMode.Loopback,
-        "network"  => Integrations.IngressMode.Network,
-        _          => Integrations.IngressMode.Off,
-    };
-
-    public static void SaveIngressMode(Integrations.IngressMode mode) =>
-        _store?.Set(KeyIngressMode, mode switch
-        {
-            Integrations.IngressMode.Loopback => "loopback",
-            Integrations.IngressMode.Network  => "network",
-            _                                 => "off",
-        });
-
-    /// <summary>Порт слушателя; не задан или негоден — порт по умолчанию.</summary>
-    public static int LoadIngressPort() =>
-        int.TryParse(_store?.Get(KeyIngressPort), out var port)
-        && Integrations.IngressGate.ValidPort(port)
-            ? port
-            : Integrations.IngressGate.DefaultPort;
-
-    public static void SaveIngressPort(int port) =>
-        _store?.Set(KeyIngressPort, port.ToString(System.Globalization.CultureInfo.InvariantCulture));
-
     /// <summary>
     /// Убрать настройки расширений, которых в сборке больше нет: удалено расширение —
     /// удалены и его строки, лишнего в app.db не остается. Вызывается на старте после
@@ -1527,12 +1452,6 @@ public static class AppSettings
     private const string KeyGuideTocWidth    = "guideTocWidth";
     private const string KeyFontDelta        = "fontDelta";
     private const string KeyStartupModule    = "startupModule";
-    private const string KeyIntegrationsTab  = "integrations.tab";
-    private const string KeyInboxFolder      = "integrations.inbox.folder";
-    private const string KeyInboxDb          = "integrations.inbox.db";
-    private const string KeyInboxAuto        = "integrations.inbox.auto";
-    private const string KeyIngressMode      = "integrations.ingress.mode";
-    private const string KeyIngressPort      = "integrations.ingress.port";
     private const string KeyTasksView        = "tasksView";
     private const string KeyLibrarySidebarOnlyInSection  = "librarySidebarOnlyInSection";
     private const string KeyLibrarySecondsPerDoc         = "librarySecondsPerDoc";

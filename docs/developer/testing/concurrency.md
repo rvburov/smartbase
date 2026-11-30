@@ -25,7 +25,6 @@ PostgreSQL. Малые регрессии входят в `Integration`; отд�
 | [ConcurrentPlanningTests.cs](../../../Tests/Integration/ConcurrentPlanningTests.cs) | Задачи, роли, перенос и календарный читатель |
 | [ConcurrentLibraryTests.cs](../../../Tests/Integration/ConcurrentLibraryTests.cs) | Лента документов, синхронный/очередной автоподбор, FTS, отмена и фоновые работы |
 | [ConcurrentAccessTests.cs](../../../Tests/Integration/ConcurrentAccessTests.cs) | Регистрация, перезагруженные права и курсоры получателей событий задач |
-| [ConcurrentIntegrationTests.cs](../../../Tests/Integration/ConcurrentIntegrationTests.cs) | Привязки/шаги по ключам, отмена потокового пакета, один файл у нескольких приемников |
 | [ConcurrentBackupTests.cs](../../../Tests/Integration/ConcurrentBackupTests.cs) | Живые писатели, очередь снимков, пропажа готового файла, kill/commit и настоящий PG dump/restore |
 | [ConcurrentConnectionRecoveryTests.cs](../../../Tests/Integration/ConcurrentConnectionRecoveryTests.cs) | Разрыв только собственных PG-сессий и новый контекст после отказа |
 | [ConcurrentPersonalFilesTests.cs](../../../Tests/Integration/ConcurrentPersonalFilesTests.cs) | Независимые заметки/хранилища, конфликты имен и сохранения |
@@ -117,7 +116,7 @@ dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgre
 | `--profile wal\|shared` | Только SQLite: локальный WAL или эмуляция общей базы DELETE+FULL; по умолчанию WAL. PostgreSQL использует `server` |
 | `--clients N` | От 1 до 1000, по умолчанию 1000 |
 | `--rounds N` | Полных циклов у каждого участника; по умолчанию 1 |
-| `--scenario lifecycle\|hotcell\|rollback\|planning\|library\|integrations\|access\|structure` | По умолчанию `lifecycle` |
+| `--scenario lifecycle\|hotcell\|rollback\|planning\|library\|access\|structure` | По умолчанию `lifecycle` |
 | `--timeout-seconds N` | Лимит подготовки потоков/подключений после создания фикстуры и отдельный лимит самого прогона; по умолчанию 180 секунд |
 | `--p95-ms N` | Необязательный верхний предел p95 каждой операции, миллисекунды |
 | `--out ПАПКА` | Новая папка данных и отчета; существующая отклоняется. Без параметра создается уникальная временная папка |
@@ -131,7 +130,6 @@ dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgre
 | `rollback` | Создать запись и значения внутри транзакции, затем откатить; записи, значения, календарная проекция и журнал этой попытки не должны остаться |
 | `planning` | Создать задачу с исполнителем/назначающим/сроком, изменить стадию/исполнителя/описание/даты, читать страницы/карточки и календарь; сверить каждую задачу, автора, событие получателя и проекцию |
 | `library` | Создать файловую запись, изменить источник автоподбора и ручное приложение, читать библиотечную ленту, искать по тексту, удалить временные данные; сверить пути/типы/карточки и общую очередь FTS |
-| `integrations` | Принять свою строку по привязке, повторно обновить по ключу, применить шаг записи, подготовить и разобрать исходящий JSON с кавычками/переносами строк; сверить все подтвержденные значения и авторов |
 | `access` | Авторы создают/меняют свои записи, читатели получают ожидаемый запрет создания/правки/удаления; все читают. При 1000 клиентах — 500 авторов, 500 читателей и 1500 ожидаемых запретов за цикл |
 | `structure` | В общей коллекции создать/заполнить/переименовать/оформить свое свойство, создать/изменить собственную ветку группы/коллекции и настройки, прочитать дерево и удалить созданное; сверить живые объекты и очистку метаданных |
 
@@ -144,7 +142,7 @@ dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider sqlite 
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgres --profile server --scenario planning --clients 1000
 ```
 
-Те же команды применимы к `library`, `integrations`, `access` и `structure`. PostgreSQL
+Те же команды применимы к `library`, `access` и `structure`. PostgreSQL
 не принимает SQLite-профиль `wal`: используйте `server` или опустите `--profile`.
 
 Стенд вызывает настоящие `ConstructorRepository`. Дополнительных повторов ошибок в стенде

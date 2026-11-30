@@ -301,8 +301,8 @@ public sealed class DbAccessLifecycleTests
     {
         using var db = new TempDatabase();
 
-        var robotKey = SmartBase.Integrations.AccessToken.KeyOf(7, "pc-obmen");
-        var robotId  = JoinUser(db.Path, robotKey, "Обмен с 1С", approved: true);
+        var robotKey = "robot.7@pc-obmen";
+        var robotId  = JoinUser(db.Path, robotKey, "Архивный робот", approved: true);
         var humanId  = JoinUser(db.Path, "petrov@pc9", "Петров П. П.", approved: true);
 
         db.Permissions.SetAdmin(robotId, true);

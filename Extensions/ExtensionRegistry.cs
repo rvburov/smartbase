@@ -1,5 +1,4 @@
 using SmartBase.Extensions.AssemblyCalc;
-using SmartBase.Extensions.Automations;
 using SmartBase.Extensions.DocsCollection;
 using SmartBase.Extensions.PdfAnalyzer;
 using SmartBase.Extensions.PdfWatermark;
@@ -24,7 +23,6 @@ public static class ExtensionRegistry
         new DocsCollectionExtension(),
         new TimeCollectorExtension(),
         new PdfWatermarkExtension(),
-        new AutomationsExtension(),
     ];
 
     /// <summary>Id встроенных — плагин с таким же Id не грузится.</summary>

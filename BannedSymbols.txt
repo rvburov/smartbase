@@ -1,36 +1,21 @@
-# Запрещенные вызовы — второй рубеж правила «наружу одна дверь»
-# (docs/ROADMAP-API.md, 10.2; docs/developer/features/integrations/overview.md).
-# Первый рубеж — текстовый тест Tests/Unit/OneDoorOutwardTests.cs: он читает исходники и
-# ловит даже упоминание сетевого типа в комментарии. Этот список ловит другое: тип,
-# использованный БЕЗ упоминания имени — через var, псевдоним using, наследника или
-# обобщенный параметр. Текстом такое не найти, а компилятору видно.
-# Снимается запрет строкой «#pragma warning disable RS0030», и мест с ней в репозитории три:
-# дверь наружу (Integrations/EgressHttp.Open.cs), дверь внутрь (Integrations/IngressHttp.Open.cs)
-# и проба порта PostgreSQL (Utils/PgServerProbe.cs — своя база приложения, а не чужая программа).
-# Четвертое роняет тест OneDoorOutwardTests.
-# Формат: «ID_символа;сообщение». Пустых строк и строк из одного знака «#» тут быть не может:
-# анализатор считает их записями без символа и ругается RS0031 — поэтому текст сплошной.
-# ── Клиенты HTTP ──────────────────────────────────────────────────────────────
-T:System.Net.Http.HttpClient;наружу ходит только Integrations/EgressHttp.Open.cs
-T:System.Net.Http.HttpClientHandler;наружу ходит только Integrations/EgressHttp.Open.cs
-T:System.Net.Http.SocketsHttpHandler;наружу ходит только Integrations/EgressHttp.Open.cs
-T:System.Net.Http.HttpMessageInvoker;наружу ходит только Integrations/EgressHttp.Open.cs
-T:System.Net.Http.HttpRequestMessage;запрос наружу собирает EgressPlan в Integrations/EgressCall.cs
-T:System.Net.WebClient;устаревший клиент; наружу ходит только Integrations/EgressHttp.Open.cs
-T:System.Net.WebRequest;устаревший клиент; наружу ходит только Integrations/EgressHttp.Open.cs
-T:System.Net.HttpWebRequest;устаревший клиент; наружу ходит только Integrations/EgressHttp.Open.cs
-T:System.Net.WebSockets.ClientWebSocket;поток событий открывает только Integrations/EgressHttp.Open.cs
-# ── Прием входящих по сети: слушает одна дверь ────────────────────────────────
-# Слушатель у программы один — Integrations/IngressHttp.Open.cs, петлевой адрес по умолчанию
-# и выключенный прием в состоянии по умолчанию (10.12). Второй слушатель где угодно еще — это
-# второй транспорт со своими настройками порта и ошибками вместо общего обработчика.
-T:System.Net.HttpListener;слушает только Integrations/IngressHttp.Open.cs
-T:System.Net.Sockets.TcpListener;слушает только Integrations/IngressHttp.Open.cs
-# ── Сырые сокеты и разрешение имен ────────────────────────────────────────────
-# Разрешение имен и сокеты относятся к сетевому транспорту.
-T:System.Net.Sockets.Socket;сокет открывает только Integrations/EgressHttp.Open.cs
-T:System.Net.Sockets.TcpClient;сокет открывает только Integrations/EgressHttp.Open.cs
-T:System.Net.Sockets.UdpClient;сокет открывает только Integrations/EgressHttp.Open.cs
-T:System.Net.Dns;разрешение имени выполняет сетевой транспорт
-# ── Почта ─────────────────────────────────────────────────────────────────────
-T:System.Net.Mail.SmtpClient;почта уходит шагом сценария через шлюз, а не своим клиентом
+# Прямые сетевые вызовы запрещены анализатором и Tests/Unit/OneDoorOutwardTests.cs.
+# Сетевой обмен и слушатель удалены. Подключение PostgreSQL сохраняет свою пробу порта
+# в Utils/PgServerProbe.cs; других подавлений RS0030 в исходниках приложения нет.
+# Анализатор ловит использование типа через var, псевдоним, наследника и обобщенный параметр.
+# Формат строки: ID_символа;сообщение. Пустые строки анализатор не принимает.
+T:System.Net.Http.HttpClient;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Http.HttpClientHandler;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Http.SocketsHttpHandler;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Http.HttpMessageInvoker;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Http.HttpRequestMessage;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.WebClient;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.WebRequest;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.HttpWebRequest;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.WebSockets.ClientWebSocket;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.HttpListener;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Sockets.TcpListener;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Sockets.Socket;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Sockets.TcpClient;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Sockets.UdpClient;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Dns;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs
+T:System.Net.Mail.SmtpClient;прямой сетевой вызов запрещен; проба PostgreSQL находится в Utils/PgServerProbe.cs

@@ -1401,13 +1401,8 @@ public partial class TableView : UserControl
     // вызова, поэтому видит id, проставленный async-заполнением строки.
     private static int RecordIdOf(Func<TableRowVm?> row) => row()?.RecordId ?? 0;
 
-    /// <summary>
-    /// Действия обмена, настроенные для открытой коллекции (docs/ROADMAP-API.md, шаг 6). Пусто —
-    /// пункта в меню нет вовсе.
-    ///
-    /// Таблица об интеграциях ничего не знает и знать не должна: она показывает то, что ей дали,
-    /// и зовет то, что ей дали. Собирает список раздел (<see cref="IntegrationActions"/>).
-    /// </summary>
+    /// <summary>Дополнительные действия над выбранными записями открытой коллекции.
+    /// Без обработчика пункт меню не показывается.</summary>
     public Func<IReadOnlyList<DataAction>>? DataActions { get; set; }
 
     /// <summary>Ключ открытой базы — для следа копирования в журнале безопасности. Таблица базу
@@ -1445,7 +1440,7 @@ public partial class TableView : UserControl
             {
                 var item = new MenuItem
                 {
-                    Header = MenuIcons.IntegrationHeader(action.Title),
+                    Header = MenuIcons.ActionHeader(action.Title),
                 };
 
                 var run = action.Run;

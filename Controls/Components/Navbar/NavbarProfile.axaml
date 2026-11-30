@@ -19,21 +19,6 @@
         <StackPanel Grid.Column="1" Orientation="Horizontal"
                     Spacing="8" VerticalAlignment="Center">
 
-            <!-- «Добавить пароль» — только в разделе «Менеджер паролей» и только администратору
-                 хотя бы одной открытой базы. Тот же прием, что «Добавить базу данных» в
-                 NavbarSettings: стандартный ComboBox работает как меню действий — выбранный пункт
-                 открывает свое окно, а выбор тут же сбрасывается (см. код-behind). Паролей баз
-                 и серверов в меню нет: у каждой открытой базы их строка в списке уже есть. -->
-            <ComboBox x:Name="AddSecretCombo"
-                      IsVisible="False"
-                      Width="170" Height="{StaticResource ControlHeightStandard}"
-                      VerticalAlignment="Center"
-                      PlaceholderText="Добавить пароль"
-                      PlaceholderForeground="{StaticResource BrushPrimaryText}">
-                <ComboBoxItem Content="Соединение" />
-                <ComboBoxItem Content="Токен" />
-            </ComboBox>
-
             <!-- Подпись списка баз стоит СНАРУЖИ списка: сам список показывает только имя базы.
                  Одна подпись на оба списка — «Истории изменений» и панели администратора: они
                  никогда не видны вместе. -->

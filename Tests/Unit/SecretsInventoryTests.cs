@@ -3,13 +3,8 @@ using SmartBase.Database;
 namespace SmartBase.Tests.Unit;
 
 /// <summary>
-/// Опись секретов машины — менеджер паролей (docs/ROADMAP-API.md, шаг 16).
-///
-/// Проверяются обещания описи, а не форматирование строк: кто что видит (границы две — админство
-/// базы и право на настройку обмена); что человек без админства получает объяснение, а не
-/// пустоту; что состояние
-/// строки не зовет чинить исправное и не молчит о мертвом; что значения секретов не показываются
-/// нигде; что мертвые секреты стоят наверху.
+/// Менеджер паролей сохраняет доступ по админству базы, состояние паролей SQLite/PostgreSQL,
+/// порядок строк и объяснение места настройки. Значения секретов в описи не показываются.
 /// </summary>
 public sealed class SecretsInventoryTests
 {
@@ -32,22 +27,8 @@ public sealed class SecretsInventoryTests
             PgDatabase: "orders", HasServerPassword: serverPassword,
             HasPassword: false, PasswordAccessEnabled: true, LastPasswordUnlock: null);
 
-    private static InventoryConnection Connection(int id, string name, bool secret = true,
-                                                  DateTimeOffset? lastRun = null) =>
-        new(id, name, $"https://api{id}.example.org", secret, lastRun);
-
-    private static InventoryToken Token(int id, string name, int dbId, bool enabled = true,
-                                        DateTimeOffset? created = null,
-                                        DateTimeOffset? used = null) =>
-        new(id, name, dbId, enabled, created, used);
-
-    private static InventoryListing Build(IReadOnlyList<InventoryDatabase>    databases,
-                                          IReadOnlyList<InventoryConnection>? connections  = null,
-                                          IReadOnlyList<InventoryToken>?      tokens       = null,
-                                          bool                                integrations = true) =>
-        SecretsInventory.Build(
-            new InventoryFacts(databases, connections ?? [], tokens ?? [], integrations),
-            Now);
+    private static InventoryListing Build(IReadOnlyList<InventoryDatabase> databases) =>
+        SecretsInventory.Build(new InventoryFacts(databases), Now);
 
     private static SecretEntry Only(InventoryListing listing, SecretKind kind) =>
         Assert.Single(listing.Entries, e => e.Kind == kind);
@@ -55,31 +36,25 @@ public sealed class SecretsInventoryTests
     // ── Кто что видит ─────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Человек, который не администрирует ни одной открытой базы, не видит ни одного пароля — ни
-    /// баз, ни соединений, ни токенов. Экран показывает ему строку-заглушку, и в ней названа
-    /// граница целиком: иначе пустота читается как поломка.
+    /// Человек без админства открытых баз видит объяснение вместо списка паролей.
     /// </summary>
     [Fact]
     public void Someone_who_administers_no_open_database_sees_only_the_stub()
     {
-        var listing = Build(
-            [Sqlite(1, "Склад", admin: false, hasPassword: true)],
-            [Connection(1, "Учетная система")],
-            [Token(1, "Обмен склада", dbId: 1)]);
+        var listing = Build([Sqlite(1, "Склад", admin: false, hasPassword: true)]);
 
         Assert.False(listing.Admin);
         Assert.Empty(listing.Entries);
 
         Assert.Equal("Нет прав администратора", SecretsInventory.NoAccessTitle);
         Assert.Contains("только администратор", SecretsInventory.NoAccessText);
-        Assert.Contains("настройка интеграций", SecretsInventory.NoAccessText);
     }
 
     /// <summary>Открытых баз нет — спрашивать об админстве некого, и видеть нечего.</summary>
     [Fact]
     public void Without_open_databases_there_is_no_admin()
     {
-        var listing = Build([], [Connection(1, "Учетная система")]);
+        var listing = Build([]);
 
         Assert.False(listing.Admin);
         Assert.Empty(listing.Entries);
@@ -107,98 +82,30 @@ public sealed class SecretsInventoryTests
                                          .Select(e => e.Id));
     }
 
-    /// <summary>
-    /// Токен — только если его база открыта и человек ее администратор. Токен закрытой базы и
-    /// токен чужой базы в описи не появляются.
-    /// </summary>
-    [Fact]
-    public void Tokens_follow_the_rights_on_their_database()
-    {
-        var listing = Build([Sqlite(1, "Склад"), Sqlite(2, "Бухгалтерия", admin: false)],
-                            tokens: [Token(10, "Свой", dbId: 1), Token(11, "Чужой", dbId: 2),
-                                     Token(12, "Закрытой базы", dbId: 99)]);
-
-        Assert.Equal([10], listing.Entries.Where(e => e.Kind == SecretKind.RobotToken)
-                                          .Select(e => e.Id));
-    }
-
-    /// <summary>
-    /// Соединения общие на машину, к отдельной базе их не привязать — их видит администратор
-    /// хотя бы одной открытой базы, которому разрешена настройка обмена.
-    /// </summary>
-    [Fact]
-    public void Connections_need_admin_of_any_open_database()
-    {
-        var listing = Build([Sqlite(1, "Бухгалтерия", admin: false), Sqlite(2, "Склад")],
-                            [Connection(1, "Учетная система"), Connection(2, "Банк", secret: false)]);
-
-        Assert.Equal(2, listing.Entries.Count(e => e.Kind == SecretKind.Connection));
-    }
-
-    /// <summary>
-    /// Без права на настройку обмена не видно ни соединений, ни токенов: показ
-    /// и действие идут по одному правилу, а кнопки этих строк все равно откажут. Свои базы видны
-    /// как прежде — их пароли к обмену отношения не имеют.
-    /// </summary>
-    [Fact]
-    public void Without_the_integrations_right_only_the_databases_remain()
-    {
-        var listing = Build([Sqlite(1, "Склад"), Postgres(2, "Заказы")],
-                            [Connection(1, "Учетная система")],
-                            [Token(10, "Обмен склада", dbId: 1)],
-                            integrations: false);
-
-        Assert.True(listing.Admin);
-        Assert.Equal(3, listing.Entries.Count);
-        Assert.All(listing.Entries,
-                   e => Assert.True(e.Kind is SecretKind.DatabasePassword or SecretKind.PgPassword));
-    }
-
-    /// <summary>
-    /// Признак для навбара: меню «Добавить пароль» показывают ровно тогда, когда в описи есть то,
-    /// что оно заводит. Администратор без права на обмен видит свои базы, но заводить ему нечего,
-    /// и меню, оба пункта которого упрутся в отказ, лучше не показывать вовсе.
-    /// </summary>
-    [Fact]
-    public void The_listing_tells_the_navbar_whether_adding_makes_sense()
-    {
-        Assert.True(Build([Sqlite(1, "Склад")]).Integrations);
-        Assert.False(Build([Sqlite(1, "Склад")], integrations: false).Integrations);
-        Assert.False(Build([Sqlite(1, "Склад", admin: false)]).Integrations);
-    }
-
     // ── Названия и пути ───────────────────────────────────────────────────────
 
     [Fact]
     public void Titles_name_the_kind_and_the_engine()
     {
-        var listing = Build([Sqlite(1, "Склад"), Postgres(2, "Заказы")],
-                            [Connection(1, "Учетная система")],
-                            [Token(1, "Обмен склада", dbId: 1)]);
+        var listing = Build([Sqlite(1, "Склад"), Postgres(2, "Заказы")]);
 
         Assert.Equal(
             ["Пароль базы PostgreSQL «Заказы»",
              "Пароль базы SQLite «Склад»",
-             "Пароль сервера PostgreSQL для базы «Заказы»",
-             "Соединение «Учетная система»",
-             "Токен «Обмен склада»"],
+             "Пароль сервера PostgreSQL для базы «Заказы»"],
             listing.Entries.Select(e => e.Title).Order(StringComparer.Ordinal));
     }
 
     [Fact]
     public void The_third_line_says_where_the_secret_lives()
     {
-        var listing = Build([Sqlite(1, "Склад"), Postgres(2, "Заказы")],
-                            [Connection(7, "Учетная система")],
-                            [Token(1, "Обмен склада", dbId: 1)]);
+        var listing = Build([Sqlite(1, "Склад"), Postgres(2, "Заказы")]);
 
         Assert.Equal(@"C:\Базы\Склад.db",
                      listing.Entries.Single(e => e.Kind == SecretKind.DatabasePassword && e.Id == 1).Where);
         Assert.Equal("pg.zavod.local:5433/orders",
                      listing.Entries.Single(e => e.Kind == SecretKind.DatabasePassword && e.Id == 2).Where);
         Assert.Equal("pg.zavod.local:5433/orders", Only(listing, SecretKind.PgPassword).Where);
-        Assert.Equal("https://api7.example.org", Only(listing, SecretKind.Connection).Where);
-        Assert.Equal("база «Склад»", Only(listing, SecretKind.RobotToken).Where);
     }
 
     [Fact]
@@ -289,99 +196,6 @@ public sealed class SecretsInventoryTests
         Assert.False(SecretsInventory.Stale(entry, Now));
     }
 
-    // ── Соединения ────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void A_connection_used_yesterday_is_green()
-    {
-        var entry = Only(Build([Sqlite(1, "Склад")], [Connection(1, "Учетная система",
-                                                                 lastRun: Now.AddDays(-1))]),
-                         SecretKind.Connection);
-
-        Assert.Equal("установлен", entry.Status);
-        Assert.Equal(SecretTone.Good, entry.Tone);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void A_connection_untouched_for_a_quarter_or_never_is_red(bool neverRun)
-    {
-        var lastRun = neverRun ? (DateTimeOffset?)null : Now.AddDays(-SecretsInventory.StaleDays - 1);
-
-        var entry = Only(Build([Sqlite(1, "Склад")], [Connection(1, "Учетная система",
-                                                                 lastRun: lastRun)]),
-                         SecretKind.Connection);
-
-        Assert.True(SecretsInventory.Stale(entry, Now));
-        Assert.Equal("давно не нужен", entry.Status);
-        Assert.Equal(SecretTone.Alarm, entry.Tone);
-    }
-
-    /// <summary>Место без секрета — серое «не установлен», и мертвым оно не бывает: нечему быть забытым.</summary>
-    [Fact]
-    public void A_connection_without_a_secret_is_a_grey_empty_place()
-    {
-        var entry = Only(Build([Sqlite(1, "Склад")], [Connection(1, "Открытый обмен", secret: false)]),
-                         SecretKind.Connection);
-
-        Assert.Equal("не установлен", entry.Status);
-        Assert.Equal(SecretTone.Muted, entry.Tone);
-        Assert.Equal(SecretState.NotSet, entry.State);
-        Assert.False(SecretsInventory.Stale(entry, Now));
-        Assert.NotEmpty(entry.Setup);
-    }
-
-    // ── Токены ────────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Выключенный токен «давно не нужным» не считается, сколько бы им ни пользовались: его
-    /// выключили нарочно. Цвет при этом зеленый, как у выключенного входа по паролю: токен выдан
-    /// и существует, а что он сейчас не пускает — сказано словом «выключен».
-    /// </summary>
-    [Fact]
-    public void A_disabled_token_stays_green_and_never_dead()
-    {
-        var entry = Only(Build([Sqlite(1, "Склад")],
-                               tokens: [Token(1, "Обмен", dbId: 1, enabled: false,
-                                              created: Now.AddYears(-1))]),
-                         SecretKind.RobotToken);
-
-        Assert.Equal("выключен", entry.Status);
-        Assert.Equal(SecretTone.Good, entry.Tone);
-        Assert.False(SecretsInventory.Stale(entry, Now));
-    }
-
-    [Fact]
-    public void An_enabled_token_nobody_used_for_a_quarter_is_red()
-    {
-        var listing = Build([Sqlite(1, "Склад")],
-                            tokens: [Token(1, "Забытый", dbId: 1, created: Now.AddDays(-200)),
-                                     Token(2, "Замолчавший", dbId: 1, created: Now.AddDays(-400),
-                                           used: Now.AddDays(-SecretsInventory.StaleDays - 1))]);
-
-        foreach (var entry in listing.Entries.Where(e => e.Kind == SecretKind.RobotToken))
-        {
-            Assert.Equal("давно не нужен", entry.Status);
-            Assert.Equal(SecretTone.Alarm, entry.Tone);
-        }
-    }
-
-    /// <summary>
-    /// Токен, выданный вчера, еще не мертв, даже если обращений не было: простой считается от
-    /// выдачи. Иначе каждый новый токен рождался бы красным.
-    /// </summary>
-    [Fact]
-    public void A_fresh_token_is_green_before_the_first_call()
-    {
-        var entry = Only(Build([Sqlite(1, "Склад")],
-                               tokens: [Token(1, "Новый", dbId: 1, created: Now.AddDays(-1))]),
-                         SecretKind.RobotToken);
-
-        Assert.Equal("установлен", entry.Status);
-        Assert.Equal(SecretTone.Good, entry.Tone);
-    }
-
     // ── Значения не показываются ──────────────────────────────────────────────
 
     /// <summary>
@@ -391,9 +205,7 @@ public sealed class SecretsInventoryTests
     [Fact]
     public void No_row_reveals_a_value_and_every_row_says_where_it_is_set_up()
     {
-        var listing = Build([Sqlite(1, "Склад", hasPassword: true), Postgres(2, "Заказы")],
-                            [Connection(1, "С секретом", lastRun: Now), Connection(2, "Без", secret: false)],
-                            [Token(1, "Обмен", dbId: 1, created: Now)]);
+        var listing = Build([Sqlite(1, "Склад", hasPassword: true), Postgres(2, "Заказы")]);
 
         Assert.DoesNotContain(typeof(SecretEntry).GetProperties(), p => p.Name == "Revealable");
         Assert.All(listing.Entries, e => Assert.NotEmpty(e.Setup));
@@ -401,22 +213,18 @@ public sealed class SecretsInventoryTests
 
     // ── Порядок ───────────────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Мертвое — наверх, пустые места — вниз, внутри — по роду и имени. За мертвыми сюда и
-    /// приходят; пустые не требуют действия, но и пропасть не должны.
-    /// </summary>
+    /// <summary>Заданные пароли идут раньше пустых мест, внутри — по роду и имени.</summary>
     [Fact]
-    public void Dead_first_empty_last_then_kind_and_name()
+    public void Set_passwords_first_empty_last_then_kind_and_name()
     {
-        var listing = Build([Sqlite(1, "Склад")],
-                            [Connection(1, "Живое", lastRun: Now),
-                             Connection(2, "Забытое", lastRun: Now.AddYears(-1)),
-                             Connection(3, "Без секрета", secret: false),
-                             Connection(4, "Архив", lastRun: Now)]);
+        var listing = Build([Sqlite(1, "Без пароля"),
+                             Sqlite(2, "Склад", hasPassword: true),
+                             Sqlite(3, "Архив", hasPassword: true),
+                             Postgres(4, "Заказы")]);
 
-        Assert.Equal(["Соединение «Забытое»",
-                      "Соединение «Архив»", "Соединение «Живое»",
-                      "Соединение «Без секрета»", "Пароль базы SQLite «Склад»"],
+        Assert.Equal(["Пароль базы SQLite «Архив»", "Пароль базы SQLite «Склад»",
+                      "Пароль сервера PostgreSQL для базы «Заказы»",
+                      "Пароль базы PostgreSQL «Заказы»", "Пароль базы SQLite «Без пароля»"],
                      listing.Entries.Select(e => e.Title));
     }
 
@@ -431,9 +239,7 @@ public sealed class SecretsInventoryTests
     [Fact]
     public void Every_row_names_where_the_secret_is_set_up()
     {
-        var listing = Build([Sqlite(1, "Склад", hasPassword: true), Postgres(2, "Заказы")],
-                            [Connection(1, "Обмен", lastRun: Now)],
-                            [Token(1, "Робот", dbId: 1, created: Now)]);
+        var listing = Build([Sqlite(1, "Склад", hasPassword: true), Postgres(2, "Заказы")]);
 
         // Не Only: баз в описи две, и строк пароля базы тоже две — здесь проверяется текст рода,
         // а не то, сколько строк этого рода вышло.
@@ -441,8 +247,6 @@ public sealed class SecretsInventoryTests
 
         Assert.Contains("Профиль → Панель администратора", Setup(SecretKind.DatabasePassword));
         Assert.Contains("Настройки → Управление базой данных", Setup(SecretKind.PgPassword));
-        Assert.Contains("Настройки → Интеграции → Соединения", Setup(SecretKind.Connection));
-        Assert.Contains("Настройки → Интеграции → Доступ извне", Setup(SecretKind.RobotToken));
 
         // Ни устройства хранения, ни имен операционных систем: строка отвечает на вопрос «куда
         // идти менять», и все остальное в ней только мешает его прочитать.
@@ -470,11 +274,7 @@ public sealed class SecretsInventoryTests
     {
         var listing = Build(
             [Sqlite(1, "Склад", hasPassword: true, access: false), Sqlite(2, "Пустая"),
-             Postgres(3, "Заказы")],
-            [Connection(1, "Живой", lastRun: Now), Connection(2, "Забытый", lastRun: Now.AddYears(-1)),
-             Connection(3, "Без секрета", secret: false)],
-            [Token(1, "Выключенный", dbId: 1, enabled: false, created: Now.AddYears(-1)),
-             Token(2, "Рабочий", dbId: 1, used: Now)]);
+             Postgres(3, "Заказы"), Postgres(4, "Без пароля сервера", serverPassword: false)]);
 
         Assert.All(listing.Entries,
                    e => Assert.Equal(SecretsInventory.ToneOf(e.State, SecretsInventory.Stale(e, Now)),

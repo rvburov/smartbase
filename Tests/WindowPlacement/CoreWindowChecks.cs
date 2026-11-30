@@ -7,7 +7,6 @@ using SmartBase.Core.Models;
 using SmartBase.Core.Notes;
 using SmartBase.Database.Entities;
 using SmartBase.Database.Repositories;
-using SmartBase.Integrations;
 using SmartBase.Utils;
 
 namespace SmartBase.Tests.WindowPlacement;
@@ -35,25 +34,6 @@ internal static class CoreWindowChecks
         });
         var visibleDate = repository.GetFields(collection).First(f => f.FieldType == "date" && f.IsCalStart);
 
-        runner.Run("Соединение", () => new IntegrationConnectionDialog(IntegrationConnection.New()),
-            Enumerable.Range(0, 5).Select(index => new State($"авторизация {index}", w =>
-                Required<ComboBox>(w, "AuthCombo").SelectedIndex = index)).ToArray());
-
-        var connections = new[]
-        {
-            IntegrationConnection.New() with { Id = 1, Name = "Короткий адрес", Address = "https://example.invalid" },
-            IntegrationConnection.New() with
-            {
-                Id = 2, Name = "Длинный адрес",
-                Address = "https://example.invalid/" + string.Join('/', Enumerable.Repeat("длинный-путь", 18)),
-            },
-        };
-        runner.Run("Поток событий", () => new IntegrationStreamDialog(IntegrationStream.New(), connections, _ => ""),
-            new State("обычный короткий", w => SetStream(w, 0, 0, "/events")),
-            new State("подписка короткая", w => SetStream(w, 1, 0, "/events")),
-            new State("подписка длинная", w => SetStream(w, 1, 1, "/events/" + new string('a', 220))),
-            new State("обычный длинный", w => SetStream(w, 0, 1, "/events/" + new string('a', 220))));
-
         runner.Run("Событие календаря", () => new RecordDialog(calendarDatabases, DatabaseId),
             new State("видимая дата", w => SetEvent(w, visibleDate.Name, false, "Коротко")),
             new State("скрытая дата", w => SetEvent(w, hiddenDate.Name, false, "Коротко")),
@@ -76,26 +56,6 @@ internal static class CoreWindowChecks
             new State("подсказка запрета переноса", w => SetTask(w, true, false, "Коротко")),
             new State("весь день", w => SetTask(w, false, true, "Коротко")));
 
-        runner.Run("cURL", () => new CurlImportDialog(),
-            new State("результат", w =>
-            {
-                Required<TextBox>(w, "CurlBox").Text = "curl https://example.invalid/api";
-                // TextChanged доставляется через очередь: сначала завершаем редактирование,
-                // затем нажимаем кнопку, как это происходит при отдельном клике человека.
-                settle(w);
-                Click(w, "ParseBtn");
-            }),
-            new State("правка скрывает результат", w =>
-                Required<TextBox>(w, "CurlBox").Text = "curl https://example.invalid/edited"),
-            new State("ошибка разбора", w =>
-            {
-                Required<TextBox>(w, "CurlBox").Text = "это не команда curl";
-                settle(w);
-                Click(w, "ParseBtn");
-            }));
-
-        // Валидация порта в Opened завершает проверку до создания сетевого запроса.
-        // План подставлен только в объект стенда: сервисы и установленные пакеты не нужны.
         runner.Run("Помощник PostgreSQL", () =>
         {
             var window = new PgServerHelpDialog("remote.invalid", 0);
@@ -140,13 +100,6 @@ internal static class CoreWindowChecks
         runner.Run("Данные PostgreSQL", () => new PgDetailsDialog("localhost", 5432, "db", "stand", "Prefer"),
             new State("статус копирования", w => Invoke(w, "ShowStatus", "Скопировано")),
             new State("статус скрыт", w => Required<TextBlock>(w, "StatusText").IsVisible = false));
-    }
-
-    private static void SetStream(Window w, int protocol, int connection, string path)
-    {
-        Required<ComboBox>(w, "ProtocolCombo").SelectedIndex = protocol;
-        Required<ComboBox>(w, "ConnectionCombo").SelectedIndex = connection;
-        Required<TextBox>(w, "PathBox").Text = path;
     }
 
     private static void SetEvent(Window w, string dateName, bool allDay, string title)

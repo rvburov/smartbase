@@ -5,28 +5,13 @@ using Avalonia.Media;
 using SmartBase.Controls.Dialogs;
 using SmartBase.Core.Models;
 using SmartBase.Database;
-using SmartBase.Integrations;
 using SmartBase.Utils;
 using static SmartBase.Controls.Widgets.SettingRows;
 
 namespace SmartBase.Controls.Components.Security;
 
-/// <summary>
-/// Менеджер паролей — опись секретов машины (docs/ROADMAP-API.md, шаг 16).
-///
-/// <b>Вид — как «Управление базой данных».</b> Строка на секрет: слева иконка рода, посередине
-/// название, состояние и путь, справа иконки-кнопки действий. Строки не раскрываются и больше
-/// ничего не показывают: для чего секрет и где он хранится — подсказкой при наведении, а за
-/// подробностями (когда выдан токен, было ли обращение) — окно действия. Список, в котором каждая
-/// строка разворачивается в полэкрана, отвечает на вопрос «что у нас заведено» хуже списка из
-/// коротких строк.
-///
-/// <b>Это опись, а не просмотрщик.</b> Значения экран не показывает ни у одного секрета: их
-/// заводят, меняют и удаляют, но не читают.
-///
-/// <b>Кто что видит и какие у строки состояния</b> — решает <see cref="SecretsInventory"/>: там
-/// эти правила проверяют тесты. Здесь только выборка данных, рисование и действия.
-/// </summary>
+/// <summary>Менеджер паролей баз данных и подключений PostgreSQL. Значения паролей
+/// не показывает; доступ и состояния строк определяет <see cref="SecretsInventory"/>.</summary>
 public sealed class SecretsView : UserControl
 {
     private readonly StackPanel _rows = new() { Spacing = 0, Margin = new Thickness(16, 0, 16, 32) };
@@ -39,16 +24,6 @@ public sealed class SecretsView : UserControl
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content                     = _rows,
         };
-
-    /// <summary>
-    /// В списке есть то, что заводит меню «Добавить пароль»: соединения и токены (по последней
-    /// сборке). По нему хозяин экрана показывает само меню: оба его пункта спрашивают право на
-    /// настройку обмена, а кнопка, ведущая туда, куда человека не пустят, хуже отсутствующей.
-    /// </summary>
-    public bool ForIntegrations { get; private set; }
-
-    /// <summary>Список перестроен — хозяин экрана сверяет с ним свой навбар.</summary>
-    public event EventHandler? Built;
 
     /// <summary>
     /// База переименована окном настроек базы (шестеренка у пароля сервера PostgreSQL). Имя уже
@@ -64,7 +39,6 @@ public sealed class SecretsView : UserControl
         Build();
     }
 
-    private IntegrationsRegistry? Integrations => _workspace?.Registry.Integrations;
 
     private IReadOnlyList<DatabaseManager> Databases => _workspace?.Mounted ?? [];
 
@@ -77,7 +51,6 @@ public sealed class SecretsView : UserControl
 
         var listing = SecretsInventory.Build(Collect(), DateTimeOffset.Now);
 
-        ForIntegrations = listing.Integrations;
 
         // Над списком ничего нет: ни пояснения, ни сводки. Строки говорят сами за себя, а
         // объяснение каждой — в ее подсказке.
@@ -88,7 +61,6 @@ public sealed class SecretsView : UserControl
             foreach (var entry in listing.Entries)
                 Add(rows, Row(entry, entry.Status, ToneBrush(entry.Tone), Buttons(entry)));
 
-        Built?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -97,35 +69,6 @@ public sealed class SecretsView : UserControl
     /// </summary>
     private InventoryFacts Collect()
     {
-        var connections  = new List<InventoryConnection>();
-        var tokens       = new List<InventoryToken>();
-        var integrations = CanIntegrations();
-
-        // Без права на настройку обмена соединения и токены не читаются вовсе. Отсеял бы их и
-        // сам SecretsInventory.Build, но незачем поднимать в память сведения о секретах, которые
-        // человеку в этом сеансе не покажут ни строкой, ни кнопкой.
-        if (integrations && Integrations is { } registry)
-        {
-            var requests = registry.Requests();
-
-            foreach (var connection in registry.Connections())
-            {
-                // Последнее пользование секретом — последний запуск любого из запросов этого
-                // соединения: секрет подписывает каждый из них.
-                var last = requests.Where(r => r.ConnectionId == connection.Id)
-                                   .Select(r => registry.LastRun(r.Id))
-                                   .Max();
-
-                connections.Add(new InventoryConnection(
-                    connection.Id, connection.Name, connection.Address,
-                    registry.HasSecret(connection.Id), last));
-            }
-
-            foreach (var token in registry.Tokens())
-                tokens.Add(new InventoryToken(token.Id, token.Name, token.DbId, token.Enabled,
-                                              token.Created, token.Used));
-        }
-
         var registered = _workspace?.Registry.GetAll() ?? [];
         var databases  = new List<InventoryDatabase>();
 
@@ -147,7 +90,7 @@ public sealed class SecretsView : UserControl
                 permissions.LastPasswordUnlock));
         }
 
-        return new InventoryFacts(databases, connections, tokens, integrations);
+        return new InventoryFacts(databases);
     }
 
     private static string NameOf(DatabaseManager database) =>
@@ -208,8 +151,6 @@ public sealed class SecretsView : UserControl
     {
         SecretKind.DatabasePassword => "IconDatabase",
         SecretKind.PgPassword       => "IconServer",
-        SecretKind.Connection       => "IconWorkflow",
-        SecretKind.RobotToken       => "IconBot",
         _                           => "IconKey",
     };
 
@@ -245,15 +186,6 @@ public sealed class SecretsView : UserControl
                 buttons.Add(Gear("Настройки базы данных", () => _ = ServerSettingsAsync(id)));
                 break;
 
-            case SecretKind.Connection:
-                buttons.Add(Gear("Настроить соединение", () => _ = EditConnectionAsync(id)));
-                if (set) buttons.Add(Trash("Удалить секрет", () => _ = ForgetConnectionAsync(id)));
-                break;
-
-            case SecretKind.RobotToken:
-                buttons.Add(Gear("Настроить токен", () => _ = TokenSettingsAsync(id)));
-                buttons.Add(Trash("Отозвать токен", () => _ = RemoveTokenAsync(id)));
-                break;
         }
 
         return buttons;
@@ -373,181 +305,4 @@ public sealed class SecretsView : UserControl
         Build();
     }
 
-    // ── Соединения ────────────────────────────────────────────────────────────
-
-    /// <summary>Новое соединение — из меню «Добавить пароль» в навбаре.</summary>
-    public async Task AddConnectionAsync()
-    {
-        if (VisualRoot is not Window win || Integrations is not { } registry) return;
-        if (!AllowIntegrations(this)) return;
-
-        var result = await new IntegrationConnectionDialog(IntegrationConnection.New())
-            .ShowDialog<ConnectionDialogResult?>(win);
-
-        if (result is not null) registry.Save(result.Connection, result.Secret);
-
-        Build();
-    }
-
-    /// <summary>Карточка соединения — то же окно, что в «Настройки → Интеграции».</summary>
-    private async Task EditConnectionAsync(int id)
-    {
-        if (VisualRoot is not Window win || Integrations is not { } registry) return;
-        if (!AllowIntegrations(this)) return;
-
-        if (registry.Find(id) is not { } card)
-        {
-            Build();
-            return;
-        }
-
-        var hasSecret = registry.HasSecret(id);
-        var secret    = hasSecret ? registry.Secret(id) : "";
-
-        var result = await new IntegrationConnectionDialog(card, hasSecret, secret)
-            .ShowDialog<ConnectionDialogResult?>(win);
-
-        if (result is not null) registry.Save(result.Connection, result.Secret);
-
-        Build();
-    }
-
-    private async Task ForgetConnectionAsync(int id)
-    {
-        if (VisualRoot is not Window win || Integrations is not { } registry) return;
-        if (!AllowIntegrations(this)) return;
-
-        if (registry.Find(id) is not { } connection)
-        {
-            Build();
-            return;
-        }
-
-        var yes = await new ConfirmDialog(
-                $"Удалить секрет соединения «{connection.Name}»?\n\n"
-                + "Само соединение останется, но запросы к нему перестанут проходить: чужая "
-                + "программа ответит отказом, пока секрет не введут заново.",
-                confirmText: "Удалить")
-            .ShowDialog<bool>(win);
-
-        if (yes) registry.Save(connection, "");
-
-        Build();
-    }
-
-    // ── Токены ────────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Новый токен — из меню «Добавить пароль». Базы в окне выдачи — только те, где человек
-    /// администратор: права роботу потом выдает администратор базы, и выдать токен туда, где
-    /// распоряжаться роботом будет некому из присутствующих, значило бы завести робота-сироту.
-    /// </summary>
-    public async Task AddTokenAsync()
-    {
-        if (VisualRoot is not Window win || Integrations is not { } registry) return;
-        if (!AllowIntegrations(this)) return;
-
-        await TokenIssue.RunAsync(win, registry,
-                                  [.. Databases.Where(d => d.Permissions.IsAdmin)],
-                                  issued: Build);
-        Build();
-    }
-
-    /// <summary>
-    /// Окно токена: пояснение, тумблер «Включен» и отзыв. Тумблер действует сразу — выключить
-    /// токен нужно в ту минуту, когда стало ясно, что он утек, а не по кнопке «Сохранить».
-    /// </summary>
-    private async Task TokenSettingsAsync(int id)
-    {
-        if (VisualRoot is not Window win || Integrations is not { } registry) return;
-        if (!AllowIntegrations(this)) return;
-
-        if (registry.Token(id) is not { } token)
-        {
-            Build();
-            return;
-        }
-
-        var database = Databases.FirstOrDefault(d => d.DbId == token.DbId) is { } owner
-            ? NameOf(owner)
-            : "";
-
-        await new TokenSettingsDialog(
-                token.Name, database, token.Created, token.Used, token.Enabled,
-                enable: (dialog, on) =>
-                {
-                    if (!AllowIntegrations(dialog)) return false;
-
-                    registry.EnableToken(id, on);
-                    return true;
-                },
-                revoke: dialog => RevokeAsync(dialog, registry, token))
-            .ShowDialog(win);
-
-        Build();
-    }
-
-    private async Task RemoveTokenAsync(int id)
-    {
-        if (VisualRoot is not Window win || Integrations is not { } registry) return;
-        if (!AllowIntegrations(this)) return;
-
-        if (registry.Token(id) is { } token) await RevokeAsync(win, registry, token);
-
-        Build();
-    }
-
-    /// <summary>
-    /// Отозвать токен после подтверждения — одно на корзину в строке и на кнопку в окне токена.
-    /// Истина — отозван.
-    /// </summary>
-    private async Task<bool> RevokeAsync(Window owner, IntegrationsRegistry registry, AccessToken token)
-    {
-        if (!AllowIntegrations(owner)) return false;
-
-        var yes = await new ConfirmDialog(
-                $"Отозвать токен «{token.Name}»?\n\n"
-                + "Сторонняя программа, которая им пользуется, сразу получит отказ. Выданные по нему "
-                + "разрешения на чтение тоже пропадут. Пользователь-робот останется в базе: его "
-                + "имя стоит в истории изменений.",
-                confirmText: "Отозвать")
-            .ShowDialog<bool>(owner);
-
-        if (!yes) return false;
-
-        registry.RemoveToken(token.Id);
-        return true;
-    }
-
-    // ── Право на обмен ────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Есть ли право на настройку обмена. Спрашиваются ВСЕ открытые базы разом — тем же правилом,
-    /// что и на экранах интеграций: настройки обмена общие на машину, и спроси одну базу —
-    /// человек, которому соседняя запретила, обошел бы запрет, открыв ту, где разрешено.
-    ///
-    /// Этим же правом решается, ПОКАЗЫВАТЬ ли соединения и токены
-    /// (<see cref="InventoryFacts.IntegrationsAllowed"/>): показ и действие обязаны идти по одному
-    /// правилу, иначе человек видит строки, до которых его кнопки не допустят.
-    /// </summary>
-    private bool CanIntegrations()
-    {
-        // Спрашиваются ДОПУЩЕННЫЕ базы, а не все открытые: у базы, куда человека еще не пустили,
-        // права не спрашивают — там их нет ни на что, и такая база, стоящая в очереди на допуск,
-        // запирала бы обмен целиком. Тот же набор, что у экранов интеграций (MainWindow.GrantedDbs).
-        var bases = Databases.Where(d => d.Permissions.AccessGranted).ToList();
-
-        return bases.Count > 0 && bases.All(d => d.Permissions.Can(PermAction.IntegrationsSetup));
-    }
-
-    /// <summary>Пустить действие или объяснить отказ окном.</summary>
-    /// <param name="anchor">От чьего окна показать отказ: из окна токена — поверх него, а не за
-    /// ним.</param>
-    private bool AllowIntegrations(Visual anchor)
-    {
-        if (CanIntegrations()) return true;
-
-        PermissionNotice.Show(anchor, PermAction.IntegrationsSetup);
-        return false;
-    }
 }

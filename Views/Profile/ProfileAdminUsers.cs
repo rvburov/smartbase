@@ -64,7 +64,6 @@ public partial class ProfileView
         (PermAction.EditField,           "Свойства",  "IconSliders"),
         (PermAction.DeleteField,         "Свойства",  "IconSliders"),
         (PermAction.DuplicateField,      "Свойства",  "IconSliders"),
-        (PermAction.IntegrationsSetup,   "Интеграции", "IconWorkflow"),
     ];
 
     // Все прочитанные строки и то, что показано после фильтра и сортировки.
@@ -650,7 +649,7 @@ public sealed class AdminUserRow
         _isAdmin    = user.IsAdmin;
         _isApproved = user.IsApproved;
         _decided    = user.AccessDecided;
-        IsRobot     = SmartBase.Integrations.AccessToken.IsRobotKey(user.UserKey);
+        IsRobot     = LegacyRobotIdentity.IsRobotKey(user.UserKey);
         _scopeIsDatabase = scopeIsDatabase;
     }
 
@@ -754,7 +753,7 @@ public sealed class AdminUserRow
     /// допуска настраивать нечего, пока допуск не выдан.</summary>
     public bool RightsEnabled => !IsSelf && !_isAdmin && _isApproved;
 
-    /// <summary>Права уровня базы («Создавать коллекции», оба права интеграций) — только
+    /// <summary>Права уровня базы («Создавать коллекции») — только
     /// при выбранной области «вся база».</summary>
     public bool DatabaseOnlyEnabled => RightsEnabled && _scopeIsDatabase;
 

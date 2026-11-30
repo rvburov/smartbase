@@ -83,7 +83,7 @@ internal static class Program
             Run("общий авторазмер не принимает нативный сдвиг за ручное перемещение", NativeAutomaticResize);
             Run("отдельное главное окно сохраняет позицию при авторазмере", StandaloneAutomaticResize);
             Run("основные формы сохраняют позицию при изменении содержимого", CoreWindows);
-            Run("сценарные и служебные формы сохраняют позицию при изменении содержимого", ScenarioWindows);
+            Run("служебные формы сохраняют позицию при изменении содержимого", ServiceWindows);
             Run("вложенные настройки типов свойства не накапливают сдвиг", PropertyOptions);
         }
         Run("перенос, ручной resize и живая смена DPI сохраняют правильную опору", NativeEvents);
@@ -731,10 +731,10 @@ internal static class Program
             window => Settle(f.Main, window), window => new WorkspaceResizeShift(window, _moveBeforeResize));
     }
 
-    private static void ScenarioWindows()
+    private static void ServiceWindows()
     {
         using var f = new Fixture();
-        ScenarioWindowChecks.Run(f.Main, Check, window => Settle(f.Main, window),
+        ServiceWindowChecks.Run(f.Main, Check, window => Settle(f.Main, window),
             window => new WorkspaceResizeShift(window, _moveBeforeResize));
     }
 

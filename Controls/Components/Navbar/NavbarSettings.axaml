@@ -32,17 +32,6 @@
             <ComboBoxItem Content="Создать базу данных PostgreSQL" />
         </ComboBox>
 
-        <!-- Вкладки раздела «Интеграции»: Соединения, Запросы, Сценарии и остальные по
-             мере готовности. Переключатель именно здесь, а не строкой под сайдбаром: это
-             такой же выбор вида, как месяц/неделя в календаре, и место у него то же.
-             Выбор сохраняется, в отличие от меню «Добавить базу данных» рядом. -->
-        <ComboBox Grid.Column="2" x:Name="IntegrationsCombo"
-                  IsVisible="False"
-                  Width="210" Height="{StaticResource ControlHeightStandard}"
-                  VerticalAlignment="Center"
-                  Background="{StaticResource BrushSecondaryBg}"
-                  CornerRadius="{StaticResource RadiusBase}" />
-
         <!-- Поиск по списку действий — только в разделе «Сочетания клавиш». Общий виджет
              поиска приложения, без своей верстки. -->
         <w:SearchInput Grid.Column="3" x:Name="ShortcutSearchBox"

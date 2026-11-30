@@ -29,13 +29,6 @@ public static class SecretProtector
     // смена имени сделала бы их ненайденными. Новым потребителям — своя служба параметром.
     private const string KeychainService = "SmartBase PostgreSQL";
 
-    /// <summary>
-    /// Служба Связки ключей для секретов интеграций (токены и пароли сторонних программ).
-    /// Отдельная от паролей баз намеренно: удаление базы не должно задевать токен обмена,
-    /// а человеку в Связке ключей видно, что к чему относится.
-    /// </summary>
-    public const string IntegrationsService = "SmartBase Integrations";
-
     /// <summary>Строка уже в защищенном виде (имеет известный префикс)?</summary>
     public static bool IsProtected(string stored) =>
         stored.StartsWith(KeychainPrefix, StringComparison.Ordinal) ||

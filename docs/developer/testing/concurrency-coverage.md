@@ -14,8 +14,9 @@
 После исправлений последние результаты всех 24 нагрузочных вариантов успешны;
 [сводка повторных прогонов](#нагрузка-после-исправлений-26102026) отделена от исходных падений.
 
-С 30.11.2026 «Регистрация КД» удалена из программы. Прежние результаты с этим расширением
-сохранены как история проверок.
+С 30.11.2026 удалены «Регистрация КД», раздел «Интеграции» и расширение «Автоматизации».
+Прежние числа и результаты ниже сохранены как история проверок, а не текущий состав наборов.
+Команды актуальных прогонов — в [Tests/README.md](../../../Tests/README.md).
 
 ## Текущее состояние после исправлений
 
@@ -193,16 +194,12 @@
 | Раздел и действия | Имеющиеся проверки | Совместная работа, UI и сбои | Оставшаяся проверка |
 |---|---|---|---|
 | Импорт/экспорт коллекций: CSV, книги, JSON, переносимые ссылки | `ImportMatrixTests`, `ExportMatrixTests`, `CsvExportTests`, `ExportTraceTests`, `JsonTableSourceTests`, `PgBulkWriteTests`, `BigBookMemoryTests` | Функциональные, потоковые объемы, ограничения памяти; benchmarks import/export | Снимок экспорта при чужих правках/удалениях, параллельные импорты, отмена/сбой внутри пакета без частично подтвержденного результата |
-| Соединения/запросы, переменные, привязки и исходящие действия | `IntegrationsRegistryTests`, `RequestRunnerTests`, `RequestPreviewTests`, `CollectionBindingTests`, `OutgoingSourceTests`, `EgressHttpTests`, `EgressMirrorTests`, `ConcurrentExchangeAtomicityTests` | Локальные HTTP-ответы, запреты политики и ошибки сети; атомарная строка привязки, поздний отказ журнала, общий ключ и 1000 `integrations` | Шторм внешних HTTP-запросов/повторов, лимиты сетевой очереди и одновременная правка конфигурации привязки |
-| Входящие запросы, команды и папки обмена | `IngressHandlerTests`, `IngressReadTests`, `IngressRepliesTests`, `InboxReceiverTests`, `InboxCommandTests`, `InboxServiceTests`, `InboxModesTests`, `InboxFolderTests`, `InboxStreamTests` | Функциональные, допуск, квитанции и управляемые отказы | `ConcurrentIntegrationTests`: один файл у 8 приемников и повтор по квитанции; остаются разные файлы с одним MessageId, смерть получателя и конкурентные команды одного ключа |
-| Сценарии: вычисления, условие, запись, копия/перенос, вызов действия | `ScenarioRunnerTests`, `ScenarioActionTests`, `ScenarioComputeTests`, `ScenarioDeedsTests`, `ScenarioTransferTests`, `ScenarioAutomationTests`, `ScenarioIntakeTests`, `ConcurrentIntegrationTests`, `ConcurrentExchangeAtomicityTests` | Шаг записи атомарен, общий/независимые ключи и повтор; 1000 `integrations`; отдельные регрессии резервирования номеров расширений | Полный ScenarioRunner под нагрузкой со stop/restart, повтором внешней доставки и цепочкой нескольких действий |
-| Расписание сценариев и потоки | `ScenarioServiceTests`, `StreamServiceTests`, `ScenariosRegistryTests`, `StreamsRegistryTests` | Функциональные lifecycle и ошибки | Start/stop/restart во время входящих событий, два экземпляра планировщика, доставка без задвоения |
 | Заметки: создание/переименование/перенос/копия/сохранение/удаление файлов | Unit `VaultOperationsTests`, `VaultScannerTests`, `NoteAutosaveTests`, `NoteFormatTests`, `NoteMarkupScannerTests` | Настоящие временные файлы, BOM/переносы строк/отказ перезаписи соседа | `ConcurrentPersonalFilesTests`: 32 конфликта имен/сохранения и независимые файловые операции; остается настоящий UI autosave/удаление, отзыв доступа и сетевой обрыв |
 | Профиль, допуск, пароли базы, права и матрица действий | `DbAccessLifecycleTests`, `PermissionServiceTests`, `PermissionMatrixTests`, `PgAccessTests`, `FileAutoPermissionTests` | Управляемая чужая правка, удаление пользователя/разрешения, отказ доступа | `ConcurrentAccessTests`: регистрация и запись после явной перезагрузки отзыва; `multiuser access`: авторы/читатели; остается отзыв между проверкой и commit, открытый UI |
 | Менеджер паролей и защищенное хранилище | Unit `SecretsInventoryTests`, `SecretFieldConventionTests`, `ListenerPermissionsTests`; `DbSettingsRegistryTests`, `IntegrationsRegistryTests` | Инвентарь/допуск/маскировка и замена тестового секрета; это не проверка всех нативных хранилищ | Параллельная смена/удаление своих секретов в отдельных профилях, отказ системного хранилища; UI не должен показывать значение после отзыва прав |
 | Снятый контур: старые метки конфиденциальности | `LegacyConfidentialityTests` | SQLite/PostgreSQL, повторное открытие, дубль и перенос со старыми метками; метки остаются данными и не ограничивают работу | — |
-| Подключения PostgreSQL и внешних сервисов | `DbSettingsRegistryTests`, `IntegrationsRegistryTests`, `SecretFieldConventionTests` | Сохранение, замена и маскирование технических учетных данных | Нативные хранилища ОС требуют проверки своей платформы |
-| История изменений, диагностика и рабочий журнал запусков | `ChangeLogTests`, `LogReaderTests`, `RunJournalTests`, `ServiceGrids` | Пагинация, фильтры, экспорт, параллельное дописывание | Визуальные стенды и масштабирование проверяются отдельно |
+| Подключения PostgreSQL | `DbSettingsRegistryTests`, `SecretFieldConventionTests` | Сохранение, замена и маскирование технических учетных данных | Нативные хранилища ОС требуют проверки своей платформы |
+| История изменений и диагностика | `ChangeLogTests`, `LogReaderTests`, `ServiceGrids` | Пагинация, фильтры, экспорт, параллельное дописывание | Визуальные стенды и масштабирование проверяются отдельно |
 | Настройки, горячие клавиши, категории и реестр подключений | `DbSettingsRegistryTests`, `DbShortcutSettingsTests`, `CategoryRepositoryTests`; Unit settings/shortcuts; `Sections` | Функциональные и UI; настройки пользователя отделены от общих данных | `ConcurrentPersonalFilesTests`: 1000 отдельных хранилищ/реестров подключений; остается межпроцессный запуск, горячие клавиши и смена настроек при активных работах |
 | Оболочка: панели, масштаб/шрифты, меню, прокрутка, сочетания, автозапуск и выбор стартового раздела | Unit `SidebarModeTests`, `IconRegistryTests`, `ScreenReferenceTests`, `PopupListStandardTests`, `TransientPopupsTests`, `DragScrollTests`, `ShortcutActionsTests`, `AutostartTests`, `StartupModuleTests`; `Sections`, `EditGeometry`, `PopupGeometry`, `MarkupLayout` | Логика и headless геометрия; системный автозапуск и разные оконные платформы требуют своей ОС | UI-наблюдатель при фоновой нагрузке, переключение разделов/темы/масштаба без потери ввода, реальные системные службы/оконные менеджеры |
 | Старт, миграции, один экземпляр, подключение/закрытие базы | `InfrastructureSmokeTests`, `IntroSeedTests`, `SingleInstanceTests`, `MountResilienceTests`, `MountBackgroundTests`, `PragmaTests`, migration tests | Лок-файлы, живой/протухший migration lock, потеря пути, асинхронный mount; `Sections --only app/start` | Одновременные первые подключения/миграции разных процессов, закрытие во время I/O и потоков, восстановление после смерти клиента |
@@ -231,16 +228,11 @@
 | Сборка документов (`DocsCollection`) | `DocsCollectionScanTests`, `DocsCollectionShellTests`, `DocsCollectionFillTests`, `DocsCollectionVolumeTests` | Есть 8 обходов/заполнений собственных коллекций и сохранность файлов; меняющийся общий каталог отдельно | `./Tests/run-extensions.sh DocsCollection` |
 | Сбор времени (`TimeCollector`) | `TimeCollectorEngineTests`, `TimeCollectorRunTests`, `TimeCollectionWriterTests`, `OperationColumnsTests` | Есть 8 независимых книг, номера/строки результата и SHA-256 входов; общий выходной файл отдельно | `./Tests/run-extensions.sh TimeCollector` |
 | Маркировка PDF (`PdfWatermark`) | `PdfWatermarkEngineTests`, `WatermarkStampTests`, `IssueJournalTests`, `CopyNumberTests`, `PdfStandSmokeTests` | Есть 8 независимых маркировок, 8 выдач общего документа и устаревшие снимки журнала с проверкой уникальности; kill/recovery и отказ выхода отдельно | `./Tests/run-extensions.sh PdfWatermark` |
-| Автоматизации (`Automations`) | `SumByKeyTests`, `SheetActionTests`, `AutomationRegistryTests` | Есть 8 вызовов общих stateless SumByKey/SheetAction с независимыми книгами; общий целевой файл отдельно | `./Tests/run-extensions.sh Automations` |
 
-Всего в восьми `ConcurrentEngineTests` определено 10 случаев. Восемь проверяют независимые
-нагрузки, два — общие журналы и ключи. Повторная выдача копии сама по себе допускает
-следующий номер в PdfWatermark. Повтор Inbox с тем же MessageId
-проверяется отдельно по его контракту квитанций.
-
-Контракт регистрации, действий и настроек всех расширений проверяет отдельный набор
-`Tests/Extensions/Registry`. Это контроль отделяемости и оболочки, не нагрузка вычислительных
-движков и не многопользовательский доступ к общим документам.
+Наборы `ConcurrentEngineTests` проверяют независимые вычисления и общие выходные файлы.
+Повторная выдача копии в PdfWatermark допускает следующий номер. Контракт регистрации
+и настроек всех расширений проверяет отдельный набор `Tests/Extensions/Registry`. Это
+контроль отделяемости и оболочки, не нагрузка вычислительных движков.
 
 ## Команды проверки
 
@@ -263,7 +255,7 @@ dotnet run -c Release --project Tests/RecordPage -- --only fileprobe
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider sqlite --profile wal --clients 1000
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider sqlite --profile shared --clients 1000
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgres --clients 1000
-# Для каждого из planning/library/integrations/access/structure, по очереди:
+# Для каждого из planning/library/access/structure, по очереди:
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgres --scenario planning --clients 1000
 ```
 

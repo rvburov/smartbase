@@ -136,14 +136,8 @@ public partial class RecordPageView : UserControl
     private RecordPageViewModel? _vm;
     private ConstructorRepository? _repo;   // для перечитывания записи из БД (ReloadFromDb)
 
-    /// <summary>
-    /// Действия обмена над ПОКАЗЫВАЕМОЙ записью (docs/ROADMAP-API.md, шаг 6). Аргументы —
-    /// база и коллекция записи: панель может быть открыта межбазовым переходом, и спрашивать
-    /// «текущую базу приложения» здесь нельзя.
-    ///
-    /// Панель об интеграциях ничего не знает: она показывает то, что ей дали, и зовет то, что
-    /// ей дали. Собирает список раздел (<see cref="IntegrationActions"/>).
-    /// </summary>
+    /// <summary>Дополнительные действия над показанной записью. Аргументы — база
+    /// и коллекция записи, включая переходы между базами.</summary>
     public Func<int, int, IReadOnlyList<DataAction>>? DataActions { get; set; }
 
     // База ПОКАЗЫВАЕМОЙ записи (0 — активная). Панель может быть открыта межбазовым переходом, и тогда
@@ -1117,7 +1111,7 @@ public partial class RecordPageView : UserControl
         {
             var item = new MenuItem
             {
-                Header = Controls.Components.MenuIcons.IntegrationHeader(action.Title),
+                Header = Controls.Components.MenuIcons.ActionHeader(action.Title),
             };
 
             var run = action.Run;

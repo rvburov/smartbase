@@ -5,7 +5,6 @@ using SmartBase.Controls.Dialogs;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
-using SmartBase.Integrations;
 using SmartBase.Utils;
 
 namespace SmartBase.Views.ConstructorDb;
@@ -121,46 +120,12 @@ public partial class ConstructorControllerView : UserControl
         TableViewCtrl.VisibleRangeChanged += (_, range) => FooterConstructor.SetRange(range);
         TableViewCtrl.CellSelectionChanged += (_, label) => FooterConstructor.SetSelection(label);
 
-        // Точки вызова обмена: список собирается здесь, а показывает его таблица. Охват здесь —
-        // ВЫДЕЛЕННЫЕ записи, поэтому сценариев в списке нет: у сценария нет понятия «эти три
-        // записи». Вся коллекция целиком — из контекстного меню сайдбара.
-        TableViewCtrl.DataActions = DataActions;
         TableViewCtrl.DatabaseId  = () => CurrentDbId;
 
         // Стартовое состояние: коллекция не выбрана — заголовок-плейсхолдер и подсказка.
         NavbarConstructor.SetTitle("");
         SetEmptyState(true);
     }
-
-    /// <summary>
-    /// Подключить обмен (docs/ROADMAP-API.md, шаг 6). Не вызвали — точек вызова просто нет:
-    /// раздел данных обязан работать и без настроенных интеграций.
-    /// </summary>
-    /// <param name="integrations">Реестр интеграций из app.db.</param>
-    /// <param name="databases">Открытые базы — их спрашивают на момент запуска, а не при
-    /// подключении: база могла закрыться, пока коллекция висела на экране.</param>
-    public void AttachIntegrations(Database.IntegrationsRegistry?        integrations,
-                                   Func<IReadOnlyList<DatabaseManager>>? databases)
-    {
-        _integrations   = integrations;
-        _integrationDbs = databases;
-    }
-
-    private Database.IntegrationsRegistry?        _integrations;
-    private Func<IReadOnlyList<DatabaseManager>>? _integrationDbs;
-
-    /// <summary>
-    /// Действия обмена для открытой коллекции; пусто — показывать нечего.
-    ///
-    /// Сценариев здесь нет намеренно: охват меню строки — ВЫДЕЛЕННЫЕ записи, а у сценария нет
-    /// понятия «эти три записи». Коллекция целиком запускается из сайдбара.
-    /// </summary>
-    private IReadOnlyList<DataAction> DataActions() =>
-        VisualRoot is Window window && _currentCollectionId is int collection
-            ? IntegrationActions.Build(window, _integrations, _integrationDbs?.Invoke() ?? [],
-                                       scenarioRun: null, CurrentDbId, collection,
-                                       scenarios: false)
-            : [];
 
     // Пустое состояние (коллекция не выбрана): подсказка по центру, скрыты контролы
     // навбара (вид/запись) и нижняя панель — показывать навигацию по несуществующей

@@ -84,8 +84,6 @@ public partial class ProfileView : UserControl
 
         // Меню «Добавить пароль» живет в навбаре (правый край «Менеджера паролей»), а окна и права
         // — у самой описи: навбар только передает выбранный пункт.
-        HeaderBar.AddConnectionRequested += (_, _) => _ = _secrets?.AddConnectionAsync();
-        HeaderBar.AddTokenRequested      += (_, _) => _ = _secrets?.AddTokenAsync();
     }
 
     /// <summary>Рабочее пространство для панелей администратора и истории.</summary>
@@ -115,9 +113,6 @@ public partial class ProfileView : UserControl
         HeaderBar.Title = (ProfileRegistry.FindByKey(key) ?? ProfileRegistry.All[0]).Label;
         // Действия навбара расставляются по открытому разделу одним местом.
         HeaderBar.ShowSection(key);
-        // «Добавить пароль» — только в «Менеджере паролей»; в нем самом видимость уточнит
-        // сборка списка (ShowSecrets → SyncSecretsActions).
-        SyncSecretsActions();
 
         if (key == "admin")   RebuildAdminPanel();
         if (key == "secrets") ShowSecrets();

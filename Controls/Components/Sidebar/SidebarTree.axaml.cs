@@ -1255,19 +1255,11 @@ public partial class SidebarTree : UserControl
     // Сдвиг попапа сабменю — общий для всех подменю сайдбара (цвет, поля-даты, исполнители).
     private static void FixSubmenuGap(MenuItem item) => MenuIcons.FixSubmenuGap(item);
 
-    /// <summary>
-    /// Действия обмена для коллекции сайдбара (docs/ROADMAP-API.md, шаг 6); <c>null</c> — обмен
-    /// не подключен, и пункта в меню нет вовсе. Аргументы — база и коллекция узла: сайдбар
-    /// показывает коллекции ВСЕХ смонтированных баз, и «текущая база» тут ничего не значит.
-    ///
-    /// Сайдбар об интеграциях не знает: он показывает то, что ему дали, и зовет то, что ему
-    /// дали. Собирает список раздел данных (<c>Views/ConstructorDb/IntegrationActions.cs</c>).
-    /// </summary>
+    /// <summary>Дополнительные действия над коллекцией. Аргументы — база и коллекция узла;
+    /// без обработчика пункт меню не показывается.</summary>
     public Func<int, int, IReadOnlyList<DataAction>>? DataActions { get; set; }
 
-    // Пункт «Действия» в меню коллекции. Состав спрашивается на КАЖДОЕ открытие меню: обмен
-    // могли настроить, пока окно висело на экране. Пусто — пункта нет: пункт, который всегда
-    // есть и всегда пуст, читается как поломка.
+    // Пункт «Действия» собирается при открытии меню и скрыт, если список пуст.
     private void AddActionItems(ContextMenu menu, int dbId, int collectionId)
     {
         var actions = DataActions?.Invoke(dbId, collectionId) ?? [];
@@ -1280,7 +1272,7 @@ public partial class SidebarTree : UserControl
 
         foreach (var action in actions)
         {
-            var item = new MenuItem { Header = MenuIcons.IntegrationHeader(action.Title) };
+            var item = new MenuItem { Header = MenuIcons.ActionHeader(action.Title) };
             var run  = action.Run;
 
             // Пустой список записей означает «вся коллекция»: собирает их сама отправка,

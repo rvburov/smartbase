@@ -17,21 +17,6 @@ public class SystemDbContext : DbContext
     public DbSet<DatabaseRefEntity> Databases { get; set; } = null!;
     public DbSet<AppSettingEntity>  Settings  { get; set; } = null!;
 
-    /// <summary>Соединения интеграций — локальные, как и все настройки обмена (см. сущность).</summary>
-    public DbSet<IntegrationConnectionEntity> IntegrationConnections { get; set; } = null!;
-
-    /// <summary>Запросы интеграций — лежат рядом с соединениями, поодиночке они бессмысленны.</summary>
-    public DbSet<IntegrationRequestEntity> IntegrationRequests { get; set; } = null!;
-
-    /// <summary>Сценарии — там же: сценарий в файле базы сработал бы на каждой открытой копии.</summary>
-    public DbSet<IntegrationScenarioEntity> IntegrationScenarios { get; set; } = null!;
-
-    /// <summary>Потоки событий — там же: поток в файле базы открыла бы каждая копия программы.</summary>
-    public DbSet<IntegrationStreamEntity> IntegrationStreams { get; set; } = null!;
-
-    /// <summary>Токены входящего канала — тоже локальные: порт слушает одна машина.</summary>
-    public DbSet<IntegrationTokenEntity> IntegrationTokens { get; set; } = null!;
-
     private readonly string _path;
 
     public SystemDbContext(string path) => _path = path;
@@ -51,36 +36,6 @@ public class SystemDbContext : DbContext
         {
             e.ToTable("app_settings");
             e.HasKey(x => x.Key);
-        });
-
-        model.Entity<IntegrationConnectionEntity>(e =>
-        {
-            e.ToTable("integration_connections");
-            e.HasKey(x => x.Id);
-        });
-
-        model.Entity<IntegrationRequestEntity>(e =>
-        {
-            e.ToTable("integration_requests");
-            e.HasKey(x => x.Id);
-        });
-
-        model.Entity<IntegrationScenarioEntity>(e =>
-        {
-            e.ToTable("integration_scenarios");
-            e.HasKey(x => x.Id);
-        });
-
-        model.Entity<IntegrationStreamEntity>(e =>
-        {
-            e.ToTable("integration_streams");
-            e.HasKey(x => x.Id);
-        });
-
-        model.Entity<IntegrationTokenEntity>(e =>
-        {
-            e.ToTable("integration_tokens");
-            e.HasKey(x => x.Id);
         });
     }
 }

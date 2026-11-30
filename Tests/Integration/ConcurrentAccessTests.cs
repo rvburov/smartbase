@@ -1,10 +1,8 @@
 using Microsoft.EntityFrameworkCore;
-using SmartBase.Core.Importers;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Entities;
 using SmartBase.Database.Repositories;
-using SmartBase.Integrations;
 using SmartBase.Utils;
 
 namespace SmartBase.Tests.Integration;
@@ -80,16 +78,10 @@ public sealed class ConcurrentAccessTests
     // Права являются кеш-снапшотом приложения. Проверяется именно принятие чужого отзыва
     // после Reload, как после тика поллера; не придумывается мгновенная инвалидизация кешей.
     [SkippableTheory]
-    [InlineData("sqlite", "bulk")]
-    [InlineData("sqlite-shared", "bulk")]
-    [InlineData("postgres", "bulk")]
-    [InlineData("sqlite", "binding")]
-    [InlineData("sqlite-shared", "binding")]
-    [InlineData("postgres", "binding")]
-    [InlineData("sqlite", "scenario")]
-    [InlineData("sqlite-shared", "scenario")]
-    [InlineData("postgres", "scenario")]
-    public void Reloaded_remote_revocation_cannot_be_bypassed_by_isolated_writes(string profile, string route)
+    [InlineData("sqlite")]
+    [InlineData("sqlite-shared")]
+    [InlineData("postgres")]
+    public void Reloaded_remote_revocation_cannot_be_bypassed_by_isolated_writes(string profile)
     {
         using var f = new MultiUserTestDatabase(profile);
         var collection = SampleData.AddCollection(f.Repo, "Запрет записи").Id!.Value;
@@ -112,11 +104,6 @@ public sealed class ConcurrentAccessTests
         f.Manager.Context.ChangeTracker.Clear();
         var recordLogCount = f.Manager.Context.ChangeLog.Count(l => l.TargetType == "record");
         var permissions = new PermissionService[Clients];
-        var binding = new CollectionBinding(1, collection,
-            [new BindingColumn("Название", null), new BindingColumn("Значение", text)],
-            MatchColumn: "Название", CreateMissing: false);
-        var schema = new ImportSchema("Название", ["Значение"], 1, 0);
-
         MultiUserTestDatabase.RunClients(f, Clients, (_, context, client) =>
         {
             using var actor = CurrentUser.ActAs(Key(client), Name(client));
@@ -125,16 +112,8 @@ public sealed class ConcurrentAccessTests
             var repo = new ConstructorRepository(context) { Permissions = permissions[client] };
             Assert.Throws<PermissionDeniedException>(() =>
             {
-                if (route == "bulk")
-                    repo.SetCellsBulkIsolatedAsync(collection, [new(records[client], text, "Запрещенное")],
-                        null, "Вставка").GetAwaiter().GetResult();
-                else if (route == "binding")
-                    repo.ApplyRowsIsolated(binding, schema,
-                        [new ImportRow(Name(client), ["Запрещенное"])], CancellationToken.None);
-                else
-                    repo.WriteRecordsIsolated(collection,
-                        [new Dictionary<string, string> { ["Название"] = Name(client), ["Значение"] = "Запрещенное" }],
-                        CancellationToken.None, matchField: "Название", createMissing: false);
+                repo.SetCellsBulkIsolatedAsync(collection, [new(records[client], text, "Запрещенное")],
+                    null, "Вставка").GetAwaiter().GetResult();
             });
         }, beforeStart: (_, context, client) =>
         {

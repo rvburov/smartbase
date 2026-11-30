@@ -38,14 +38,11 @@ public sealed record ExtensionSettingButton(string Text, Func<ExtensionSettingRu
 /// <param name="Read">Актуальное значение ключа этого расширения, включая еще не сохраненный ввод.</param>
 /// <param name="Save">Сохранить значение ключа этого расширения.</param>
 /// <param name="Owner">Текущее окно для диалогов; до прикрепления к окну — <c>null</c>.</param>
-/// <param name="Replies">Текущий путь отправки ответов; <c>null</c> — интеграции недоступны.</param>
 public sealed record ExtensionSettingEditorContext(
     Func<string, string> Read, Action<string, string> Save,
-    Func<Window?> Owner, Func<IActionReplies?> Replies, Func<IExtensionRequests?>? Requests = null);
+    Func<Window?> Owner);
 
 /// <summary>Что оболочка дает кнопке настройки.</summary>
 /// <param name="Owner">Окно настроек — владелец диалогов кнопки.</param>
 /// <param name="Value">Значение поля в момент нажатия.</param>
-/// <param name="Replies">Отправка сообщения путем ответов сценариев (см.
-/// <see cref="IActionReplies"/>); <c>null</c> — интеграции недоступны.</param>
-public sealed record ExtensionSettingRun(Window Owner, string Value, IActionReplies? Replies);
+public sealed record ExtensionSettingRun(Window Owner, string Value);

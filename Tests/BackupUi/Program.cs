@@ -26,6 +26,12 @@ void Check(bool condition, string message)
 }
 
 var settings = new SettingsView();
+settings.ShowCategory("integrations");
+Check(settings.FindControl<Control>("GeneralPanel")!.IsVisible,
+    "Сохраненный раздел прежней версии открывает общие настройки после удаления интеграций");
+settings.ShowCategory("backup");
+Check(settings.FindControl<Control>("BackupPanel")!.IsVisible,
+    "После перехода из удаленного раздела настройки резервных копий доступны");
 var toggle = settings.FindControl<ToggleSwitch>("BackupNotificationsToggle")!;
 Check(toggle is not null, "Тумблер уведомлений о резервных копиях загружается из разметки");
 Check(toggle!.IsChecked == false, "Тумблер выключен по умолчанию");

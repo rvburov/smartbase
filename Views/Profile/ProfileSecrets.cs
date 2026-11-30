@@ -3,9 +3,9 @@ using SmartBase.Controls.Components.Security;
 namespace SmartBase.Views.Profile;
 
 /// <summary>
-/// «Менеджер паролей» в модуле «Профиль» (docs/ROADMAP-API.md, шаг 16): опись секретов машины
+/// «Менеджер паролей» в модуле «Профиль»: опись секретов машины
 /// собирает <see cref="SecretsView"/>, здесь — только хозяйство раздела: создать опись, перестроить
-/// ее при смене открытых баз и показать «Добавить пароль» в навбаре тому, кому есть что заводить.
+/// ее при смене открытых баз.
 /// </summary>
 public partial class ProfileView
 {
@@ -29,9 +29,6 @@ public partial class ProfileView
         {
             _secrets = new SecretsView();
             _secrets.DatabaseRenamed += (_, e) => DatabaseRenamed?.Invoke(this, e);
-            // Список перестраивается после каждого действия и при смене открытых баз — и каждый
-            // раз заново сверяется, кому показывать «Добавить пароль».
-            _secrets.Built += (_, _) => SyncSecretsActions();
             SecretsPanel.Children.Add(_secrets);
         }
 
@@ -39,17 +36,8 @@ public partial class ProfileView
     }
 
     /// <summary>
-    /// «Добавить пароль» в навбаре — только в этом разделе и только тому, кому есть что им
-    /// заводить: оба пункта меню (соединение, токен) спрашивают право на настройку обмена.
-    /// Кнопка, ведущая туда, куда человека не пустят, хуже отсутствующей.
-    /// </summary>
-    private void SyncSecretsActions() =>
-        HeaderBar.ShowSecretsActions =
-            _categoryKey == "secrets" && _secrets?.ForIntegrations == true;
-
-    /// <summary>
     /// Перестроить опись, если она на экране: база открылась или закрылась, админство выдали или
-    /// отозвали — строки и кнопка «Добавить пароль» обязаны следовать за этим сразу. Модуль
+    /// отозвали — строки должны следовать за этим сразу. Модуль
     /// «Профиль» скрыт — строить незачем: при возврате в него ShowCategory соберет список заново.
     /// </summary>
     private void RefreshSecrets()

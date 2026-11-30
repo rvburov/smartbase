@@ -1,11 +1,9 @@
 using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
-using SmartBase.Core.Importers;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Entities;
 using SmartBase.Database.Repositories;
-using SmartBase.Integrations;
 using SmartBase.Utils;
 
 namespace SmartBase.Tests.Integration;
@@ -17,12 +15,8 @@ public sealed class FileAutoPermissionTests
     [Theory]
     [InlineData("bulk", false)]
     [InlineData("bulk", true)]
-    [InlineData("binding", false)]
-    [InlineData("binding", true)]
-    [InlineData("scenario", false)]
-    [InlineData("scenario", true)]
-    [InlineData("use", false)]
-    [InlineData("use", true)]
+    [InlineData("isolated", false)]
+    [InlineData("isolated", true)]
     public async Task Queued_work_from_an_isolated_edit_rechecks_revoked_rights(string route, bool denyView)
     {
         using var f = new Fixture();
@@ -40,12 +34,8 @@ public sealed class FileAutoPermissionTests
     }
 
     [Theory]
-    [InlineData("binding", false)]
-    [InlineData("binding", true)]
-    [InlineData("scenario", false)]
-    [InlineData("scenario", true)]
-    [InlineData("use", false)]
-    [InlineData("use", true)]
+    [InlineData("isolated", false)]
+    [InlineData("isolated", true)]
     public void Queued_work_from_an_isolated_creation_rechecks_revoked_rights(string route, bool denyView)
     {
         using var f = new Fixture();
@@ -63,9 +53,7 @@ public sealed class FileAutoPermissionTests
     }
 
     [Theory]
-    [InlineData("binding")]
-    [InlineData("scenario")]
-    [InlineData("use")]
+    [InlineData("isolated")]
     public void Creation_with_only_create_permission_keeps_initial_fields_and_skips_auto_file(string route)
     {
         using var f = new Fixture();
@@ -85,7 +73,7 @@ public sealed class FileAutoPermissionTests
     public void Work_with_kept_rights_materializes_only_the_created_record()
     {
         using var f = new Fixture();
-        var created = f.Create("use");
+        var created = f.Create("isolated");
         Assert.Equal(ConstructorRepository.FileAutoResolveResult.Ok,
             ConstructorRepository.ExecuteFileAutoWork(f.WorkFor(created)));
         Assert.Equal(f.Match, f.Value(created));
@@ -145,56 +133,25 @@ public sealed class FileAutoPermissionTests
                     [new(Existing, SourceField, "A")], null, "Вставка");
                 Assert.Equal(1, result.Changed);
             }
-            else if (route == "binding")
-            {
-                var result = Repo.ApplyRowsIsolated(Binding("Название"), Schema,
-                    [new("Existing", ["A"])], CancellationToken.None);
-                Assert.Equal(1, result.Updated);
-            }
-            else if (route == "scenario")
-            {
-                var result = Repo.WriteRecordsIsolated(Collection, [Row("Existing")], CancellationToken.None,
-                    matchField: "Название", createMissing: false);
-                Assert.Null(result.Trouble);
-                Assert.Equal(1, result.Updated);
-            }
             else
-                Repo.UseIsolated(Collection, repo => repo.SetFieldValue(Existing, SourceField, "A"));
+            {
+                Database.Permissions.Demand(PermAction.EditRecord, Collection);
+                using var ctx = new AppDbContext(Database.Path);
+                var repo = new ConstructorRepository(ctx) { FileAutoPermissions = Database.Permissions };
+                repo.SetFieldValue(Existing, SourceField, "A");
+            }
         }
 
         public int Create(string route)
         {
-            if (route == "binding")
-            {
-                var result = Repo.ApplyRowsIsolated(Binding(), Schema,
-                    [new("New", ["A"])], CancellationToken.None);
-                Assert.Equal(1, result.Created);
-            }
-            else if (route == "scenario")
-            {
-                var result = Repo.WriteRecordsIsolated(Collection, [Row("New")], CancellationToken.None);
-                Assert.Null(result.Trouble);
-                Assert.Equal(1, result.Created);
-            }
-            else
-                Repo.UseIsolated(Collection, repo =>
-                {
-                    var record = repo.AddRecord(new DbRecord { CollectionId = Collection, Title = "New", Position = 2000 });
-                    repo.SetFieldValue(record.Id!.Value, SourceField, "A");
-                    return record.Id.Value;
-                });
-
-            using var read = new AppDbContext(Database.Path);
-            return read.DbRecords.Single(record => record.CollectionId == Collection && record.Title == "New").Id;
+            Assert.Equal("isolated", route);
+            Database.Permissions.Demand(PermAction.CreateRecord, Collection);
+            using var ctx = new AppDbContext(Database.Path);
+            var repo = new ConstructorRepository(ctx) { FileAutoPermissions = Database.Permissions };
+            var record = repo.AddRecord(new DbRecord { CollectionId = Collection, Title = "New", Position = 2000 });
+            repo.SetFieldValue(record.Id!.Value, SourceField, "A");
+            return record.Id.Value;
         }
-
-        private CollectionBinding Binding(string match = "") => new(1, Collection,
-            [new("Название", null), new("Источник", SourceField)], MatchColumn: match);
-        private static ImportSchema Schema => new("Название", ["Источник"], 1, 0);
-        private static IReadOnlyDictionary<string, string> Row(string title) => new Dictionary<string, string>
-        {
-            ["Название"] = title, ["Источник"] = "A",
-        };
 
         public string Value(int record) => Read(record, FileField);
         public string Source(int record) => Read(record, SourceField);

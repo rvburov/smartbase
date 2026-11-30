@@ -12,7 +12,6 @@ using SmartBase.Controls.Widgets;
 using SmartBase.Database;
 using SmartBase.Database.Entities;
 using SmartBase.Extensions;
-using SmartBase.Integrations;
 using SmartBase.Settings;
 using SmartBase.Utils;
 
@@ -73,10 +72,6 @@ public partial class SettingsView : UserControl
         {
             var text = $"Версия {version.Major}.{version.Minor}.{version.Build}";
             if (BuildDate() is { } built) text += $" · сборка {built:dd.MM.yyyy}";
-            // Особая сборка называет себя здесь. Без этого через полгода никто не скажет, какая
-            // из них стоит на машине, а отличаются они тем, о чем спрашивает служба безопасности
-            // (docs/ROADMAP-API.md, 10.16.1).
-            if (BuildFlavour() is { Length: > 0 } flavour) text += " · " + flavour;
             VersionText.Text = text;
         }
         DataPathText.Text   = AppSettings.AppDataDir;
@@ -133,9 +128,6 @@ public partial class SettingsView : UserControl
         HeaderBar.ConnectPostgresRequested += (_, _) => OnConnectPostgresClick(this, new RoutedEventArgs());
         HeaderBar.CreatePostgresRequested  += (_, _) => OnCreatePostgresClick(this, new RoutedEventArgs());
         HeaderBar.ExportLogsRequested      += (_, _) => _ = ExportLogsToCsv();
-
-        // Переключатель вкладок «Интеграций» — там же, в навбаре (виден только в этом разделе).
-        HeaderBar.IntegrationTabRequested  += (_, key) => ShowIntegrationTab(key);
 
         // Поиск по сочетаниям клавиш — тоже в навбаре; каждая правка строки пересобирает список.
         HeaderBar.ShortcutSearchChanged    += (_, text) => OnShortcutSearchChanged(text);
@@ -401,9 +393,7 @@ public partial class SettingsView : UserControl
                     if (fields.TryGetValue(key, out var field) && field.Text != value) field.Text = value;
                     AppSettings.SaveExtensionSetting(extension.Id, key, value);
                 },
-                () => VisualRoot as Window,
-                () => _registry is { } registry ? new ActionReplies(registry.Integrations) : null,
-                () => _registry is { } data ? new ExtensionRequests(data.Integrations) : null);
+                () => VisualRoot as Window);
 
             foreach (var setting in extension.Settings)
                 rows.Children.Add(BuildSettingField(extension, setting, context, fields));
@@ -488,8 +478,7 @@ public partial class SettingsView : UserControl
     }
 
     // Кнопка под полем настройки: что она делает и что говорит человеку, решает расширение.
-    // Оболочка дает ей значение поля и отправку путем ответов сценариев (ActionReplies) — сама
-    // кнопка ни сценариев, ни запросов не знает.
+    // Оболочка дает кнопке текущее значение поля и окно для диалогов.
     private Button BuildSettingButton(IExtension extension, ExtensionSetting setting,
                                       ExtensionSettingButton button, TextBox box)
     {
@@ -513,8 +502,7 @@ public partial class SettingsView : UserControl
             run.IsEnabled = false;
             try
             {
-                var replies = _registry is { } registry ? new ActionReplies(registry.Integrations) : null;
-                await button.Run(new ExtensionSettingRun(owner, value, replies));
+                await button.Run(new ExtensionSettingRun(owner, value));
             }
             catch (Exception ex)
             {
@@ -538,18 +526,6 @@ public partial class SettingsView : UserControl
     // путь к запущенному .exe; работает одинаково в обычной и single-file-сборке
     // (в отличие от Assembly.Location, который в single-file пуст и дает warning IL3000).
     // Так дата всегда отражает текущий бинарь и видна в раздаваемой версии — без ручного указания.
-    /// <summary>
-    /// Признак сборки без встроенного HTTP-слушателя.
-    /// </summary>
-    private static string BuildFlavour()
-    {
-        var parts = new List<string>(2);
-
-        if (!SmartBase.Integrations.IngressGate.ListenerBuild)   parts.Add("без слушателя");
-
-        return string.Join(", ", parts);
-    }
-
     private static DateTime? BuildDate()
     {
         try
@@ -1178,26 +1154,12 @@ public partial class SettingsView : UserControl
     // правит в окне настроек название с паролем подключения).
     /// <param name="taskStages">Стадии задач всех допущенных баз — для списка «Стадия новой
     /// задачи» в разделе «Задачи»; null — только три стандартные.</param>
-    /// <param name="databases">Открытые базы, к которым допущен текущий пользователь. Зовется
-    /// каждый раз заново, а не берется списком: базы монтируются и отцепляются на ходу, а
-    /// «Интеграции» укладывают ответ в коллекцию выбранной базы и обязаны видеть их состав
-    /// таким, каков он сейчас.</param>
-    /// <param name="ingress">Служба приема по сети — открывает и закрывает порт. Передается
-    /// самой службой, а не парой обратных вызовов: экрану нужны и состояние, и действие, и
-    /// расщеплять их значило бы завести два мнения о том, слушаем ли мы сейчас.</param>
-    /// <param name="inboxSweep">Разобрать папку обмена немедленно. Ведет это служба приема
-    /// (<c>InboxService</c>) — та же, что ходит по расписанию: две реализации одного обхода
-    /// разошлись бы на первой же правке.</param>
     public void Initialize(DatabaseRegistry registry, Func<int, bool> isMounted,
                            Func<int, (string Text, bool Failed)?>? queueStatus = null,
                            Func<int, DatabaseManager.StorageStats?>? storage = null,
                            Func<int, bool>? isDbAdmin = null,
                            Func<IReadOnlyList<string>>? taskStages = null,
-                           Func<IReadOnlyList<DatabaseManager>>? databases = null,
-                           Func<CancellationToken, Task<InboxRun>>? inboxSweep = null,
-                           Func<Scenario, CancellationToken, Task<ScenarioOutcome>>? scenarioRun = null,
-                           IngressService? ingress = null,
-                           StreamService? streams = null)
+                           Func<IReadOnlyList<DatabaseManager>>? databases = null)
     {
         _registry    = registry;
         _isMounted   = isMounted;
@@ -1206,24 +1168,12 @@ public partial class SettingsView : UserControl
         _taskStages  = taskStages;
         _isDbAdmin   = isDbAdmin;
         _databases   = databases;
-        _inboxSweep  = inboxSweep;
-        _scenarioRun = scenarioRun;
-        _ingress     = ingress;
-        _streams     = streams;
         RefreshDatabaseList();
     }
 
     private Func<int, DatabaseManager.StorageStats?>? _storage;
     private Func<int, bool>?                          _isDbAdmin;
     private Func<IReadOnlyList<DatabaseManager>>?     _databases;
-    private Func<CancellationToken, Task<InboxRun>>? _inboxSweep;
-    private Func<Scenario, CancellationToken, Task<ScenarioOutcome>>? _scenarioRun;
-    // Служба приема по сети: экран ее включает, а она отвечает, слушает или нет и почему.
-    private IngressService? _ingress;
-    // Служба потоков событий: экран спрашивает у нее, слушается ли поток, и зовет сверку после
-    // правки карточек — чтобы слушание перезапустилось сразу, а не через полминуты.
-    private StreamService? _streams;
-
     // Перестроить список (статус монтирования мог измениться). Вызывается из MainWindow.
     public void RefreshDatabases() => RefreshDatabaseList();
 
@@ -1262,6 +1212,7 @@ public partial class SettingsView : UserControl
     // Переключение раздела: заголовок + видимость соответствующей панели.
     public void ShowCategory(string key)
     {
+        key = (SettingsRegistry.FindByKey(key) ?? SettingsRegistry.All[0]).Key;
         // Порог медленности: раздел настроек (списки, панели, инструкция) дольше Diag.UiOpen — в журнал.
         using var slow = Logging.Diag.Measure($"открытие настроек «{(SettingsRegistry.FindByKey(key) ?? SettingsRegistry.All[0]).Label}»",
                                               Logging.Diag.UiOpen);
@@ -1274,7 +1225,6 @@ public partial class SettingsView : UserControl
         LibraryPanel.IsVisible    = key == "library";
         ConstructorPanel.IsVisible = key == "constructor";
         ExtensionsPanel.IsVisible = key == "extensions";
-        IntegrationsPanel.IsVisible = key == "integrations";
         GuidePanel.IsVisible      = key == "guide";
         NotesPanel.IsVisible      = key == "notes";
         ShortcutsPanel.IsVisible  = key == "shortcuts";
@@ -1291,14 +1241,12 @@ public partial class SettingsView : UserControl
         // Кнопка «Добавить базу данных» в навбаре осмысленна только в разделе БД.
         HeaderBar.ShowDatabaseActions = key == "database";
         HeaderBar.ShowLogsActions     = key == "logs";
-        HeaderBar.ShowIntegrationTabs = key == "integrations";
         // Поиск по действиям нужен только своему разделу; уход очищает строку отбора.
         HeaderBar.ShowShortcutSearch  = key == "shortcuts";
 
         if (key == "logs")       RebuildLogsPanel();
         if (key == "guide")      BuildGuide();
         if (key == "extensions") BuildExtensionsPanel();
-        if (key == "integrations") BuildIntegrationsPanel();
         if (key == "backup")     RebuildBackupPanel();
         if (key == "calendar")   RebuildCalendarPanel();
         if (key == "tasks")      RebuildTasksPanel();

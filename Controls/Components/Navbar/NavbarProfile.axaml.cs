@@ -1,7 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Media;
-using Avalonia.Threading;
 
 namespace SmartBase.Controls.Components;
 
@@ -16,8 +15,8 @@ public sealed record NavbarDb(string Name, Geometry? Icon);
 /// <summary>
 /// Навбар раздела «Профиль»: заголовок выбранного раздела слева, действия раздела справа.
 ///
-/// Действий три рода, и у каждого свой раздел: выбор базы («Панель администратора» и «История
-/// изменений»), выгрузка («История изменений»), меню «Добавить пароль» («Менеджер паролей»). Кто из них виден, решает ОДИН метод
+/// Выбор базы доступен в панели администратора и истории изменений, выгрузка — в истории.
+/// Видимость действий задает метод
 /// <see cref="ShowSection"/>, а не набор отдельных переключателей: подпись списка баз и кнопка
 /// выгрузки общие у двух разделов, и два независимых переключателя гасили бы их по очереди.
 ///
@@ -34,10 +33,6 @@ public partial class NavbarProfile : UserControl
 
     /// <summary>Нажата кнопка выгрузки истории изменений в CSV.</summary>
     public event EventHandler? ExportRequested;
-
-    /// <summary>Пункты меню «Добавить пароль» (обработку ведет ProfileView).</summary>
-    public event EventHandler? AddConnectionRequested;
-    public event EventHandler? AddTokenRequested;
 
     private bool _syncingHistoryDbs;
     private bool _syncingAdminDbs;
@@ -58,37 +53,13 @@ public partial class NavbarProfile : UserControl
                 AdminDbChanged?.Invoke(this, EventArgs.Empty);
         };
 
-        AddSecretCombo.SelectionChanged += (_, _) =>
-        {
-            var idx = AddSecretCombo.SelectedIndex;
-            if (idx < 0) return;   // сброс выбора ниже — не действие
-
-            // Сброс — СРАЗУ, в этом же такте. Отложенный (в Post) успевал показать выбранный
-            // пункт на месте плейсхолдера, и надпись «Добавить пароль» моргала выбранным
-            // словом. Присваивание входит в этот же обработчик с idx = -1 и гасится проверкой
-            // выше.
-            AddSecretCombo.SelectedIndex = -1;
-
-            // А вот действие — отложенно: модальное окно не должно открываться внутри обработки
-            // выбора, иначе выпадашка остается открытой за ним.
-            Dispatcher.UIThread.Post(() =>
-            {
-                switch (idx)
-                {
-                    case 0: AddConnectionRequested?.Invoke(this, EventArgs.Empty); break;
-                    case 1: AddTokenRequested?.Invoke(this, EventArgs.Empty);      break;
-                }
-            });
-        };
     }
 
     /// <summary>Заголовок раздела профиля.</summary>
     public string Title { set => TitleText.Text = value; }
 
     /// <summary>
-    /// Расставить действия под открытый раздел (ключ из <c>ProfileRegistry</c>). Меню «Добавить
-    /// пароль» этот метод не трогает: его видимость зависит еще и от прав, и уточняет ее
-    /// <see cref="ShowSecretsActions"/> сразу следом.
+    /// Расставить действия под открытый раздел (ключ из <c>ProfileRegistry</c>).
     /// </summary>
     public void ShowSection(string key)
     {
@@ -100,10 +71,6 @@ public partial class NavbarProfile : UserControl
         AdminDbCombo.IsVisible   = admin;
         ExportBtn.IsVisible      = history;
     }
-
-    /// <summary>Показать/скрыть «Добавить пароль» (виден только в «Менеджере паролей» и только
-    /// тому, кому разрешена настройка обмена: оба пункта спрашивают это право).</summary>
-    public bool ShowSecretsActions { set => AddSecretCombo.IsVisible = value; }
 
     private void OnExportClick(object? sender, RoutedEventArgs e) =>
         ExportRequested?.Invoke(this, EventArgs.Empty);

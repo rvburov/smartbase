@@ -13,7 +13,6 @@
 |---|---|---|
 | [RecordDialog](../../../Controls/Dialogs/RecordDialog.axaml.cs) | создание/редактирование события календаря (заголовок, даты, all-day, описание, коллекция; «База данных» при мультибазе; «Дата записи» — выбор/перенос поля-даты, список включает и выключенные из календаря даты: выбранной поднимут тумблер при сохранении); пресеты даты/времени | `RecordDialogResult?` (запись или флаг удаления) |
 | [ConfirmDialog](../../../Controls/Dialogs/ConfirmDialog.axaml.cs) | подтверждение действия (например, удаление N записей) | `bool` |
-| [ScenarioDownloadDialog](../../../Controls/Dialogs/ScenarioDownloadDialog.axaml.cs) | шаг «Получить файл»: выбор запроса GET и выражение имени вложения; пропуск скачивания при пустом имени | `ScenarioStep?` |
 | [PropertyEditorDialog](../../../Controls/Dialogs/PropertyEditorDialog.axaml.cs) | создание/редактирование свойства (поля) коллекции; для типа «Дата» — тумблер «Отображать в календаре» (`IsCalStart`, у нового свойства СНЯТ); для «Пользователя» — «Добавить в раздел задач»; оба тумблера доводят коллекцию до набора ролей и через `ConfirmDialog` спрашивают, подтягивать ли одноименные столбцы ([[../features/tasks]]); для «Список»/«Статус» — блок «Пункты списка» (опции `ConfigJson`, у «Статуса» три статуса по умолчанию); красная плашка «привязано к разделу» у столбца с ролью (см. ниже); режим переименования системной колонки | `bool?` + `ResultName` |
 | [DisplayDialog](../../../Controls/Dialogs/DisplayDialog.axaml.cs) | «Отображение»: видимость и уровни колонок | `bool?` |
 | [RecordDisplayDialog](../../../Controls/Dialogs/RecordDisplayDialog.axaml.cs) | «Отображение записей»: видимость/порядок строк | `bool?` |
@@ -128,17 +127,15 @@ callbacks. Доступная высота ниже сохраненной то�
 | Compact | `DialogWidthCompact` | 420 × авто | `ConfirmDialog`, `NotificationRecordDialog`, `PasswordDialog`, `ProgressDialog` |
 | Base | `DialogWidthBase` | 520 × авто | все формы: `RecordDialog`, `TaskDialog`, `CollectionDialog`, `GroupDialog`, `CreateItemDialog`, `NoteItemDialog`, `LocationDialog`, `RecordLocationDialog`, `PropertyEditorDialog`, `CreateDatabaseDialog`, `DbSettingsDialog`, `ImportExportDialog`, `MasterHashDialog`, все `Pg*Dialog` |
 | Wide | `DialogWidthWide` / `DialogHeightWide` | 800 × 800 | `DisplayDialog`, `RecordDisplayDialog` |
-| Data | `DialogWidthData` / `DialogHeightData` + `DialogMinWidthData` / `DialogMinHeightData` | 900 × 700, растягивается, минимум 640 × 480 | `IntegrationBindingDialog`, `OutgoingBindingDialog`, `RequestPreviewDialog`, `IntegrationRequestDialog`, `ScenarioDialog`, `ApiDescriptionDialog` |
+| Data | `DialogWidthData` / `DialogHeightData` + `DialogMinWidthData` / `DialogMinHeightData` | 900 × 700, растягивается, минимум 640 × 480 | окна с изменяемым размером |
 
 Compact — окна без формы: сообщение, подтверждение, пара коротких полей, индикатор процесса.
 Base — размер по умолчанию: если сомневаетесь, берите его. Wide — окна-таблицы, где высота
 нужна под список, а не под форму.
 
-**Data — окна, за которыми работают с данными** (шаг 14
-[плана интеграций](../../ROADMAP-API.md)): раскладка колонок на сотню свойств, превью
-уходящего, карточка запроса, сценарий, описание своего API. От Wide отличается не числами, а
-поведением — `CanResize="True"` и память размера: подобранный однажды размер не подбирают заново
-каждое утро.
+**Data — окна с изменяемым размером для работы с данными.** Они используют
+`CanResize="True"` и память размера. Общий механизм `DialogSize` сохраняется для окон
+приложения и расширений.
 
 ```xml
 <Window Width="{StaticResource DialogWidthData}"
@@ -146,7 +143,7 @@ Base — размер по умолчанию: если сомневаетесь
         MinWidth="{StaticResource DialogMinWidthData}"
         MinHeight="{StaticResource DialogMinHeightData}"
         b:DialogFit.LimitToScreen="True"
-        b:DialogSize.Remember="binding-in"
+        b:DialogSize.Remember="data-view"
         CanResize="True">
     <Grid RowDefinitions="Auto,*,Auto" Margin="{StaticResource DialogPadding}">
 ```
@@ -155,18 +152,15 @@ Base — размер по умолчанию: если сомневаетесь
 
 - **Растет одна середина.** Разметка — `Grid` из трех строк: шапка (`Auto`), растущее тело
   (`*`) и низ с кнопками (`Auto`). Тело — то, ради чего окно тянут: список колонок, тело
-  запроса, список шагов. `MaxHeight` у его прокрутки не ставится — он и есть ограничитель
+  документа или список строк. `MaxHeight` у его прокрутки не ставится — он и есть ограничитель
   роста, а окно должно расти.
-  У `ScenarioDialog` длинные настройки триггера и список шагов делят доступную высоту
-  (`*,*,Auto`) и имеют отдельные полосы: даже в режиме потока при высоте 700px остается
-  место для целой строки шага, а кнопки закреплены снизу.
 - **Размер помнится по имени окна**
   ([DialogSize](../../../Controls/Behaviors/DialogSize.cs)): ключ `dialog.<имя>.size` в
   `app_settings`, значение «900x700». Хранится размер при зуме 100% — габариты умножаются на
   зум, и запомни программа «как на экране», окно росло бы само собой при смене масштаба.
   Вернулся к исходному — ключ уходит из базы, как и у остальных настроек.
 - **Списки на сотни строк виртуализуются** — `ItemsControl` с `VirtualizingStackPanel` и
-  моделью строки ([BindingRows.cs](../../../Controls/Dialogs/BindingRows.cs)). Состояние
+  моделью строки. Состояние
   (выбранное место, галочка, имя) живет в модели, а не в контроле: виртуализация пересоздает
   контролы при прокрутке, и выбор, живущий в комбобоксе, терялся бы, стоило строке уехать за
   край. Рядом со списком — поиск: прокрутка на сотню свойств без него не раскладка, а перебор.

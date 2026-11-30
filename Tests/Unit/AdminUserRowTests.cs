@@ -81,8 +81,8 @@ public sealed class AdminUserRowTests
     }
 
     /// <summary>
-    /// Права уровня базы — создание коллекций и оба права интеграций: у отдельной коллекции
-    /// переопределять их нечем, и галка в области «коллекция» обязана быть недоступной.
+    /// Создание коллекции разрешается на уровне базы. В области отдельной коллекции
+    /// соответствующая галка недоступна.
     /// </summary>
     [Fact]
     public void Database_level_rights_are_editable_only_for_whole_database()
@@ -91,7 +91,6 @@ public sealed class AdminUserRowTests
         Assert.False(Other(scopeIsDb: false).DatabaseOnlyEnabled);
 
         Assert.True(PermActionLabels.DatabaseOnly(PermAction.CreateCollection));
-        Assert.True(PermActionLabels.DatabaseOnly(PermAction.IntegrationsSetup));
         Assert.False(PermActionLabels.DatabaseOnly(PermAction.EditRecord));
     }
 
@@ -160,7 +159,7 @@ public sealed class AdminUserRowTests
     public void A_robot_row_has_its_own_locked_role()
     {
         var robot = new AdminUserRow(
-            User(SmartBase.Integrations.AccessToken.KeyOf(7, "pc-obmen")), (int)PermAction.CreateRecord, true);
+            User("robot.7@pc-obmen"), (int)PermAction.CreateRecord, true);
 
         Assert.True(robot.IsRobot);
         Assert.Equal(AdminUserRow.RoleRobot, robot.Role);
@@ -176,7 +175,7 @@ public sealed class AdminUserRowTests
         // Даже если запись роли позовут мимо списка, строка ее не пропустит.
         bool? asked = null;
         var watched = new AdminUserRow(
-            User(SmartBase.Integrations.AccessToken.KeyOf(8, "pc-obmen")), 0, true)
+            User("robot.8@pc-obmen"), 0, true)
         {
             RoleChanged = (_, admin) => asked = admin,
         };
