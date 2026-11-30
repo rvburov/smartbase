@@ -52,7 +52,8 @@ public sealed record StampRequest(
     JournalShape? Shape,
     StampMode Mode = StampMode.Journal,
     string FreeText = "",
-    StampLayout? Layout = null);
+    StampLayout? Layout = null,
+    StampLook? Look = null);
 
 public sealed record StampSummary(
     int Total, int Done, int Skipped, int Failed, bool Cancelled,
@@ -261,7 +262,7 @@ public static class PdfWatermarkEngine
             var staged = Path.Combine(request.OutputFolder, $".watermark-{Guid.NewGuid():N}.tmp");
             try
             {
-                var pages = WatermarkStamp.StampAndSave(path, doc, staged, lines, ct, layout: request.Layout);
+                var pages = WatermarkStamp.StampAndSave(path, doc, staged, lines, ct, request.Look, request.Layout);
                 while (true)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -337,7 +338,7 @@ public static class PdfWatermarkEngine
             try
             {
                 var lines = CopyNumber.StampText(request.Holder, issue.Number, request.Date, request.Warning);
-                var pages = WatermarkStamp.StampAndSave(path, doc, output, lines, ct, layout: request.Layout);
+                var pages = WatermarkStamp.StampAndSave(path, doc, output, lines, ct, request.Look, request.Layout);
 
                 return new StampItem(name, StampStatus.Done, issue.Number, pages, Path.GetFileName(output));
             }

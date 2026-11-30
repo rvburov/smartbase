@@ -97,6 +97,13 @@
                     </Grid>
                 </StackPanel>
 
+                <Grid x:Name="AppearancePanel" ColumnDefinitions="Auto,10,90,24,Auto,10,90">
+                    <TextBlock Text="Прозрачность, %" VerticalAlignment="Center" />
+                    <TextBox Grid.Column="2" x:Name="TransparencyBox" TextChanged="OnFormChanged" />
+                    <TextBlock Grid.Column="4" Text="Наклон, °" VerticalAlignment="Center" />
+                    <TextBox Grid.Column="6" x:Name="AngleBox" TextChanged="OnFormChanged" />
+                </Grid>
+
                 <StackPanel x:Name="LayoutPanel" Spacing="6">
                     <TextBlock Text="Границы блока и отступы, мм" FontWeight="{StaticResource FontWeightBold}" />
                     <Grid ColumnDefinitions="*,14,*,14,*">
@@ -123,7 +130,7 @@
                             <TextBox x:Name="GapYBox" Text="7" TextChanged="OnFormChanged" />
                         </StackPanel>
                     </Grid>
-                    <TextBlock Text="Наклон блока — 35° снизу слева вверх направо. При повторении крайние блоки обрезаются границами листа. Размеры задаются до поворота."
+                    <TextBlock Text="Положительный наклон поднимает надпись слева направо. При повторении крайние блоки обрезаются границами листа. Размеры задаются до поворота."
                                TextWrapping="Wrap" Foreground="{StaticResource BrushSecondaryText}" />
                 </StackPanel>
 

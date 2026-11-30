@@ -61,6 +61,9 @@ public partial class PdfWatermarkWindow : Window
         PageMarginBox.Text = layout.MarginMm.ToString(CultureInfo.InvariantCulture);
         GapXBox.Text = layout.GapXmm.ToString(CultureInfo.InvariantCulture);
         GapYBox.Text = layout.GapYmm.ToString(CultureInfo.InvariantCulture);
+        RestoreNumber(TransparencyBox, PdfWatermarkExtension.TransparencyKey, StampLook.DefaultTransparencyPercent,
+                      value => double.IsFinite(value) && value >= 0 && value <= 100);
+        RestoreNumber(AngleBox, PdfWatermarkExtension.AngleKey, layout.AngleDegrees, double.IsFinite);
 
         Restore(OutputBox, PdfWatermarkExtension.OutputKey);
 
@@ -171,6 +174,20 @@ public partial class PdfWatermarkWindow : Window
         if (value.Length == 0) return;
         box.Text = value;
         ToolTip.SetTip(box, value);
+    }
+
+    private static void RestoreNumber(TextBox box, string key, double fallback, Func<double, bool> valid)
+    {
+        var raw = AppSettings.LoadExtensionSetting(PdfWatermarkExtension.ExtensionId, key);
+        var value = TryNumber(raw, out var saved) && valid(saved) ? saved : fallback;
+        box.Text = value.ToString(CultureInfo.CurrentCulture);
+    }
+
+    private static void RememberNumber(TextBox box, string key, Func<double, bool> valid)
+    {
+        if (TryNumber(box.Text, out var value) && valid(value))
+            AppSettings.SaveExtensionSetting(PdfWatermarkExtension.ExtensionId, key,
+                                             value.ToString(CultureInfo.InvariantCulture));
     }
 
     private void OnSourceChanged(object? sender, TextChangedEventArgs e)
@@ -327,6 +344,7 @@ public partial class PdfWatermarkWindow : Window
 
         var dbPath = free ? "" : _repo!.DbPath;
         var layout = ReadLayout();
+        var look   = ReadLook();
         var text   = free ? FreeTextBox.Text ?? "" : "";
         var warning = free ? "" : PdfWatermarkExtension.Warning(WarningBox.Text);
         var recursive = RecursiveCheck.IsChecked == true;
@@ -334,7 +352,7 @@ public partial class PdfWatermarkWindow : Window
         // Весь ввод фиксируется одним неизменяемым запросом ДО первого await. После поиска
         // файлов прогон не перечитывает ни режим, ни скрытые поля другого режима.
         var request = new StampRequest(source, recursive, output, holder, date,
-                                       warning, dbPath, shape, mode, text, layout);
+                                       warning, dbPath, shape, mode, text, layout, look);
 
         SetBusy(true);
         ClearLog();
@@ -472,6 +490,7 @@ public partial class PdfWatermarkWindow : Window
         PlacementCombo.IsEnabled  = !busy;
         FreeTextBox.IsEnabled     = !busy;
         LayoutPanel.IsEnabled     = !busy;
+        AppearancePanel.IsEnabled = !busy;
         SourceBox.IsEnabled       = !busy;
         FileBtn.IsEnabled         = !busy;
         FolderBtn.IsEnabled       = !busy;
@@ -520,7 +539,11 @@ public partial class PdfWatermarkWindow : Window
             if (Block(_shape is null, $"Вы выбрали неправильную коллекцию — {_schemaProblem}")) return;
         }
 
-        try { ReadLayout().Validate(); }
+        try
+        {
+            ReadLayout().Validate();
+            _ = ReadLook();
+        }
         catch (PdfWatermarkException ex)
         {
             Block(true, ex.Message);
@@ -537,16 +560,23 @@ public partial class PdfWatermarkWindow : Window
         ReadMm(BlockHeightBox, "Высота блока"),
         PlacementCombo.SelectedIndex == 1 ? ReadMm(GapXBox, "Промежуток между столбцами") : new StampLayout().GapXmm,
         PlacementCombo.SelectedIndex == 1 ? ReadMm(GapYBox, "Промежуток между рядами") : new StampLayout().GapYmm,
-        ReadMm(PageMarginBox, "Отступ от краев"));
+        ReadMm(PageMarginBox, "Отступ от краев"),
+        ReadNumber(AngleBox, "Наклон", "градусах"));
 
-    private static double ReadMm(TextBox box, string label)
+    private StampLook ReadLook() => StampLook.FromTransparency(
+        ReadNumber(TransparencyBox, "Прозрачность", "процентах"));
+
+    private static double ReadMm(TextBox box, string label) => ReadNumber(box, label, "миллиметрах");
+
+    private static double ReadNumber(TextBox box, string label, string unit)
     {
-        var text = box.Text?.Trim() ?? "";
-        if ((double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out var value) ||
-             double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) &&
-            double.IsFinite(value)) return value;
-        throw new PdfWatermarkException($"{label}: введите число в миллиметрах.");
+        if (TryNumber(box.Text, out var value) && double.IsFinite(value)) return value;
+        throw new PdfWatermarkException($"{label}: введите число в {unit}.");
     }
+
+    private static bool TryNumber(string? text, out double value) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value) ||
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
 
     private bool Block(bool condition, string message)
     {
@@ -606,5 +636,9 @@ public partial class PdfWatermarkWindow : Window
     {
         _cts?.Cancel();
         base.OnClosing(e);
+        if (e.Cancel) return;
+        RememberNumber(TransparencyBox, PdfWatermarkExtension.TransparencyKey,
+                       value => double.IsFinite(value) && value >= 0 && value <= 100);
+        RememberNumber(AngleBox, PdfWatermarkExtension.AngleKey, double.IsFinite);
     }
 }

@@ -9,7 +9,8 @@ public sealed record StampLayout(
     double BlockHeightMm = 115,
     double GapXmm = 6,
     double GapYmm = 7,
-    double MarginMm = 0)
+    double MarginMm = 0,
+    double AngleDegrees = 35)
 {
     public static readonly StampLayout Default = new();
 
@@ -22,6 +23,8 @@ public sealed record StampLayout(
         Check(GapXmm, 0, 100, "Промежуток между столбцами");
         Check(GapYmm, 0, 100, "Промежуток между рядами");
         Check(MarginMm, 0, 50, "Отступ от краев страницы");
+        if (!double.IsFinite(AngleDegrees))
+            throw new PdfWatermarkException("Наклон: введите конечное число в градусах.");
     }
 
     private static void Check(double value, double min, double max, string name)
@@ -49,7 +52,8 @@ public sealed record StampLayout(
         if (!double.IsFinite(margin) || roomW <= 0 || roomH <= 0)
             throw new PdfWatermarkException("Отступы занимают всю страницу. Уменьшите отступ от краев.");
 
-        var angle = WatermarkStamp.AngleFor(width, height);
+        // Ось Y холста направлена вниз: положительный угол пользователя поднимает строку.
+        var angle = -(AngleDegrees % 360);
         var radians = angle * Math.PI / 180;
         var cos = Math.Abs(Math.Cos(radians));
         var sin = Math.Abs(Math.Sin(radians));

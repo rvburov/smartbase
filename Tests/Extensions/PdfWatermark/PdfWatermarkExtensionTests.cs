@@ -26,7 +26,7 @@ public sealed class PdfWatermarkExtensionTests
     }
 
     /// <summary>
-    /// Четыре настройки, и порядок значим — так они и лягут полями на экране: сперва то, что
+    /// Порядок настроек значим — так они и лягут полями на экране: сперва то, что
     /// вводят руками (текст предупреждения), затем то, что ведет само окно.
     /// </summary>
     [Fact]
@@ -39,6 +39,8 @@ public sealed class PdfWatermarkExtensionTests
             PdfWatermarkExtension.OutputKey,
             PdfWatermarkExtension.DatabaseKey,
             PdfWatermarkExtension.CollectionKey,
+            PdfWatermarkExtension.TransparencyKey,
+            PdfWatermarkExtension.AngleKey,
         ], keys);
     }
 

@@ -8,6 +8,51 @@ public sealed class FreeTextEngineTests
 {
     private const string Text = "Для внутреннего использования\nОтдел разработки";
 
+    [Theory]
+    [InlineData(StampMode.FreeText, StampPlacement.Center, 0, 0)]
+    [InlineData(StampMode.FreeText, StampPlacement.Center, 50, -25)]
+    [InlineData(StampMode.FreeText, StampPlacement.Center, 100, 35)]
+    [InlineData(StampMode.FreeText, StampPlacement.Tiled, 0, -25)]
+    [InlineData(StampMode.FreeText, StampPlacement.Tiled, 50, 0)]
+    [InlineData(StampMode.FreeText, StampPlacement.Tiled, 100, 35)]
+    [InlineData(StampMode.Journal, StampPlacement.Center, 0, -25)]
+    [InlineData(StampMode.Journal, StampPlacement.Center, 50, 0)]
+    [InlineData(StampMode.Journal, StampPlacement.Center, 100, 35)]
+    [InlineData(StampMode.Journal, StampPlacement.Tiled, 0, 0)]
+    [InlineData(StampMode.Journal, StampPlacement.Tiled, 50, -25)]
+    [InlineData(StampMode.Journal, StampPlacement.Tiled, 100, 35)]
+    public void Appearance_reaches_every_page_in_both_modes_and_placements(
+        StampMode mode, StampPlacement placement, double transparency, double angle)
+    {
+        using var db = new TempDatabase("wm-look");
+        using var src = new TempDir("wm-look-src");
+        using var dst = new TempDir("wm-look-dst");
+        var source = Path.Combine(src.Path, "чертеж.pdf");
+        PdfStand.Write(source, PdfStand.A4, PdfStand.A4Land);
+        var before = File.ReadAllBytes(source);
+        var collection = IssueStand.Create(db.Constructor);
+        var shape = IssueStand.Shape(db.Constructor, collection);
+        var request = new StampRequest(source, false, dst.Path, "Получатель", new DateTime(2026, 11, 9),
+            "Предупреждение", db.Path, shape, mode, Text,
+            new StampLayout(placement, AngleDegrees: angle), StampLook.FromTransparency(transparency));
+
+        var summary = PdfWatermarkEngine.Run(request, [source], null, CancellationToken.None);
+
+        Assert.Equal((1, 0, 0), (summary.Done, summary.Failed, summary.Skipped));
+        var item = Assert.Single(summary.Items);
+        Assert.Equal(2, item.Pages);
+        Assert.Equal(before, File.ReadAllBytes(source));
+        Assert.Equal(mode == StampMode.Journal ? 1 : 0, db.Constructor.GetRecordTitlesOrdered(collection).Count);
+        for (var page = 1; page <= 2; page++)
+        {
+            using var bitmap = PdfStand.Render(Path.Combine(dst.Path, item.OutputName!), page);
+            var darkest = bitmap.Pixels.Min(color => color.Red);
+            // На белом листе полная заливка дает R=80, половинная около R=167.
+            var expected = 80 + (255 - 80) * transparency / 100;
+            Assert.InRange(darkest, expected - 20, expected + 5);
+        }
+    }
+
     [Fact]
     public void Folder_scan_excludes_a_nested_output_folder_but_keeps_its_sibling()
     {

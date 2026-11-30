@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -52,9 +53,20 @@ internal static class Program
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
             .SetupWithoutStarting();
         FontScale.Init();
+        Application.Current!.TryFindResource("FontFamilyBase", out var fontResource);
+        using var fontProbe = new Avalonia.Media.TextFormatting.TextLayout("Аа",
+            new Avalonia.Media.Typeface(fontResource as Avalonia.Media.FontFamily ?? Avalonia.Media.FontFamily.Default),
+            FontScale.BaseFontSize, Avalonia.Media.Brushes.Black);
+        if (!double.IsFinite(fontProbe.Height) || fontProbe.Height <= 0)
+        {
+            Console.Error.WriteLine("Стенд не может измерить текст. На Linux проверьте доступность шрифта TrueType/OpenType через fontconfig.");
+            return 2;
+        }
 
         Case("Свободный режим работает без базы, получателя и даты", FreeModeWithoutDatabase);
         Case("Пустой текст и неверные границы блокируют запуск", InputValidation);
+        Case("Прозрачность и наклон сохраняются, включая нули и дробные числа", AppearancePersistence);
+        Case("Поврежденные настройки оформления заменяются начальными", InvalidSavedAppearance);
         Case("Промежутки нужны только при повторении блоков", PlacementSwitch);
         Case("Изменение промежутков меняет блоки готового PDF", ExecuteChangedSpacing);
         Case("Свободный текст не остается в настройках и новом окне", FreeTextIsNotRemembered);
@@ -104,6 +116,9 @@ internal static class Program
             ("BlockWidthBox", "0"), ("BlockWidthBox", "NaN"),
             ("BlockHeightBox", "-1"), ("BlockHeightBox", "Infinity"),
             ("PageMarginBox", "-2"), ("PageMarginBox", "не число"),
+            ("TransparencyBox", "-1"), ("TransparencyBox", "101"),
+            ("TransparencyBox", "NaN"), ("TransparencyBox", ""),
+            ("AngleBox", "Infinity"), ("AngleBox", "не число"),
         })
         {
             var box = fixture.Find<TextBox>(name);
@@ -115,6 +130,47 @@ internal static class Program
             Pump(fixture.Window);
             Expect(fixture.Execute.IsEnabled, $"{name}: исправление границы возвращает запуск");
         }
+    }
+
+    private static void AppearancePersistence()
+    {
+        using (var initial = new Fixture())
+        {
+            Expect(initial.Find<TextBox>("TransparencyBox").Text == 76.5.ToString(CultureInfo.CurrentCulture)
+                   && initial.Find<TextBox>("AngleBox").Text == "35", "начальные значения — 76,5% и 35°");
+        }
+        foreach (var (transparency, angle) in new[]
+        {
+            ("0", "0"), ("50", "-35"), ("100", "35"), ("76.5", (-12.5).ToString(CultureInfo.CurrentCulture)),
+        })
+        {
+            using (var fixture = new Fixture())
+            {
+                fixture.PrepareFreeText("Текст не сохранять 17923");
+                fixture.Find<TextBox>("TransparencyBox").Text = transparency;
+                fixture.Find<TextBox>("AngleBox").Text = angle;
+                Pump(fixture.Window);
+                Expect(fixture.Execute.IsEnabled, $"допустимы прозрачность {transparency} и наклон {angle}");
+            }
+            using var reopened = new Fixture();
+            Expect(reopened.Find<TextBox>("TransparencyBox").Text ==
+                       transparency.Replace(".", CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator)
+                   && reopened.Find<TextBox>("AngleBox").Text == angle,
+                "оба значения восстановлены в новом окне с текущим десятичным разделителем");
+            Expect(string.IsNullOrEmpty(reopened.FreeText.Text)
+                   && Store.Values.Values.All(value => !value.Contains("17923", StringComparison.Ordinal)),
+                "сохранение оформления не сохраняет свободный текст");
+        }
+    }
+
+    private static void InvalidSavedAppearance()
+    {
+        AppSettings.SaveExtensionSetting(PdfWatermarkExtension.ExtensionId, PdfWatermarkExtension.TransparencyKey, "101");
+        AppSettings.SaveExtensionSetting(PdfWatermarkExtension.ExtensionId, PdfWatermarkExtension.AngleKey, "NaN");
+        using var fixture = new Fixture();
+        fixture.PrepareFreeText("Проверка настроек");
+        Expect(fixture.Execute.IsEnabled && fixture.Find<TextBox>("TransparencyBox").Text == 76.5.ToString(CultureInfo.CurrentCulture)
+               && fixture.Find<TextBox>("AngleBox").Text == "35", "неверные сохраненные значения заменены начальными");
     }
 
     private static void PlacementSwitch()
@@ -197,6 +253,16 @@ internal static class Program
             Inside(fixture.Find<Button>("ExecuteBtn"), fixture.Window);
             Inside(fixture.Find<Button>("StopBtn"), fixture.Window);
             Inside(fixture.Find<TextBox>("LogBox"), fixture.Window);
+            var appearance = fixture.Find<Panel>("AppearancePanel");
+            fixture.Find<TextBox>("AngleBox").BringIntoView();
+            Pump(fixture.Window);
+            var transparency = fixture.Find<TextBox>("TransparencyBox");
+            var angle = fixture.Find<TextBox>("AngleBox");
+            Inside(transparency, fixture.Window);
+            Inside(angle, fixture.Window);
+            Expect(Math.Abs(transparency.Bounds.Y - angle.Bounds.Y) < 1
+                   && transparency.Bounds.Right < angle.Bounds.Left && appearance.Bounds.Height <= 40,
+                "оба поля оформления находятся рядом в одной компактной строке");
             var scroll = fixture.Find<ScrollViewer>("FormScroll");
             Expect(scroll.Bounds.Height > 100 && scroll.Extent.Height > scroll.Viewport.Height,
                 $"{width}×{height}, режим {mode}: форма имеет доступную область прокрутки");
@@ -228,6 +294,8 @@ internal static class Program
         fixture.Find<TextBox>("WarningBox").Text = warning;
         fixture.Find<DateField>("DateBox").Date = date;
         fixture.FreeText.Text = privateText;
+        fixture.Find<TextBox>("TransparencyBox").Text = "0";
+        fixture.Find<TextBox>("AngleBox").Text = "0";
         var collections = fixture.Find<ComboBox>("CollectionCombo");
         collections.SelectedIndex = collections.ItemsSource!.Cast<string>().ToList().IndexOf(JournalFixture.Name);
         Pump(fixture.Window);
@@ -235,23 +303,29 @@ internal static class Program
         var first = ExecuteToCompletion(fixture);
         Expect(Path.GetFileName(first) == "source экз. 1.pdf", "первая выдача получила экземпляр 1");
         ExpectRenderedText(fixture.Source, first, CopyNumber.StampText(firstHolder, 1, date, warning),
-                          new StampLayout(StampPlacement.Tiled));
+                          new StampLayout(StampPlacement.Tiled, AngleDegrees: 0), StampLook.FromTransparency(0));
 
         fixture.Mode.SelectedIndex = 0;
         fixture.Find<TextBox>("SourceBox").Text = Path.GetDirectoryName(fixture.Source);
         fixture.Find<CheckBox>("RecursiveCheck").IsChecked = true;
         fixture.Find<ComboBox>("PlacementCombo").SelectedIndex = 1;
+        fixture.Find<TextBox>("TransparencyBox").Text = "50";
+        fixture.Find<TextBox>("AngleBox").Text = "-25";
         Pump(fixture.Window);
         var free = ExecuteToCompletion(fixture, () =>
         {
             Expect(!fixture.Mode.IsEnabled && !fixture.FreeText.IsEnabled,
                 "режим и текст недоступны для изменения во время обработки");
+            Expect(!fixture.Find<Panel>("AppearancePanel").IsEnabled, "оформление недоступно во время обработки");
             // Программная смена после нажатия сильнее обычного ввода: даже она не должна
             // изменить уже отправленный запрос на поиске или обработке файлов.
             fixture.FreeText.Text = "Другой текст после нажатия";
             fixture.Mode.SelectedIndex = 1;
+            fixture.Find<TextBox>("TransparencyBox").Text = "100";
+            fixture.Find<TextBox>("AngleBox").Text = "0";
         });
-        ExpectRenderedText(fixture.Source, free, privateText.Split('\n'), new StampLayout(StampPlacement.Tiled));
+        ExpectRenderedText(fixture.Source, free, privateText.Split('\n'),
+                          new StampLayout(StampPlacement.Tiled, AngleDegrees: -25), StampLook.FromTransparency(50));
         Expect(journal.Repo.GetRecordTitlesOrdered(journal.Shape.CollectionId).Count == 1,
             "свободная надпись после выдачи не добавила строку журнала");
         Expect(!fixture.Find<TextBox>("LogBox").Text!.Contains("7654", StringComparison.Ordinal)
@@ -265,7 +339,8 @@ internal static class Program
         Pump(fixture.Window);
         var second = ExecuteToCompletion(fixture);
         Expect(Path.GetFileName(second) == "source экз. 2.pdf", "возврат к выдаче продолжает нумерацию с экземпляра 2");
-        ExpectRenderedText(fixture.Source, second, CopyNumber.StampText(secondHolder, 2, date, warning));
+        ExpectRenderedText(fixture.Source, second, CopyNumber.StampText(secondHolder, 2, date, warning),
+                          new StampLayout(AngleDegrees: 0), StampLook.FromTransparency(100));
         var rows = journal.Repo.GetRecordTitlesOrdered(journal.Shape.CollectionId);
         Expect(rows.Count == 2
                && rows.Select(row => journal.Repo.GetFieldValues(row.Id)[journal.Shape.CopyFieldId]).Order()
@@ -305,13 +380,13 @@ internal static class Program
     }
 
     private static void ExpectRenderedText(string source, string output, IReadOnlyList<string> lines,
-                                           StampLayout? layout = null)
+                                           StampLayout? layout = null, StampLook? look = null)
     {
         var expected = Path.Combine(Path.GetDirectoryName(source)!, $"ожидаемый-{Guid.NewGuid():N}.pdf");
         try
         {
             using (var doc = WatermarkStamp.Open(source))
-                WatermarkStamp.StampAndSave(source, doc, expected, lines, CancellationToken.None, layout: layout);
+                WatermarkStamp.StampAndSave(source, doc, expected, lines, CancellationToken.None, look, layout);
             Expect(Render(expected).SequenceEqual(Render(output)),
                 "пиксели " + Path.GetFileName(output) + " содержат только текст выбранного режима");
         }

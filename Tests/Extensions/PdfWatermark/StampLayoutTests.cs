@@ -154,15 +154,18 @@ public sealed class StampLayoutTests
         Assert.True(WatermarkFont.Typeface.FontWeight >= 600);
     }
 
-    [Fact]
-    public void Visible_ink_uses_the_shallower_approved_angle()
+    [Theory]
+    [InlineData(35)]
+    [InlineData(0)]
+    [InlineData(-35)]
+    public void Visible_ink_follows_the_signed_user_angle(double degrees)
     {
         using var bitmap = new SKBitmap(840, 1188);
         using (var canvas = new SKCanvas(bitmap))
         {
             canvas.Clear(SKColors.White);
             WatermarkStamp.Draw(canvas, bitmap.Width, bitmap.Height, ["ДИАГОНАЛЬНАЯ НАДПИСЬ"], WatermarkStamp.Default,
-                                pixelsPerMm: 4);
+                                new StampLayout(AngleDegrees: degrees), pixelsPerMm: 4);
         }
         var points = Ink(bitmap);
         var avgX = points.Average(point => point.X);
@@ -171,10 +174,48 @@ public sealed class StampLayoutTests
         var yy = points.Sum(point => Math.Pow(point.Y - avgY, 2));
         var xy = points.Sum(point => (point.X - avgX) * (point.Y - avgY));
         var angle = Math.Atan2(2 * xy, xx - yy) * 90 / Math.PI;
-        Assert.InRange(angle, -37, -33);
+        Assert.InRange(angle, -degrees - 2, -degrees + 2);
         Assert.InRange(avgX, 400, 440);
         Assert.InRange(avgY, 574, 614);
     }
+
+    [Theory]
+    [InlineData(0, 255)]
+    [InlineData(50, 128)]
+    [InlineData(76.5, 60)]
+    [InlineData(100, 0)]
+    public void Transparency_controls_the_fill_of_every_line(double percent, byte alpha)
+    {
+        var look = StampLook.FromTransparency(percent);
+        Assert.Equal(alpha, look.Alpha);
+        using var expected = RenderWithLook(WatermarkStamp.Default with { Alpha = alpha });
+        using var actual = RenderWithLook(look);
+        Assert.Equal(0, PdfStand.DiffPixels(expected, actual, tolerance: 0));
+        Assert.Equal(alpha > 0, Ink(actual).Count > 0);
+    }
+
+    private static SKBitmap RenderWithLook(StampLook look)
+    {
+        var bitmap = new SKBitmap(840, 1188);
+        using var canvas = new SKCanvas(bitmap);
+        canvas.Clear(SKColors.White);
+        WatermarkStamp.Draw(canvas, bitmap.Width, bitmap.Height, ApprovedLines, look);
+        return bitmap;
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(101)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void Invalid_transparency_is_refused(double value) =>
+        Assert.Throws<PdfWatermarkException>(() => StampLook.FromTransparency(value));
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.NegativeInfinity)]
+    public void Nonfinite_angle_is_refused(double value) =>
+        Assert.Throws<PdfWatermarkException>(() => new StampLayout(AngleDegrees: value).Validate());
 
     [Theory]
     [InlineData(210, 297)]

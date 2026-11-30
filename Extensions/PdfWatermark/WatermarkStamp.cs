@@ -22,11 +22,21 @@ public sealed record StampLook(
     byte   B             = 155,
     double LineSpacing   = 1.12,
     double MinFontPt     = 10,
-    double MaxFontPt     = 30);
+    double MaxFontPt     = 30)
+{
+    public const double DefaultTransparencyPercent = 76.5;
+
+    public static StampLook FromTransparency(double percent)
+    {
+        if (!double.IsFinite(percent) || percent < 0 || percent > 100)
+            throw new PdfWatermarkException("Прозрачность: укажите значение от 0 до 100%.");
+        return new StampLook(Alpha: (byte)Math.Round((100 - percent) * 255 / 100));
+    }
+}
 
 /// <summary>
 /// Наложение диагональной надписи на готовый PDF: один блок или повторение по всему листу,
-/// с наклоном 35 градусов и светлой серо-голубой заливкой — документ под знаком читается.
+/// с заданным наклоном и светлой серо-голубой заливкой — документ под знаком читается.
 ///
 /// <b>Знак ВПЕЧАТЫВАЕТСЯ в пиксели страницы.</b> Страница переводится в растр (PDFium через
 /// Docnet.Core), надпись рисуется по пикселям (Skia), и результат кладется в новый документ
