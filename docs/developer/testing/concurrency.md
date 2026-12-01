@@ -23,7 +23,6 @@ PostgreSQL. Малые регрессии входят в `Integration`; отд�
 | [ConcurrentStaleRecoveryTests.cs](../../../Tests/Integration/ConcurrentStaleRecoveryTests.cs) | Продолжение работы того же контекста после устаревшей правки, без утечки отложенной истории/событий |
 | [ConcurrentStructureTests.cs](../../../Tests/Integration/ConcurrentStructureTests.cs) | Схема, общая недостающая схема переноса, устаревший источник, два переноса, чтения при удалении, связь против удаления цели |
 | [ConcurrentPlanningTests.cs](../../../Tests/Integration/ConcurrentPlanningTests.cs) | Задачи, роли, перенос и календарный читатель |
-| [ConcurrentLibraryTests.cs](../../../Tests/Integration/ConcurrentLibraryTests.cs) | Лента документов, синхронный/очередной автоподбор, FTS, отмена и фоновые работы |
 | [ConcurrentAccessTests.cs](../../../Tests/Integration/ConcurrentAccessTests.cs) | Регистрация, перезагруженные права и курсоры получателей событий задач |
 | [ConcurrentBackupTests.cs](../../../Tests/Integration/ConcurrentBackupTests.cs) | Живые писатели, очередь снимков, пропажа готового файла, kill/commit и настоящий PG dump/restore |
 | [ConcurrentConnectionRecoveryTests.cs](../../../Tests/Integration/ConcurrentConnectionRecoveryTests.cs) | Разрыв только собственных PG-сессий и новый контекст после отказа |
@@ -61,7 +60,7 @@ dotnet test Tests/Integration --filter FullyQualifiedName~ConcurrentLifecycleTes
 локальный стенд недоступен, PostgreSQL-варианты помечаются `Skipped`; это не подтверждение
 работы PostgreSQL. Варианты входят в обычный набор `Integration` и полный профиль CI.
 
-Дополнительные наборы `ConcurrentFieldTypes/StaleRecovery/Structure/Planning/Library/Access/Integration/Backup/ConnectionRecovery/PersonalFilesTests`
+Дополнительные наборы `ConcurrentFieldTypes/StaleRecovery/Structure/Planning/Access/Backup/ConnectionRecovery/PersonalFilesTests`
 расширяют проверку на модули, права, собственные файлы и конкретные аварии. Их состав и число
 участников перечислены в [матрице покрытия](concurrency-coverage.md#наборы-расширенного-этапа).
 Это малые управляемые проверки, а не утверждение о 1000 одновременно работающих GUI.
@@ -73,10 +72,9 @@ dotnet test Tests/Integration --filter FullyQualifiedName~ConcurrentLifecycleTes
 ```bash
 ./Tests/run-concurrency.sh --out /tmp/sb-concurrency-small
 ./Tests/run-concurrency.sh --clients 1000 --out /tmp/sb-concurrency-thousand
-./Tests/run-concurrency.sh --provider postgres --scenario library --clients 1000 --out /tmp/sb-library-pg
 ```
 
-По умолчанию — 8 клиентов, все восемь сценариев на SQLite WAL, SQLite DELETE+FULL и PG
+По умолчанию — 8 клиентов, все оставшиеся сценарии на SQLite WAL, SQLite DELETE+FULL и PG
 `server`. Скрипт собирает стенд один раз, запускает проверки последовательно и сохраняет
 `matrix.tsv`, журнал каждой попытки и ее JSON. Падение не останавливает остальные случаи,
 но общий код возврата остается ненулевым. Поддерживаются также `--rounds`,
@@ -116,7 +114,7 @@ dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgre
 | `--profile wal\|shared` | Только SQLite: локальный WAL или эмуляция общей базы DELETE+FULL; по умолчанию WAL. PostgreSQL использует `server` |
 | `--clients N` | От 1 до 1000, по умолчанию 1000 |
 | `--rounds N` | Полных циклов у каждого участника; по умолчанию 1 |
-| `--scenario lifecycle\|hotcell\|rollback\|planning\|library\|access\|structure` | По умолчанию `lifecycle` |
+| `--scenario lifecycle\|hotcell\|rollback\|planning\|access\|structure` | По умолчанию `lifecycle` |
 | `--timeout-seconds N` | Лимит подготовки потоков/подключений после создания фикстуры и отдельный лимит самого прогона; по умолчанию 180 секунд |
 | `--p95-ms N` | Необязательный верхний предел p95 каждой операции, миллисекунды |
 | `--out ПАПКА` | Новая папка данных и отчета; существующая отклоняется. Без параметра создается уникальная временная папка |
@@ -129,7 +127,6 @@ dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgre
 | `hotcell` | Все участники впервые пишут одну общую ячейку; после прогона ровно одно целое значение одного из участников |
 | `rollback` | Создать запись и значения внутри транзакции, затем откатить; записи, значения, календарная проекция и журнал этой попытки не должны остаться |
 | `planning` | Создать задачу с исполнителем/назначающим/сроком, изменить стадию/исполнителя/описание/даты, читать страницы/карточки и календарь; сверить каждую задачу, автора, событие получателя и проекцию |
-| `library` | Создать файловую запись, изменить источник автоподбора и ручное приложение, читать библиотечную ленту, искать по тексту, удалить временные данные; сверить пути/типы/карточки и общую очередь FTS |
 | `access` | Авторы создают/меняют свои записи, читатели получают ожидаемый запрет создания/правки/удаления; все читают. При 1000 клиентах — 500 авторов, 500 читателей и 1500 ожидаемых запретов за цикл |
 | `structure` | В общей коллекции создать/заполнить/переименовать/оформить свое свойство, создать/изменить собственную ветку группы/коллекции и настройки, прочитать дерево и удалить созданное; сверить живые объекты и очистку метаданных |
 
@@ -142,7 +139,7 @@ dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider sqlite 
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgres --profile server --scenario planning --clients 1000
 ```
 
-Те же команды применимы к `library`, `access` и `structure`. PostgreSQL
+Те же команды применимы к `access` и `structure`. PostgreSQL
 не принимает SQLite-профиль `wal`: используйте `server` или опустите `--profile`.
 
 Стенд вызывает настоящие `ConstructorRepository`. Дополнительных повторов ошибок в стенде
@@ -188,10 +185,15 @@ dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgre
 | Два переноса одного источника, удаление против дублирования, одновременное создание недостающих полей назначения | `ConcurrentStructureTests`: отдельные регрессии и сохранность данных независимо от ошибки API |
 | Аварийное завершение клиента внутри транзакции | `ConcurrentBackupTests`: настоящий дочерний процесс на трех профилях, kill против контролируемого commit; повтор произвольной пользовательской команды после потери подтверждения отдельно |
 | Добавление локальной связи после проверки цели, удаленной соседом | `ConcurrentStructureTests`: управляемое пересечение с проверкой отсутствия висячего ребра; безопасный отказ не объявляется выполнением двух команд |
-| Задачи/календарь, библиотека/индекс, обмен и различные права | Малые модульные наборы и пять дополнительных `multiuser`-сценариев; точные исходы берутся из отчета, не из наличия режима |
+| Задачи/календарь и различные права | Малые модульные наборы и дополнительные `multiuser`-сценарии; точные исходы берутся из отчета, не из наличия режима |
 | Потеря сети, SMB/NFS, перезапуск сервера, 1000 окон на разных машинах | Новым стендом не проверяются |
 
+
 ## Результаты 25.10.2026
+
+> Архив. Результаты раздела документов и режима `library` сохранены как история;
+> с 01.12.2026 этот раздел и его нагрузочный режим удалены.
+
 
 Облачная Linux-машина: доступно 5 CPU, 32 ГиБ RAM, локальный диск, .NET SDK 10.0.402,
 PostgreSQL 17.11 на той же машине. Сервер: `max_connections=1100`, `shared_buffers=256MB`,

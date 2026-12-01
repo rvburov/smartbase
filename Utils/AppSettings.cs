@@ -53,16 +53,6 @@ public static class AppSettings
     public static string SystemDbPath { get; } = Path.Combine(AppDataDir, "app.db");
     // Диагностический лог (Serilog → SQLite): единый файл на приложение, не per-database.
     public static string LogsDbPath { get; } = Path.Combine(AppDataDir, "logs.db");
-    // Кеш текста документов для поиска по содержимому в библиотеке. Тоже единый на приложение и
-    // намеренно НЕ внутри файла базы: текст документов измеряется гигабайтами и раздул бы базу,
-    // ее бэкапы и дубли коллекций — при том что пересобирается из самих документов.
-    public static string DocIndexPath { get; } =
-        Path.Combine(AppDataDir, Database.DocIndex.DocTextIndex.FileName);
-    // Папка миниатюр первых страниц PDF. Картинки на диске, а не в памяти: лента прокручивается
-    // через тысячи документов.
-    public static string DocThumbsDir { get; } =
-        Path.Combine(AppDataDir, Core.Documents.DocThumbnail.FolderName);
-
     public static void EnsureCreated() =>
         Directory.CreateDirectory(AppDataDir);
 
@@ -234,7 +224,7 @@ public static class AppSettings
     public static string LoadStartupModule()
     {
         var v = _store?.Get(KeyStartupModule);
-        return v is "calendar" or "tasks" or "constructor" or "extensions" or "notes" or "library"
+        return v is "calendar" or "tasks" or "constructor" or "extensions" or "notes"
             ? v : StartupModuleDefault;
     }
 
@@ -926,115 +916,6 @@ public static class AppSettings
         else                                        _store?.Set(KeyTasksSidebarOnlyInSection, on.ToString());
     }
 
-    // ── Раздел «Настройки → Библиотека документов» ───────────────────────────────
-    //
-    // Как и у задач: дельты в app.db, живой кеш и разбор мусора — LibrarySettings.
-    public const bool   LibrarySidebarOnlyInSectionDefault = false;    // в боковой панели все коллекции
-    public const bool   LibraryThumbnailsDefault           = true;     // миниатюра первой страницы PDF
-    public const string LibraryCardSizeDefault             = "small";  // размер карточки в ленте
-    public const string LibraryViewDefault                 = "list";   // единственный пока вид раздела
-    public const int  LibraryIndexMaxMbDefault =
-        SmartBase.Core.Documents.DocTextExtractor.DefaultMaxFileMb;
-
-    // Ширина правой панели чтения. Своя, а НЕ общая с панелью записи: там правят свойства, а
-    // здесь читают текст, и удобная ширина разная — общая настройка заставляла бы таскать ручку
-    // туда-сюда при каждом переходе между разделами. Предел шире записи по той же причине.
-    public const int LibraryReaderWidthMin     = 320;
-    public const int LibraryReaderWidthMax     = 900;
-    public const int LibraryReaderWidthDefault = 520;
-
-    public static int LoadLibraryReaderWidth()
-    {
-        if (int.TryParse(_store?.Get(KeyLibraryReaderWidth), NumberStyles.Integer, CultureInfo.InvariantCulture, out var w)
-            && w >= LibraryReaderWidthMin && w <= LibraryReaderWidthMax)
-            return w;
-        return LibraryReaderWidthDefault;
-    }
-
-    public static void SaveLibraryReaderWidth(int width)
-    {
-        var w = Math.Clamp(width, LibraryReaderWidthMin, LibraryReaderWidthMax);
-        if (w == LibraryReaderWidthDefault) _store?.Remove(KeyLibraryReaderWidth);
-        else _store?.Set(KeyLibraryReaderWidth, w.ToString(CultureInfo.InvariantCulture));
-    }
-
-    // Строку отдаем как есть: что из нее допустимо, решает LibrarySettings (DocTiles.Parse) —
-    // тот же порядок, что у задач.
-    public static string LoadLibraryCardSize() => _store?.Get(KeyLibraryCardSize) ?? LibraryCardSizeDefault;
-
-    public static void SaveLibraryCardSize(string key)
-    {
-        if (key == LibraryCardSizeDefault) _store?.Remove(KeyLibraryCardSize);
-        else                               _store?.Set(KeyLibraryCardSize, key);
-    }
-
-    public static string LoadLibrarySort() => _store?.Get(KeyLibrarySort) ?? "Collections";
-    public static void SaveLibrarySort(string value)
-    {
-        if (value == "Collections") _store?.Remove(KeyLibrarySort);
-        else _store?.Set(KeyLibrarySort, value);
-    }
-
-    public static string LoadLibraryView() => _store?.Get(KeyLibraryView) ?? LibraryViewDefault;
-
-    public static void SaveLibraryView(string key)
-    {
-        if (key == LibraryViewDefault) _store?.Remove(KeyLibraryView);
-        else                           _store?.Set(KeyLibraryView, key);
-    }
-
-    public static bool LoadLibrarySidebarOnlyInSection() =>
-        bool.TryParse(_store?.Get(KeyLibrarySidebarOnlyInSection), out var on)
-            ? on : LibrarySidebarOnlyInSectionDefault;
-
-    public static void SaveLibrarySidebarOnlyInSection(bool on)
-    {
-        if (on == LibrarySidebarOnlyInSectionDefault) _store?.Remove(KeyLibrarySidebarOnlyInSection);
-        else                                          _store?.Set(KeyLibrarySidebarOnlyInSection, on.ToString());
-    }
-
-    // Настройки «индексировать автоматически» больше нет: чтение документов начинает человек
-    // кнопкой, и второй дороги к нему не должно быть. Ключ libraryAutoIndex в старых базах
-    // просто остается лежать — он никем не читается.
-
-    /// <summary>
-    /// Измеренная скорость разбора, секунд на документ; <c>null</c> — еще не мерили. Стандарта
-    /// у этого значения нет: оно не настройка, а память о замере, поэтому пустое хранилище —
-    /// честное «не знаю», а не дефолт.
-    /// </summary>
-    public static double? LoadLibrarySecondsPerDoc() =>
-        double.TryParse(_store?.Get(KeyLibrarySecondsPerDoc),
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0
-            ? v : null;
-
-    public static void SaveLibrarySecondsPerDoc(double seconds)
-    {
-        if (seconds <= 0) { _store?.Remove(KeyLibrarySecondsPerDoc); return; }
-        _store?.Set(KeyLibrarySecondsPerDoc,
-                    seconds.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture));
-    }
-
-    public static bool LoadLibraryThumbnails() =>
-        bool.TryParse(_store?.Get(KeyLibraryThumbnails), out var on) ? on : LibraryThumbnailsDefault;
-
-    public static void SaveLibraryThumbnails(bool on)
-    {
-        if (on == LibraryThumbnailsDefault) _store?.Remove(KeyLibraryThumbnails);
-        else                                _store?.Set(KeyLibraryThumbnails, on.ToString());
-    }
-
-    public static int LoadLibraryIndexMaxMb() =>
-        int.TryParse(_store?.Get(KeyLibraryIndexMaxMb), out var mb) ? mb : LibraryIndexMaxMbDefault;
-
-    public static void SaveLibraryIndexMaxMb(int mb)
-    {
-        if (mb == LibraryIndexMaxMbDefault) _store?.Remove(KeyLibraryIndexMaxMb);
-        else                                _store?.Set(KeyLibraryIndexMaxMb, mb.ToString());
-    }
-
-    // libraryView сохраняет прежнюю настройку для совместимости; в навбаре остается один вид — карточки.
-
     public static string LoadTasksDefaultStage() => _store?.Get(KeyTasksDefaultStage) ?? TasksDefaultStageDefault;
 
     public static void SaveTasksDefaultStage(string stage)
@@ -1453,14 +1334,6 @@ public static class AppSettings
     private const string KeyFontDelta        = "fontDelta";
     private const string KeyStartupModule    = "startupModule";
     private const string KeyTasksView        = "tasksView";
-    private const string KeyLibrarySidebarOnlyInSection  = "librarySidebarOnlyInSection";
-    private const string KeyLibrarySecondsPerDoc         = "librarySecondsPerDoc";
-    private const string KeyLibraryThumbnails            = "libraryThumbnails";
-    private const string KeyLibraryCardSize              = "libraryCardSize";
-    private const string KeyLibraryReaderWidth           = "libraryReaderWidth";
-    private const string KeyLibrarySort = "librarySort";
-    private const string KeyLibraryView                  = "libraryView";
-    private const string KeyLibraryIndexMaxMb            = "libraryIndexMaxMb";
     private const string KeyCalendarView     = "calendarView";
     private const string KeyCalendarDaysInWeek        = "calendarDaysInWeek";
     private const string KeyCalendarDayStart          = "calendarDayStartMin";

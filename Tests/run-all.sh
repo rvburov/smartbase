@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Прогон автотестов SmartBase.
 #   ./Tests/run-all.sh                   — Unit (быстрый гейт) + Integration (SQLite + PG, если поднят sb-pg)
-#                                          + стенды чтения, настроек копий и фонового UI
+#                                          + стенды главного окна, настроек копий и фонового UI
 #   ./Tests/run-all.sh --with-extensions — плюс тесты расширений (Tests/Extensions/*)
 #   ./Tests/run-all.sh --with-bench      — плюс быстрый прогон бенчмарков (маленькие объемы, смоук)
 #
@@ -17,19 +17,15 @@ echo
 echo "== Integration (SQLite + PostgreSQL, если поднят sb-pg) =="
 dotnet test Tests/Integration
 
-# Стенд — живая Avalonia без экрана: разметка панели, подсветка, переходы, страницы PDF, таблица
-# книги. Отдельным проектом он в тесты не входит и, пока его не гонял общий прогон, мог стоять
-# красным месяцами. Расхождение — код возврата 1, и прогон останавливается.
-echo
-echo "== Стенд панели чтения библиотеки =="
-dotnet run --project Tests/DocReader -f net10.0
-
-echo
 echo "== Размещение окон и динамические формы =="
 dotnet run --project Tests/WindowPlacement -f net10.0
 
 echo
-echo "== Фильтр баз в календаре, задачах и библиотеке =="
+echo "== Главное окно и панель записи после удаления раздела документов =="
+dotnet run --project Tests/Sections -f net10.0 -- --only mainwindow
+
+echo
+echo "== Фильтр баз в календаре и задачах =="
 dotnet run --project Tests/Sections -f net10.0 -- --only sidebarfilter
 
 echo

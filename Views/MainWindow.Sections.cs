@@ -4,7 +4,6 @@ using SmartBase.Database;
 using SmartBase.Utils;
 using SmartBase.Views.ConstructorDb.Calendar;
 using SmartBase.Views.Extensions;
-using SmartBase.Views.Library;
 using SmartBase.Views.Notes;
 using SmartBase.Views.Profile;
 using SmartBase.Views.Settings;
@@ -14,7 +13,7 @@ namespace SmartBase.Views;
 
 // Разделы, которые строит первый показ. На старте виден один раздел — конструктор; собирать все
 // значило держать сплэш и первый кадр окна лишние доли секунды (календарь, настройки и заметки —
-// самые тяжелые разметки, 160–190 и 90 мс холодно; задачи, профиль, расширения и библиотека
+// самые тяжелые разметки, 160–190 и 90 мс холодно; задачи, профиль и расширения
 // вместе — еще 0,1–0,2 с с разметкой и стилями). Раздел строит показ (ShowModule) или обращение,
 // которому без него не обойтись (обновление нашлось — окну «Обновить» нужен раздел настроек;
 // уведомление о задаче открывает задачу). До того сообщения для него — состав баз, галочки
@@ -26,7 +25,6 @@ public partial class MainWindow
     private SettingsView?          _settingsView;
     private NotesControllerView?   _notesView;
     private TasksControllerView?   _tasksView;
-    private LibraryControllerView? _libraryView;
     private ProfileView?           _profileView;
     private ExtensionsView?        _extensionsView;
     private readonly Dictionary<int, string> _dbStatuses = [];
@@ -35,7 +33,6 @@ public partial class MainWindow
     private SettingsView           SettingsModule   => _settingsView   ?? CreateSettingsModule();
     private NotesControllerView    NotesModule      => _notesView      ?? CreateNotesModule();
     private TasksControllerView    TasksModule      => _tasksView      ?? CreateTasksModule();
-    private LibraryControllerView  LibraryModule    => _libraryView    ?? CreateLibraryModule();
     private ProfileView            ProfileModule    => _profileView    ?? CreateProfileModule();
     private ExtensionsView         ExtensionsModule => _extensionsView ?? CreateExtensionsModule();
 
@@ -151,33 +148,6 @@ public partial class MainWindow
             _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
             ConstructorSidebar.Refresh();
             ConstructorModule.Refresh();
-        };
-        return view;
-    }
-
-    private LibraryControllerView CreateLibraryModule()
-    {
-        using var slow = Logging.Diag.Measure("построение раздела «Библиотека документов»", Logging.Diag.UiOpen);
-        var view = _libraryView = AddSection(new LibraryControllerView(), "LibraryModule");
-        view.Initialize(GrantedDbs());
-
-        // ── Панель чтения документа ──
-        // Открывается «Прочитать» в карточке и двойным кликом по ней; Escape и toggle навбара
-        // ее закрывают. Стрелка в шапке скрывает список. Toggle возвращает последний читанный
-        // документ — открывать пустую панель нечем и незачем.
-        view.ReadRequested      += (_, doc) => OpenLibraryReader(doc);
-        view.SearchQueryChanged += (_, q)   => LibraryReader.SetQuery(q);
-        view.ReaderToggled      += (_, open) =>
-        {
-            // Сюда приходит и живое нажатие, и эхо от SetReaderOpen, которым мы сами догоняли
-            // кнопку после открытия панели с карточки. Различает их только состояние панели —
-            // почему именно оно, а не флаг подавления, написано в DocLoadPlan.
-            switch (Library.DocLoadPlan.ReaderToggle(open, _readerOpen, _lastRead is not null))
-            {
-                case Library.DocReaderAction.Open when _lastRead is { } doc: OpenLibraryReader(doc); break;
-                case Library.DocReaderAction.Close:                          CloseLibraryReader();  break;
-                case Library.DocReaderAction.Rollback:                       view.SetReaderOpen(false); break;
-            }
         };
         return view;
     }

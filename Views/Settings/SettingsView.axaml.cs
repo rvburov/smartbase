@@ -176,14 +176,6 @@ public partial class SettingsView : UserControl
                 AppSettings.LoadTasksView,
                 AppSettings.SaveTasksView),
 
-            // Библиотека — на общих основаниях, как задачи: вид пока один, но набор настроек у
-            // разделов одинаковый, и отсутствие блока читалось бы как недоделка, а не как
-            // решение. Переключателя вида в навбаре у нее при этом нет — там выпадашка на один
-            // пункт стояла бы в рабочей полосе и ничем не управляла.
-            new(ViewCatalog.ScopeLibrary, LibraryViewCombo, LibraryVisibility,
-                AppSettings.LoadLibraryView,
-                AppSettings.SaveLibraryView),
-
             new(ViewCatalog.ScopeConstructor, ConstructorViewCombo, ConstructorVisibility,
                 AppSettings.LoadConstructorView,
                 AppSettings.SaveConstructorView),
@@ -1222,7 +1214,6 @@ public partial class SettingsView : UserControl
         BackupPanel.IsVisible     = key == "backup";
         CalendarPanel.IsVisible   = key == "calendar";
         TasksPanel.IsVisible      = key == "tasks";
-        LibraryPanel.IsVisible    = key == "library";
         ConstructorPanel.IsVisible = key == "constructor";
         ExtensionsPanel.IsVisible = key == "extensions";
         GuidePanel.IsVisible      = key == "guide";
@@ -1250,7 +1241,6 @@ public partial class SettingsView : UserControl
         if (key == "backup")     RebuildBackupPanel();
         if (key == "calendar")   RebuildCalendarPanel();
         if (key == "tasks")      RebuildTasksPanel();
-        if (key == "library")    RebuildLibraryPanel();
         if (key == "constructor") RebuildConstructorPanel();
         if (key == "shortcuts")  RebuildShortcutsPanel();
     }

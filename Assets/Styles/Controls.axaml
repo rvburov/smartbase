@@ -388,7 +388,7 @@
 
          Сеттеры живут здесь, а не в разметке: приоритет локального значения в Avalonia выше
          приоритета стиля, и состояние :checked не сработало бы (то же правило, что у
-         Border.searchBlock и Button.navdrop). -->
+         Button.navdrop). -->
     <Style Selector="Border.modeseg">
         <Setter Property="Background"      Value="{StaticResource BrushSecondaryBg}" />
         <Setter Property="BorderBrush"     Value="{StaticResource BrushSeparator}" />
@@ -553,7 +553,7 @@
 
          Все сеттеры обязаны жить ЗДЕСЬ, а не в разметке: в Avalonia приоритет локального
          значения выше приоритета стиля, и фон, прописанный на самой кнопке, не дал бы
-         состояниям сработать (то же правило, что у Border.searchBlock ниже).
+         состояниям сработать.
 
          Класс «open» вешается на время открытой панели вручную: псевдокласс :flyout-open
          здесь недоступен — флайаут не присвоен Button.Flyout, а показывается ShowAt. -->
@@ -584,26 +584,6 @@
     <Style Selector="Button.accent">
         <Setter Property="Background" Value="{StaticResource BrushAccent}" />
         <Setter Property="Foreground" Value="White" />
-    </Style>
-
-    <!-- Блок поиска над лентой библиотеки документов (DocListView.axaml).
-         Вид тот же, что у строки быстрого добавления задач, но все четыре сеттера обязаны жить
-         ЗДЕСЬ, а не в разметке: в Avalonia приоритет локального значения выше приоритета стиля,
-         и рамка, прописанная на самом Border, не перебивается триггером — подсветка при вводе
-         молча не сработала бы (правило см. docs/developer/ui/theming.md).
-
-         Толщина при фокусе НЕ меняется: BorderLineFocus сдвинул бы содержимое блока на пиксель,
-         а это ровно тот прыжок текста, который запрещен стандартом «текст не двигается при
-         смене состояния». Меняется только цвет. -->
-    <Style Selector="Border.searchBlock">
-        <Setter Property="Background"      Value="{StaticResource BrushBg}" />
-        <Setter Property="BorderBrush"     Value="{StaticResource BrushSeparator}" />
-        <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
-        <Setter Property="CornerRadius"    Value="{StaticResource RadiusMedium}" />
-    </Style>
-
-    <Style Selector="Border.searchBlock:focus-within">
-        <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
     </Style>
 
     <Style Selector="Button.danger">
@@ -851,7 +831,7 @@
         <Setter Property="Background" Value="{StaticResource BrushBg}" />
     </Style>
 
-    <!-- Поле внутри блока, который сам рисует рамку (строка поиска библиотеки — Border.searchBlock).
+    <!-- Поле внутри блока, который сам рисует рамку.
          Своей рамки у поля нет НИ В ОДНОМ состоянии: подсветку при вводе держит блок, а вторая
          синяя рамка внутри первой читается как поле в поле.
 

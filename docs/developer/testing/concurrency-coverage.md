@@ -15,7 +15,8 @@
 [сводка повторных прогонов](#нагрузка-после-исправлений-26102026) отделена от исходных падений.
 
 С 30.11.2026 удалены «Регистрация КД», раздел «Интеграции» и расширение «Автоматизации».
-Прежние числа и результаты ниже сохранены как история проверок, а не текущий состав наборов.
+С 01.12.2026 удалены также раздел документов и его проверки. Прежние числа и результаты
+ниже сохранены как история проверок, а не текущий состав наборов.
 Команды актуальных прогонов — в [Tests/README.md](../../../Tests/README.md).
 
 ## Текущее состояние после исправлений
@@ -121,9 +122,8 @@
 аудит вычисляются, поэтому их нельзя считать покрытыми этим путем `SetFieldValue`:
 для них нужны настоящие API связей/вычислений и указанные ниже отдельные наборы.
 
-Нагрузочный `multiuser` дополнительно принимает `planning`, `library`, `integrations`,
-`access` и `structure`. У этих режимов собственные журналы подтвержденных результатов:
-задачи/события/проекция, библиотечные карточки/автоподбор/FTS, привязки/повтор/JSON,
+Нагрузочный `multiuser` дополнительно принимает `planning`, `access` и `structure`.
+У этих режимов собственные журналы подтвержденных результатов: задачи/события/проекция,
 разрешенные и запрещенные действия, структура/дерево/очистка метаданных соответственно.
 В `access` половина клиентов имеет право записи, половина — только просмотра:
 ожидаемый запрет не считается успешно выполненной записью. Режимы поддерживают `--clients 1000`;
@@ -182,10 +182,8 @@
 | Сводки дней/длительности и календарные счетчики | `CalendarDayCountsTests`, `PgCalendarSummaryTests` | Сводки проверяются после 1000 сессий; PG триггеры и отказ cross-DB переноса | `ConcurrentPlanningTests` и `multiuser planning` сверяют сводки/проекцию; остается длинный поток пересекающихся протяженных событий |
 | Задачи: исполнитель, назначающий, стадии, фильтры и страницы | `TaskRecordsTests`, `TaskStagesTests`, `TaskRoleGuardTests`, `TaskPagingTests`, `TaskFilterCountsTests`, `TaskEventWriteTests` | Функциональные, роли и события; UI в `Sections` | `ConcurrentPlanningTests`: задачи разных авторов/ролей и перенос; `multiuser planning`; остаются конкурирующие назначения одной задачи и UI фильтров |
 | События задач, курсоры и уведомления календаря/копий | `TaskEventReaderTests`, `NotificationServiceTests`, `BackupNotificationTests`, `LinuxNotificationsTests`; Unit schedulers | Источники настоящие, показ через fake notifier/badge; `BackupUi` | `ConcurrentAccessTests` сверяет курсоры получателей; `ConcurrentUi notifications` принимает 1000 результатов копии; остаются restart task-reader и native доставка по ОС |
-| Библиотека: file-роли, лента, страницы, сортировка/поиск | `DocRolesTests`, `DocPagingTests`, `DocStampsTests`, `PgLibraryTests`; `Sections --only libraryops` | Функциональные; UI-сосед добавляет документы без перезахода | `ConcurrentLibraryTests` проверяет одновременные правки/удаления файлов и курсоры; `multiuser library`; остается смена ролей с живым UI |
-| Чтение документов, кеш текста, FTS, миниатюры и просмотр | `DocTextExtractorTests`, `DocTextIndexTests`, `DocIndexServiceTests`, `DocPageSourceTests`, `DocSheetSourceTests`, `DocReadTextTests`, `DocThumbnailTests`; `DocReader` | Отмена, очистка при незавершенной работе, изменившийся файл, поврежденный кеш и UI | `ConcurrentLibraryTests` проверяет общую очередь, удаленный файл и stop/clear/restart; `multiuser library`; остается закрытие настоящего окна во время очереди |
-| Файловые свойства: ручные ссылки, автоподбор, каталог, фоновые проверки | `FileAutoCreationTests`, `FileAutoPermissionTests`, `FileAutoCatalogTests`, `FileAutoLinkTests`, `FileAutoSafetyTests`; `RecordPage --only fileauto/fileprobe/fileload` | Commit/rollback, отмена, отзыв прав, недоступная папка; есть UI и стенд больших метаданных | `ConcurrentLibraryTests`: общий каталог, синхронный и очередной автоподбор, latest/cancel/delete; `multiuser library`; остаются смена правил во время сканирования и сетевой I/O |
-| Фоновые работы: этап, прогресс, ошибка, удаление из панели | Unit `BackgroundJobsTests`; `MountBackgroundTests`; `BackupUi` | Функциональные; фоновые mount/backup связываются с UI | `ConcurrentLibraryTests`: 1000 работ/большие счетчики; `ConcurrentUi jobs-live/jobs-snapshot`: производители, строки/значки/ошибка/уборка; остаются поздние события после dispose |
+| Файловые свойства: ручные ссылки, автоподбор, каталог, фоновые проверки | `FileAutoCreationTests`, `FileAutoPermissionTests`, `FileAutoCatalogTests`, `FileAutoLinkTests`, `FileAutoSafetyTests`; `RecordPage --only fileauto/fileprobe/fileload` | Commit/rollback, отмена, отзыв прав, недоступная папка; есть UI и стенд больших метаданных | Функциональные проверки файлового свойства; остаются смена правил во время сканирования и сетевой I/O |
+| Фоновые работы: этап, прогресс, ошибка, удаление из панели | Unit `BackgroundJobsTests`; `MountBackgroundTests`; `BackupUi` | Функциональные; фоновые mount/backup связываются с UI | `ConcurrentUi jobs-live/jobs-snapshot`: производители, строки/значки/ошибка/уборка; остаются поздние события после dispose |
 | Копирование SQLite, расписание, ротация и прерванные попытки | `BackupServiceTests`, `BackupInterruptionTests`; Unit `BackupSettingsTests`, `BackupScheduleTests`, `BackupRotationTests`; `BackupUi` | Реальный дочерний процесс, kill до/после публикации, delete/corrupt `.part`, отказ переименования, restart | `ConcurrentBackupTests`: живые писатели, последовательные снимки при двух запросах, удаление копии/каталога; остаются аппаратные и реальные сетевые отказы |
 | Дамп/восстановление PostgreSQL и контроль копий связей | `PgBackupTests`, `RelationIntegrityBackupTests` | Требуются сервер и нативные утилиты; часть отказов моделируется | `ConcurrentBackupTests`: нативный дамп при писателе, восстановление собственной БД и проверка содержимого; нужны password-auth и утилиты, остаются реальные сбои сервера |
 
@@ -247,7 +245,6 @@
 dotnet test Tests/Unit -c Release
 dotnet test Tests/Integration -c Release --blame-hang --blame-hang-timeout 4m --blame-hang-dump-type none
 ./Tests/run-extensions.sh --configuration Release
-dotnet run -c Release --project Tests/DocReader -f net10.0
 dotnet run -c Release --project Tests/BackupUi -f net10.0
 dotnet run -c Release --project Tests/ConcurrentUi -- --mode all --out /tmp/sb-ui-new-run
 dotnet run -c Release --project Tests/RecordPage -- --only fileauto
@@ -255,7 +252,7 @@ dotnet run -c Release --project Tests/RecordPage -- --only fileprobe
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider sqlite --profile wal --clients 1000
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider sqlite --profile shared --clients 1000
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgres --clients 1000
-# Для каждого из planning/library/access/structure, по очереди:
+# Для каждого из planning/access/structure, по очереди:
 dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgres --scenario planning --clients 1000
 ```
 
@@ -264,6 +261,8 @@ dotnet run -c Release --project Tests/Benchmarks -- multiuser --provider postgre
 и часть других стендов подключают переданную базу как есть. Для этого этапа использовать
 только специально созданные синтетические БД/копии; рабочие файлы пользователя не подходят.
 Принятие первого кадра в эталон само по себе не доказывает правильность картинки.
+
+
 
 ## Фактический исход и границы
 

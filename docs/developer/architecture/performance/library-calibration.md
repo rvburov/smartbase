@@ -1,4 +1,8 @@
-# Калибровка чтения библиотеки
+# Калибровка чтения библиотеки — архив
+
+> 01.12.2026 раздел документов и его стенд чтения удалены. Ниже сохранены исторические
+> результаты и параметры прежнего механизма. Манифест и CSV оставлены для сравнения,
+> эти числа не описывают текущую функцию приложения.
 
 19.10.2026. Linux x64, .NET SDK 10.0.402, отладочная сборка. Замеры выполнены без
 параллельной сборки и тестов. Они служат начальной оценкой, а не нормативом для других машин.
@@ -39,25 +43,9 @@ RISC-V — большой настоящий технический докуме
 Сетевой диск, сканы и состав библиотеки могут дать другие результаты; набор не заявляется
 репрезентативным для всех рабочих библиотек.
 
-## Повторение
+## Архив исходных данных
 
-Загрузить файлы по манифесту в отдельную папку, сверяя SHA-256. Например, из корня репозитория:
-
-```bash
-python3 - <<'PY'
-import hashlib, json, pathlib, urllib.request
-root = pathlib.Path('/tmp/smartbase-official-docs')
-root.mkdir(exist_ok=True)
-manifest = pathlib.Path('docs/developer/architecture/performance/library-calibration/sources.json')
-for item in json.loads(manifest.read_text()):
-    data = urllib.request.urlopen(item['url']).read()
-    assert hashlib.sha256(data).hexdigest() == item['sha256'], item['file']
-    (root / item['file']).write_bytes(data)
-PY
-dotnet run --project Tests/Benchmarks -f net10.0 -- docread --dir /tmp/smartbase-official-docs --csv /tmp/official.csv
-dotnet run --project Tests/Benchmarks -f net10.0 --no-build -- docread --count 10 --pages 2 --csv /tmp/synthetic.csv
-```
-
-Менять конфигурацию сборки между сравниваемыми запусками нельзя. Несуществующая или пустая
-папка `--dir` возвращает код 1; готовые документы бенчмарк не изменяет. FTS создается во
-временной папке и удаляется после замера. CSV можно сравнивать по файлу и номеру прохода.
+Манифест `library-calibration/sources.json` и CSV сохраняются без изменений. Сами документы
+пользователей в репозиторий не добавлялись. Прежняя команда `docread`, индексирование FTS
+и настройки скорости удалены; текущих команд для повторения этого стенда нет.
+Исходный стенд доступен в истории Git до удаления раздела.

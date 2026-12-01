@@ -27,7 +27,7 @@ UI/ViewModels в охват сознательно не входят — тес�
 dotnet test Tests/Unit                 # быстрый гейт: чистая логика, мс
 dotnet test Tests/Integration          # SQLite + PostgreSQL (медленнее)
 dotnet test SmartBase.sln              # оба набора ядра
-./Tests/run-all.sh                     # оба набора ядра и стенд панели чтения (+ --with-bench)
+./Tests/run-all.sh                     # оба набора ядра и стенды интерфейса (+ --with-bench)
 ./Tests/run-all.sh --with-extensions   # плюс тесты расширений
 dotnet test Tests/Integration --collect:"XPlat Code Coverage"   # покрытие (coverlet)
 ```
@@ -72,8 +72,8 @@ dotnet test Tests/Integration --collect:"XPlat Code Coverage"   # покрыти
 раскраска свода, prepared-правки значений при смене настроек поля, сортированный CSV
 журнала, капнутый счет пилюль задач — SQLite такие ошибки прощает, ловит только живой PG),
 `PgCreateDatabaseTests` (создание базы и
-роли-владельца из приложения, `PgDatabaseCreator`), `PgLibraryTests` и `PgSearchTests`
-(сверки: один сценарий «Библиотеки документов» или поиска по названию у задач, календаря и
+роли-владельца из приложения, `PgDatabaseCreator`), `PgSearchTests`
+(сверки: один сценарий поиска по названию у задач, календаря и
 окна связи идет на SQLite и на PostgreSQL, и ответы обязаны совпасть строка в строку),
 `PgCalendarSummaryTests` (сводки календаря `calendar_day_counts` и `calendar_spans` на триггерах
 целого запроса: правка, очистка и перенос даты, удаление записи и поля каскадом, дубль, пакетное
@@ -115,7 +115,7 @@ CREATE SCHEMA public;`), чтобы миграция `InitialCreatePg` нака�
 `PgCreateDatabaseTests` работают иначе: создают базы/роли с уникальными именами
 `sb_create_test_*` / `sb_create_role_*` и подчищают их в `finally`
 (`DROP DATABASE … WITH (FORCE)`), так что стенд остается чистым. В CI все пять классов гоняет
-job `postgres` (фильтр `PgProviderTests|PgCreateDatabaseTests|PgBulkWriteTests|PgLibraryTests|PgSearchTests|PgCalendarSummaryTests`)
+job `postgres` (фильтр `PgProviderTests|PgCreateDatabaseTests|PgBulkWriteTests|PgSearchTests|PgCalendarSummaryTests`)
 с guard-проверкой «Skipped: 0» — см. [../guides/ci.md](../guides/ci.md).
 
 ## Замечания по сборке

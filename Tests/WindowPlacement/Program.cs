@@ -72,6 +72,7 @@ internal static class Program
         Run("ручная позиция сохраняется при layout и изменении содержимого", ManualMove);
         Run("нет главного окна, отказ от поведения и закрытие с ожидающим layout", Lifetimes);
         Run("настоящее окно системного свойства: ошибка, повторный показ, ручная позиция", PropertyDialog);
+        Run("сохранение файлового свойства сохраняет архивные флаги и правило автоподстановки", LegacyFilePropertySave);
         Run("смена типов нового и существующего свойства не накапливает нативный сдвиг", PropertyTypeChanges);
         Run("быстрые выборы и повторный показ не оставляют старую фиксацию позиции", PropertyPinLifetime);
         Run("форма у нижнего края остается видимой без горизонтального сдвига", PropertyAtBottom);
@@ -437,6 +438,39 @@ internal static class Program
             Settle(f.Main);
             Check(result.IsCompletedSuccessfully && !result.Result, "Не вернулся результат закрытия настоящего диалога.");
         }
+    }
+
+    private static void LegacyFilePropertySave()
+    {
+        using var data = new PropertyData();
+        var folder = Path.Combine(Path.GetTempPath(), "smartbase_unopened_" + Guid.NewGuid().ToString("N"));
+        var rule = new FileAutoRule(FileAutoRule.TitleSource, folder, "pdf",
+            Recursive: true, PartialMatch: true, Enabled: false);
+        var field = data.Repository.AddField(new DbField
+        {
+            CollectionId = data.Collection, Name = "Архивный файл", FieldType = "file",
+            ConfigJson = rule.ToConfigJson(), IsDocFile = true, IsDocType = true,
+        });
+        var record = data.Repository.AddRecord(new DbRecord
+            { CollectionId = data.Collection, Title = "Запись с вложением" });
+        var attachment = FileValue.Serialize([Path.Combine(folder, "drawing.pdf"), Path.Combine(folder, "appendix.xlsx")]);
+        data.Repository.SetFieldValue(record.Id!.Value, field.Id!.Value, attachment);
+
+        using var f = new Fixture();
+        var dialog = f.Track(new PropertyEditorDialog(data.Repository, data.Collection, field.Id));
+        var result = dialog.ShowDialog<bool>(f.Main);
+        Settle(f.Main, dialog);
+        Required<TextBox>(dialog, "NameBox").Text = "Переименованный архивный файл";
+        Required<Button>(dialog, "SaveBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Settle(f.Main, dialog);
+        Check(result.IsCompletedSuccessfully && result.Result, "Обычное сохранение файлового свойства не завершилось.");
+        var saved = data.Repository.GetFields(data.Collection).Single(item => item.Id == field.Id);
+        Check(saved.IsDocFile && saved.IsDocType, "Редактор стер архивные флаги файлового свойства.");
+        Check(saved.Name == "Переименованный архивный файл", "Редактор не сохранил новое имя свойства.");
+        Check(FileAutoRule.ReadConfigured(saved.ConfigJson) == rule, "Редактор изменил выключенное правило поиска файлов.");
+        Check(data.Repository.GetFieldValues(record.Id.Value)[field.Id.Value] == attachment,
+            "Редактор изменил ранее сохраненные вложения.");
+        Check(!Directory.Exists(folder), "Выключенное правило создало папку или запустило подбор файлов.");
     }
 
     private static T Required<T>(Window window, string name) where T : Control =>

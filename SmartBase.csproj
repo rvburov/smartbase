@@ -308,7 +308,6 @@
     <InternalsVisibleTo Include="SmartBase.Tests.ServiceGrids" />
     <InternalsVisibleTo Include="SmartBase.Tests.RecordPage" />
     <InternalsVisibleTo Include="SmartBase.Tests.Sections" />
-    <InternalsVisibleTo Include="SmartBase.Tests.DocReader" />
     <InternalsVisibleTo Include="Benchmarks" />
     <!-- Загрузчик плагинов (ExtensionPlugins.UseRoot) — тестам реестра и плагина «Переименование PDF». -->
     <InternalsVisibleTo Include="SmartBase.Tests.Extensions.Registry" />

@@ -236,7 +236,6 @@ public partial class MainWindow : Window
 
         CalendarSidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Calendar);
         TasksSidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Tasks);
-        LibrarySidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Library);
         ConstructorSidebar.InitializeWorkspace(workspace.Mounted, Controls.Components.SidebarMode.Constructor);
         ConstructorSidebar.DatabaseUnlockRequested += async (_, dbId) => await RequestDatabaseUnlock(dbId);
         // Клик по коллекции с замком (просмотр запрещен правами) — пояснение вместо
@@ -329,23 +328,6 @@ public partial class MainWindow : Window
             ConstructorSidebar.Refresh();
             ConstructorModule.Refresh();
         };
-        // Сайдбар библиотеки: галочки решают, какие коллекции показывать. Тумблеры файловых
-        // свойств тоже приходят через ActiveIdsChanged — в отличие от задач, где роль
-        // эксклюзивна и о ней сообщает отдельное CalendarsChanged.
-        LibrarySidebar.ActiveIdsChanged += (_, ids) => _libraryView?.SetActiveIds(ids);
-        // Первое включение тумблера авто-создает «Тип документа», а кнопка «+» при настройке
-        // «только подключенные» — еще и файловый столбец: обновить конструктор и его сайдбар.
-        LibrarySidebar.RequestRefresh += (_, _) =>
-        {
-            ConstructorSidebar.Refresh();
-            ConstructorModule.Refresh();
-        };
-
-        // «Прочитать документы» в меню коллекции: сайдбар только просит, читает раздел — очередь
-        // и кеш текста его, а не сайдбара.
-        LibrarySidebar.ReadDocumentsRequested += (_, r) =>
-            LibraryModule.ReadCollection(r.DbId, r.Id);
-
         // Дерево конструктора: выбор коллекции открывает ее в ConstructorModule из ее БД.
         // Если центральный блок был скрыт (свернут из записи) — снова показываем его.
         ConstructorSidebar.CollectionSelected += (_, sel) =>
@@ -435,20 +417,10 @@ public partial class MainWindow : Window
 
         RecordPanel.CollectionPanelToggled += (_, isOpen) => ApplyConstructorContentVisibility(isOpen);
 
-        // ── Панель чтения документа (библиотека) ──
-        // Открывает ее раздел библиотеки (подписки — при его построении, CreateLibraryModule).
-        LibraryReader.CloseRequested     += (_, _)   => CloseLibraryReader();
-        LibraryReader.ListPanelToggled += (_, open) =>
-        {
-            _libraryContentOpen = open;
-            ApplyColumns();
-        };
-
         // Ширину панели записи восстанавливаем; сама панель при запуске закрыта
         // (_recordPanelLogicalOpen = false по умолчанию) — без выбранной записи
         // открытая панель показывала бы пустой белый блок.
         _recordPanelWidth = AppSettings.LoadRecordPanelWidth();
-        _readerWidth      = AppSettings.LoadLibraryReaderWidth();
 
         // При потере фокуса окном закрываем открытые выпадашки/flyout — иначе на macOS
         // popup «зависает» поверх других приложений (Avalonia issue); контекстные меню
@@ -585,7 +557,6 @@ public partial class MainWindow : Window
         "settings"    => "Настройки",
         "profile"     => "Профиль",
         "notes"       => "Заметки",
-        "library"     => "Библиотека документов",
         "extensions"  => "Расширения",
         _             => module,
     };
@@ -885,14 +856,10 @@ public partial class MainWindow : Window
 
         // Видимый агрегатный модуль перечитывает события/задачи затронутой БД. Задачи — принудительно:
         // при том же наборе галочек SetActiveIds чтение пропускает, а чужая правка галочек не меняет.
-        // Библиотека — легким путем и не чаще раза в несколько секунд: полное перечитывание
-        // спрашивает у диска каждый файл (RefreshRemote). Правки пользователей ее не касаются.
         if (_activeModule == "calendar")
             _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
         else if (_activeModule == "tasks")
             _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true);
-        else if (_activeModule == "library" && changes.Any(c => c.TargetType != "user"))
-            _libraryView?.RefreshRemote(LibrarySidebar.GetActiveIds());
 
         // Открытая панель записи могла показывать измененную запись — перечитать значения. Правка
         // в другой базе могла добавить или снять ссылку на ее запись — перечитать блок ссылок.
@@ -980,11 +947,9 @@ public partial class MainWindow : Window
             CalendarSidebarStamp:    CalendarSidebar.DataStamp,
             TasksSidebarStamp:       TasksSidebar.DataStamp,
             ConstructorSidebarStamp: ConstructorSidebar.DataStamp,
-            LibrarySidebarStamp:     LibrarySidebar.DataStamp,
             // Раздел еще не построен — читать ему нечего, он прочитает все при показе.
             CalendarStamp:           _calendarView?.DataStamp ?? long.MaxValue,
             TasksStamp:              _tasksView?.DataStamp ?? long.MaxValue,
-            LibraryStamp:            _libraryView?.DataStamp ?? long.MaxValue,
             ConstructorShowsDb:      _currentConstructorDbId == dbId && ConstructorModule.IsVisible,
             ConstructorStamp:        ConstructorModule.DataStamp,
             CellEditing:             ConstructorModule.IsCellEditing,
@@ -998,11 +963,9 @@ public partial class MainWindow : Window
         if (steps.Has(RefreshPlan.Steps.CalendarSidebar))    CalendarSidebar.Refresh();
         if (steps.Has(RefreshPlan.Steps.TasksSidebar))       TasksSidebar.Refresh();
         if (steps.Has(RefreshPlan.Steps.ConstructorSidebar)) ConstructorSidebar.Refresh();
-        if (steps.Has(RefreshPlan.Steps.LibrarySidebar))     LibrarySidebar.Refresh();
 
         if (steps.Has(RefreshPlan.Steps.Calendar)) _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
         if (steps.Has(RefreshPlan.Steps.Tasks))    _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true);
-        if (steps.Has(RefreshPlan.Steps.Library))  _libraryView?.SetActiveIds(LibrarySidebar.GetActiveIds(), force: true);
 
         if (steps.Has(RefreshPlan.Steps.ConstructorFull))      ConstructorModule.Refresh();
         else if (steps.Has(RefreshPlan.Steps.ConstructorRows)) ConstructorModule.RefreshRowsRemote();
@@ -1149,8 +1112,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Дерево коллекций текущего раздела. Их четыре — конструктор, календарь, задачи и
-    /// библиотека документов, — и все они показывают одни и те же коллекции с одним и тем же
+    /// Дерево коллекций текущего раздела. Конструктор, календарь и задачи
+    /// показывают одни и те же коллекции с одним и тем же
     /// меню, поэтому клавиши «Создать коллекцию»/«Создать группу»/«Дублировать» работают в
     /// каждом. В разделах со своим сайдбаром (настройки, профиль, заметки) коллекций нет —
     /// там null.
@@ -1160,7 +1123,6 @@ public partial class MainWindow : Window
         "constructor" => ConstructorSidebar,
         "calendar"    => CalendarSidebar,
         "tasks"       => TasksSidebar,
-        "library"     => LibrarySidebar,
         _             => null,
     };
 
@@ -1272,15 +1234,11 @@ public partial class MainWindow : Window
         SyncMountedToUi();
     }
 
-    // Боковые панели-деревья баз. Заглушки немонтированных баз, надпись о состоянии базы и
-    // перестройка по чужой правке структуры у них общие и раздаются ОДНИМ обходом. Пока
-    // панели перечислялись по именам, библиотеку забывали: клик по ее заглушке ничего не
-    // делал, проценты подключения в ней стояли на месте, «снова доступна» не появлялась, а
-    // чужая новая коллекция приходила в ее дерево только с перезаходом в раздел.
-    // Наборы баз у панелей разные (конструктору — все смонтированные, остальным —
-    // допущенные), поэтому InitializeWorkspace по-прежнему зовется у каждой своей строкой.
+    // Боковые панели-деревья баз: состояние монтирования и чужие структурные изменения
+    // обновляются одним обходом. Конструктор видит все смонтированные базы,
+    // календарь и задачи — только базы с допуском.
     private Controls.Components.SidebarTree[] DatabaseSidebars =>
-        [ConstructorSidebar, CalendarSidebar, TasksSidebar, LibrarySidebar];
+        [ConstructorSidebar, CalendarSidebar, TasksSidebar];
 
     // Пересобрать боковые панели и обновить набор БД календаря после монтирования/
     // размонтирования/получения допуска. Немонтированные БД очереди показываются
@@ -1295,14 +1253,11 @@ public partial class MainWindow : Window
         ConstructorSidebar.InitializeWorkspace(_workspace.Mounted, Controls.Components.SidebarMode.Constructor, pending);
         CalendarSidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Calendar, pending);
         TasksSidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Tasks, pending);
-        LibrarySidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Library, pending);
         _calendarView?.SetDatabases(GrantedDbs());
         _tasksView?.SetDatabases(GrantedDbs());
-        _libraryView?.SetDatabases(GrantedDbs());
         ConstructorModule.SetDatabases(GrantedDbs());
         _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
         _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds());
-        _libraryView?.SetActiveIds(LibrarySidebar.GetActiveIds());
         _settingsView?.RefreshDatabases();   // обновить статус «подключена/не подключена»
         _profileView?.OnDatabasesChanged();  // история — только базы с допуском, панель администратора — свои базы
         if (_recordPanelLogicalOpen) RecordPanel.RefreshBacklinks();   // ссылки из подключенной или отключенной базы
@@ -1394,6 +1349,14 @@ public partial class MainWindow : Window
 
     private void ShowModule(string module)
     {
+        // Старый или удаленный раздел не должен открывать пустой экран.
+        if (module is not ("settings" or "profile")
+            && ViewCatalog.IndexOf(ViewCatalog.ScopeNavigation, module) < 0)
+        {
+            module = AppSettings.StartupModuleDefault;
+            ActivityBarControl.SetModuleActive(module);
+        }
+
         // Порог медленности: раздел, который открывался дольше Diag.UiOpen, попадает в журнал.
         using var slow = Diag.Measure($"открытие раздела «{ModuleTitle(module)}»", Diag.UiOpen);
 
@@ -1410,7 +1373,6 @@ public partial class MainWindow : Window
         ShowSection(_tasksView,      () => TasksModule,      module == "tasks");
         ShowSection(_extensionsView, () => ExtensionsModule, module == "extensions");
         ShowSection(_profileView,    () => ProfileModule,    module == "profile");
-        ShowSection(_libraryView,    () => LibraryModule,    module == "library");
         // Видимость ConstructorModule зависит еще и от _collectionOpen — ее ставит ApplyColumns.
 
         if (module == "calendar")
@@ -1430,17 +1392,6 @@ public partial class MainWindow : Window
             // календаре, запись расширения, чужая правка) — перечитать, даже если галочки те же.
             TasksModule.SetActiveIds(TasksSidebar.GetActiveIds(),
                                      force: RefreshPlan.IsStale(TasksModule.DataStamp, LastChangeStamp()));
-        }
-        else if (module == "library")
-        {
-            CalendarSidebar.IsVisible    = false;
-            ConstructorSidebar.IsVisible = false;
-            LibrarySidebar.IsVisible     = _sidebarOpen;
-            LibrarySidebar.Refresh();
-            // С прошлого чтения раздела в базах что-то коммитили — перечитать, даже если
-            // галочки те же (то же правило, что у задач).
-            LibraryModule.SetActiveIds(LibrarySidebar.GetActiveIds(),
-                                       force: RefreshPlan.IsStale(LibraryModule.DataStamp, LastChangeStamp()));
         }
         else if (module == "constructor")
         {
@@ -1488,7 +1439,6 @@ public partial class MainWindow : Window
 
         // Сайдбары мета-разделов и задач видны только в своем режиме.
         if (module != "tasks")      TasksSidebar.IsVisible      = false;
-        if (module != "library")    LibrarySidebar.IsVisible    = false;
         if (module != "settings")   SettingsSidebar.IsVisible   = false;
         if (module != "extensions") ExtensionsSidebar.IsVisible = false;
         if (module != "profile")    ProfileSidebar.IsVisible    = false;
@@ -1568,8 +1518,6 @@ public partial class MainWindow : Window
             ProfileSidebar.IsVisible = isOpen;
         else if (_activeModule == "notes")
             NotesSidebar.IsVisible = isOpen;
-        else if (_activeModule == "library")
-            LibrarySidebar.IsVisible = isOpen;
         else // extensions
             ExtensionsSidebar.IsVisible = isOpen;
 
@@ -1591,22 +1539,13 @@ public partial class MainWindow : Window
     //   разделитель(col4)— виден только когда контент и правая панель открыты одновременно
     //   панель   (col5)  — пиксельная при открытом контенте; Star когда коллекция скрыта; 0 когда закрыта
     //
-    // Жильцов у правой колонки два: страница записи в конструкторе и панель чтения документа
-    // в библиотеке. Разделы показываются по одному, поэтому одновременно они не встречаются —
-    // но ширина у них РАЗНАЯ (читают шире, чем правят), и пределы колонки берутся у того, кто
-    // сейчас в ней живет.
+    // Правая колонка принадлежит странице записи конструктора.
     private void ApplyColumns()
     {
         var cols = RootGrid.ColumnDefinitions;
         var inConstructor = _activeModule == "constructor";
-        var inLibrary     = _activeModule == "library";
-
-        // В библиотеке список можно свернуть стрелкой в шапке документа, как коллекцию у записи.
-        var collection = inConstructor ? _collectionOpen : !inLibrary || !_readerOpen || _libraryContentOpen;
-        // Панель записи существует только в конструкторе, панель чтения — только в библиотеке.
+        var collection = !inConstructor || _collectionOpen;
         var record     = inConstructor && _recordPanelLogicalOpen;
-        var reader     = inLibrary && _readerOpen;
-        var right      = record || reader;
 
         // ── Сайдбар (col 2) ──
         if (_sidebarOpen)
@@ -1623,13 +1562,13 @@ public partial class MainWindow : Window
         }
 
         // ── Контент (col 3) | разделитель (col 4) | правая панель (col 5) ──
-        if (collection && right)             // обе панели открыты
+        if (collection && record)             // обе панели открыты
         {
             cols[3].Width    = new GridLength(1, GridUnitType.Star);
             cols[4].Width    = GridLength.Auto;
-            cols[5].MinWidth = reader ? AppSettings.LibraryReaderWidthMin : AppSettings.RecordPanelWidthMin;
-            cols[5].MaxWidth = reader ? AppSettings.LibraryReaderWidthMax : AppSettings.RecordPanelWidthMax;
-            cols[5].Width    = new GridLength(reader ? _readerWidth : _recordPanelWidth, GridUnitType.Pixel);
+            cols[5].MinWidth = AppSettings.RecordPanelWidthMin;
+            cols[5].MaxWidth = AppSettings.RecordPanelWidthMax;
+            cols[5].Width    = new GridLength(_recordPanelWidth, GridUnitType.Pixel);
         }
         else if (collection)                 // только коллекция → во всю ширину
         {
@@ -1649,21 +1588,16 @@ public partial class MainWindow : Window
         }
 
         // ── Видимость блоков ──
-        // Библиотека сохраняет всю ширину рабочей области: правая панель закрывает часть
-        // списка, а не сжимает карточки и поиск. Остальные разделы живут в своей колонке.
-        Grid.SetColumnSpan(ModulesHost, inLibrary && collection && reader ? 3 : 1);
-        if (_libraryView is { } library) library.IsVisible = inLibrary && collection;
-        LibraryReader.SetListPanelOpen(_libraryContentOpen);
+        Grid.SetColumnSpan(ModulesHost, 1);
         ConstructorModule.IsVisible    = inConstructor && collection;
         RecordPanel.IsVisible          = record;
-        LibraryReader.IsVisible        = reader;
-        RecordPanelSeparator.IsVisible = collection && right;
+        RecordPanelSeparator.IsVisible = collection && record;
 
         // ── Ручки ресайза ──
         // Сайдбара — когда сайдбар открыт (висит на его правом крае поверх контента/панели).
         ResizeGrip.IsVisible       = _sidebarOpen;
         // Правой панели — только когда контент и панель открыты одновременно (граница между ними).
-        RecordResizeGrip.IsVisible = collection && right;
+        RecordResizeGrip.IsVisible = collection && record;
     }
 
     // ── Перетаскивание ручки-блока для изменения ширины сайдбара ─────────────────
@@ -1849,16 +1783,10 @@ public partial class MainWindow : Window
     }
 
     // ── Перетаскивание ручки правой панели ─────────────────────────────────────
-    //
-    // Ручка одна на обеих жильцов колонки, а пределы и сохраняемая ширина у них разные —
-    // поэтому каждый обработчик сперва спрашивает, кто сейчас в колонке.
 
     private bool   _recordGripDragging;
     private double _recordGripStartX;
     private double _recordGripStartWidth;
-
-    /// <summary>В правой колонке сейчас панель чтения, а не страница записи.</summary>
-    private bool ReaderInRightColumn => _activeModule == "library" && _readerOpen;
 
     private void OnRecordGripPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
     {
@@ -1868,7 +1796,7 @@ public partial class MainWindow : Window
         _recordGripStartWidth = col.Width.IsAbsolute ? col.Width.Value : col.ActualWidth;
         // Текст описания на время перетаскивания не переверстывается: иначе каждое движение
         // мыши стоит 20–50 мс раскладки, и ручка идет рывками (см. FreezeContentWidth).
-        if (!ReaderInRightColumn) RecordPanel.FreezeContentWidth(true);
+        RecordPanel.FreezeContentWidth(true);
         e.Pointer.Capture((Avalonia.Input.IInputElement?)sender);
         e.Handled = true;
     }
@@ -1877,64 +1805,26 @@ public partial class MainWindow : Window
     {
         if (!_recordGripDragging) return;
 
-        var reader = ReaderInRightColumn;
-
         // Тянем за левый край — движение мыши вправо уменьшает ширину панели.
         var dx       = e.GetPosition(RootGrid).X - _recordGripStartX;
         var newWidth = Math.Clamp(
             _recordGripStartWidth - dx,
-            reader ? AppSettings.LibraryReaderWidthMin : AppSettings.RecordPanelWidthMin,
-            reader ? AppSettings.LibraryReaderWidthMax : AppSettings.RecordPanelWidthMax);
+            AppSettings.RecordPanelWidthMin,
+            AppSettings.RecordPanelWidthMax);
 
         var col = RootGrid.ColumnDefinitions[5];
         col.Width = new Avalonia.Controls.GridLength(newWidth, Avalonia.Controls.GridUnitType.Pixel);
-        if (reader) _readerWidth       = (int)newWidth;
-        else        _recordPanelWidth  = (int)newWidth;
+        _recordPanelWidth = (int)newWidth;
     }
 
     private void OnRecordGripReleased(object? sender, Avalonia.Input.PointerReleasedEventArgs e)
     {
         if (_recordGripDragging)
-        {
-            if (ReaderInRightColumn) AppSettings.SaveLibraryReaderWidth(_readerWidth);
-            else                     AppSettings.SaveRecordPanelWidth(_recordPanelWidth);
-        }
+            AppSettings.SaveRecordPanelWidth(_recordPanelWidth);
         _recordGripDragging = false;
         RecordPanel.FreezeContentWidth(false);   // текст встает по новой ширине за один проход
         e.Pointer.Capture(null);
         e.Handled = true;
     }
 
-    // ── Правая панель «Чтение документа» ───────────────────────────────────────
-
-    private int  _readerWidth = AppSettings.LibraryReaderWidthDefault;
-    private bool _libraryContentOpen = true;
-    private bool _readerOpen;
-
-    /// <summary>
-    /// Последний читанный документ — его возвращает toggle навбара. Между запусками не
-    /// сохраняется намеренно: панель чтения открывают ради конкретного документа и конкретного
-    /// слова в нем, а восстановленная наутро панель показывала бы вчерашний текст без повода.
-    /// </summary>
-    private DocRecord? _lastRead;
-
-    private void OpenLibraryReader(DocRecord doc)
-    {
-        if (doc.Path.Length == 0) return;
-
-        _lastRead   = doc;
-        _readerOpen = true;
-        LibraryReader.Show(doc, LibraryModule.SearchQuery);
-        LibraryModule.SetReaderOpen(true);
-        ApplyColumns();
-    }
-
-    private void CloseLibraryReader()
-    {
-        _readerOpen = false;
-        _libraryContentOpen = true;
-        LibraryReader.Clear();
-        _libraryView?.SetReaderOpen(false);
-        ApplyColumns();
-    }
 }

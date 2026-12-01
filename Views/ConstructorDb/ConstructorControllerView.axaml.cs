@@ -989,12 +989,12 @@ public partial class ConstructorControllerView : UserControl
     // коллекция целиком выпадает из задач, без «Описания» пропадают все тексты. Называем
     // потерю в том же окне подтверждения (пустая строка — ролей среди удаляемых нет).
     private static string RoleLossWarning(IReadOnlyList<DbField> fields, IReadOnlyList<int> deletable,
-                                          bool hasTasks, bool hasCalendar, bool hasLibrary)
+                                          bool hasTasks, bool hasCalendar)
     {
         var lines = deletable
             .Select(id => fields.FirstOrDefault(f => f.Id == id))
             .OfType<DbField>()
-            .Select(f => (Field: f, Impact: FieldRoleText.DeletionImpact(f, hasTasks, hasCalendar, hasLibrary)))
+            .Select(f => (Field: f, Impact: FieldRoleText.DeletionImpact(f, hasTasks, hasCalendar)))
             .Where(x => x.Impact is not null)
             .Select(x => $"«{x.Field.Name}» — {x.Impact}")
             .ToList();
@@ -1018,8 +1018,7 @@ public partial class ConstructorControllerView : UserControl
 
         var roleWarn = RoleLossWarning(fields, deletable,
                                        _repository.HasTaskExecField(_currentCollectionId.Value),
-                                       _repository.HasCalendarDateField(_currentCollectionId.Value),
-                                       _repository.HasDocFileField(_currentCollectionId.Value));
+                                       _repository.HasCalendarDateField(_currentCollectionId.Value));
         // Данные из связанных записей без своей связи не считаются: репозиторий удаляет их вместе
         // с ней, окно называет их заранее.
         var dependents = deletable

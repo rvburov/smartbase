@@ -4,8 +4,8 @@ namespace SmartBase.Tests.Unit;
 
 /// <summary>
 /// Сторож правила «любой вызов в PDFium — через очередь <c>PdfGate</c>»
-/// (<c>Core/Documents/PdfGate.cs</c>). PDFium не потокобезопасен, а рисуют им трое — миниатюры
-/// ленты, панель чтения и расширение «Водяной знак», — и вызов мимо очереди падает из недр
+/// (<c>Core/Documents/PdfGate.cs</c>). PDFium не потокобезопасен, а расширение «Водяной знак»
+/// обрабатывает документы параллельно. Вызов мимо очереди падает из недр
 /// нативной библиотеки без единой понятной строки в журнале. Тестом такую гонку не поймать: она
 /// случается раз на тысячу прогонов. Поэтому правило проверяется по тексту, как
 /// <see cref="OneDoorOutwardTests"/>.
@@ -24,7 +24,7 @@ public sealed class PdfGateConventionTests
     /// <summary>Папки с кодом приложения. Tests/ не сканируется: стенды там зовут PDFium сами.</summary>
     private static readonly string[] SourceDirs =
     [
-        "Controls", "Core", "Database", "Extensions", "Integrations",
+        "Controls", "Core", "Database", "Extensions",
         "Logging", "Notifications", "Settings", "Setup", "Utils", "ViewModels", "Views",
     ];
 
@@ -35,8 +35,6 @@ public sealed class PdfGateConventionTests
     private static readonly string[] PdfiumFiles =
     [
         Path.Combine("Core", "Documents", "PdfGate.cs"),
-        Path.Combine("Core", "Documents", "DocPageSource.cs"),
-        Path.Combine("Core", "Documents", "DocThumbnail.cs"),
         Path.Combine("Extensions", "PdfWatermark", "WatermarkStamp.cs"),
     ];
 

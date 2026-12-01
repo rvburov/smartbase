@@ -12,7 +12,7 @@ using SmartBase.Utils;
 
 namespace SmartBase.Tests.Sections;
 
-/// <summary>Самостоятельная проверка корней баз при отборе коллекций календаря, задач и библиотеки.</summary>
+/// <summary>Самостоятельная проверка корней баз при отборе коллекций календаря и задач.</summary>
 internal static class SidebarFilterChecks
 {
     public static int Run()
@@ -29,7 +29,6 @@ internal static class SidebarFilterChecks
         ConstructorSettings.Init();
         CalendarSettings.Init();
         TaskSettings.Init();
-        LibrarySettings.Init();
 
         var directory = Path.Combine(Path.GetTempPath(), "sb-sidebar-filter-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -56,15 +55,6 @@ internal static class SidebarFilterChecks
                 CollectionId = collection, Name = "Исполнитель", FieldType = "user",
             }).Id!.Value;
             eligible.Constructor.SetUserFieldTaskExec(executor, true);
-            var file = eligible.Constructor.AddField(new DbField
-            {
-                CollectionId = collection, Name = "Файл", FieldType = "file",
-            }).Id!.Value;
-            eligible.Constructor.SetFileFieldInLibrary(file, true);
-            var scan = eligible.Constructor.AddField(new DbField
-            {
-                CollectionId = collection, Name = "Скан", FieldType = "file",
-            }).Id!.Value;
             plain.Constructor.AddCollection(new DbCollection { Name = "Обычная коллекция" });
             empty.Constructor.AddGroup(new DbGroup { Name = "Пустая группа" });
             var user = locked.Context.DbUsers.Single(u => u.UserKey == CurrentUser.Key);
@@ -83,7 +73,7 @@ internal static class SidebarFilterChecks
             window = new Window { Width = 340, Height = 650, Content = sidebar };
             window.Show();
             Pump();
-            foreach (var mode in new[] { SidebarMode.Calendar, SidebarMode.Tasks, SidebarMode.Library })
+            foreach (var mode in new[] { SidebarMode.Calendar, SidebarMode.Tasks })
             {
                 Console.WriteLine($"Режим {mode}:");
                 SetFilter(mode, false);
@@ -111,17 +101,6 @@ internal static class SidebarFilterChecks
                 Expect(sidebar.GetActiveIds()[eligible.DbId].Count == 0, "снятая галочка по-прежнему исключает коллекцию из раздела");
                 uncheckedIds.Remove((eligible.DbId, collection));
                 sidebar.Refresh();
-
-                if (mode == SidebarMode.Library)
-                {
-                    eligible.Constructor.SetFileFieldInLibrary(scan, true);
-                    SetRole(mode, false);
-                    sidebar.Refresh();
-                    Expect(Roots().Any(n => n.DbId == eligible.DbId), "другое включенное файловое поле сохраняет коллекцию и базу");
-                    SetRole(mode, true);
-                    eligible.Constructor.SetFileFieldInLibrary(scan, false);
-                    sidebar.Refresh();
-                }
 
                 Roots().Single(n => n.DbId == eligible.DbId).IsExpanded = false;
                 SetRole(mode, false);
@@ -172,9 +151,8 @@ internal static class SidebarFilterChecks
 
             CalendarSettings.SetSidebarOnlyInSection(true);
             TaskSettings.SetSidebarOnlyInSection(true);
-            LibrarySettings.SetSidebarOnlyInSection(true);
             sidebar.InitializeWorkspace(databases, SidebarMode.Constructor, pending);
-            Expect(HasRoots(7101, 7102, 7103, 7104, 7105, 7106, 7107), "настройки календаря, задач и библиотеки не меняют конструктор");
+            Expect(HasRoots(7101, 7102, 7103, 7104, 7105, 7106, 7107), "настройки календаря и задач не меняют конструктор");
 
             List<SidebarNode> Roots() => ((IEnumerable)Get(sidebar, "_roots")).Cast<SidebarNode>().ToList();
             bool HasRoots(params int[] ids) => Roots().Select(n => n.DbId).Order().SequenceEqual(ids.Order());
@@ -182,7 +160,6 @@ internal static class SidebarFilterChecks
             {
                 if (mode == SidebarMode.Calendar) eligible.Constructor.SetDateFieldVisible(date, on);
                 else if (mode == SidebarMode.Tasks) eligible.Constructor.SetUserFieldTaskExec(executor, on);
-                else eligible.Constructor.SetFileFieldInLibrary(file, on);
             }
         }
         catch (Exception error)
@@ -227,7 +204,6 @@ internal static class SidebarFilterChecks
     {
         if (mode == SidebarMode.Calendar) CalendarSettings.SetSidebarOnlyInSection(on);
         else if (mode == SidebarMode.Tasks) TaskSettings.SetSidebarOnlyInSection(on);
-        else LibrarySettings.SetSidebarOnlyInSection(on);
     }
 
     private sealed class MemorySettings : ISettingsDatabase

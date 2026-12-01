@@ -2,7 +2,6 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:comp="using:SmartBase.Controls.Components"
         xmlns:con="using:SmartBase.Views.ConstructorDb"
-        xmlns:lib="using:SmartBase.Views.Library"
         xmlns:b="using:SmartBase.Controls.Behaviors"
         x:Class="SmartBase.Views.MainWindow"
         Classes="main"
@@ -51,7 +50,6 @@
             <comp:SidebarTree x:Name="CalendarSidebar" />
             <comp:SidebarTree x:Name="TasksSidebar" IsVisible="False" />
             <comp:SidebarTree x:Name="ConstructorSidebar" IsVisible="False" />
-            <comp:SidebarTree x:Name="LibrarySidebar" IsVisible="False" />
             <comp:SidebarList x:Name="SettingsSidebar" IsVisible="False" />
             <comp:SidebarList x:Name="ExtensionsSidebar" IsVisible="False" />
             <comp:SidebarList x:Name="ProfileSidebar" IsVisible="False" />
@@ -62,30 +60,23 @@
                 HorizontalAlignment="Right" />
 
         <!-- Основная область контента -->
-        <!-- Остальные разделы (календарь, задачи, библиотеку, заметки, профиль, расширения,
+        <!-- Остальные разделы (календарь, задачи, заметки, профиль, расширения,
              настройки) добавляет сюда первый показ (MainWindow.Sections.cs). -->
         <Grid Grid.Column="3" x:Name="ModulesHost">
             <con:ConstructorControllerView x:Name="ConstructorModule" IsVisible="False" />
         </Grid>
 
-        <!-- Вертикальный разделитель слева от правой панели (записи или чтения документа) -->
+        <!-- Вертикальный разделитель слева от панели записи -->
         <Border Grid.Column="4"
                 x:Name="RecordPanelSeparator"
                 Classes="separator v"
                 IsVisible="False" />
 
-        <!-- Правая панель (Obsidian-style). Колонка ОДНА на все разделы, а жильцов у нее два:
-             страница записи в конструкторе и панель чтения документа в библиотеке. Разделы
-             показываются по одному, поэтому обе панели одновременно видны быть не могут —
-             какая из них живая, решает ApplyColumns. -->
+        <!-- Правая панель записи конструктора. -->
         <Grid Grid.Column="5">
             <con:RecordPageView x:Name="RecordPanel" IsVisible="False" />
-            <lib:DocReaderView  x:Name="LibraryReader" IsVisible="False" />
 
-            <!-- Ручка перетаскивания у левого края панели — аналогично сайдбару. Ручка ОДНА
-                 на обоих жильцов колонки, а пределы и сохраняемая ширина у них разные: запись
-                 правят, документ читают, и удобная ширина у этих занятий не совпадает. Кто
-                 сейчас в колонке — решают обработчики (MainWindow.ReaderInRightColumn). -->
+            <!-- Ручка ширины панели записи у ее левого края. -->
             <Border x:Name="RecordResizeGrip"
                     Width="11" Height="34"
                     HorizontalAlignment="Left"

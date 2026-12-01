@@ -20,7 +20,7 @@ using SmartBase.Controls.Behaviors;
 
 namespace SmartBase.Controls.Components;
 
-public enum SidebarMode { Calendar, Constructor, Tasks, Library }
+public enum SidebarMode { Calendar, Constructor, Tasks }
 
 public static class SidebarModes
 {
@@ -34,7 +34,7 @@ public static class SidebarModes
     // про нее знал, строка дерева — нет. Новый раздел добавляется здесь, и он получает
     // сайдбар целиком.
     public static bool HasChecks(this SidebarMode mode) =>
-        mode is SidebarMode.Calendar or SidebarMode.Tasks or SidebarMode.Library;
+        mode is SidebarMode.Calendar or SidebarMode.Tasks;
 }
 
 public partial class SidebarTree : UserControl
@@ -60,7 +60,6 @@ public partial class SidebarTree : UserControl
     /// Из меню коллекции попросили прочитать ее документы (библиотека документов). Само чтение
     /// делает раздел: сайдбар не знает ни про кеш текста, ни про очередь.
     /// </summary>
-    public event EventHandler<EntityRef>? ReadDocumentsRequested;
 
     // Смонтированные БД сайдбара. В режиме календаря — одна (дефолт). В конструкторе —
     // все из рабочего пространства, и каждая показывается корневым узлом (_showRoots).
@@ -126,7 +125,6 @@ public partial class SidebarTree : UserControl
     {
         SidebarMode.Calendar => CalendarSettings.SidebarOnlyInSection,
         SidebarMode.Tasks    => TaskSettings.SidebarOnlyInSection,
-        SidebarMode.Library  => LibrarySettings.SidebarOnlyInSection,
         _                    => false,
     };
 
@@ -506,7 +504,6 @@ public partial class SidebarTree : UserControl
             collections = db.Repo.GetAllCollections();
             inSection   = !OnlyInSection                    ? null
                         : _mode == SidebarMode.Calendar ? db.Repo.GetCalendarCollectionIds()
-                        : _mode == SidebarMode.Library  ? db.Repo.GetDocCollectionIds()
                         :                                 db.Repo.GetTaskCollectionIds();
         }
         catch (Exception ex) when (DbHealthMonitor.IsBusyError(ex) || DbHealthMonitor.IsUnavailableError(ex))
@@ -727,7 +724,6 @@ public partial class SidebarTree : UserControl
     private string ChecksScope => _mode switch
     {
         SidebarMode.Tasks   => "tasks",
-        SidebarMode.Library => "library",
         _                   => "calendar",
     };
 
@@ -950,7 +946,6 @@ public partial class SidebarTree : UserControl
 
         CalendarSettings.Changed += OnSectionSettingsChanged;
         TaskSettings.Changed     += OnSectionSettingsChanged;
-        LibrarySettings.Changed  += OnSectionSettingsChanged;
         OnSectionSettingsChanged();
     }
 
@@ -963,7 +958,6 @@ public partial class SidebarTree : UserControl
         Utils.ConstructorSettings.Changed -= OnConstructorSettingsChanged;
         CalendarSettings.Changed -= OnSectionSettingsChanged;
         TaskSettings.Changed     -= OnSectionSettingsChanged;
-        LibrarySettings.Changed  -= OnSectionSettingsChanged;
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -1174,7 +1168,6 @@ public partial class SidebarTree : UserControl
                 var fields = _mode switch
                 {
                     SidebarMode.Calendar => BuildDateFieldsMenu(db, id),
-                    SidebarMode.Library  => BuildFileFieldsMenu(db, id),
                     _                    => BuildUserFieldsMenu(db, id),
                 };
                 fields.IsEnabled = Can(PermAction.EditField, id);
@@ -1183,13 +1176,6 @@ public partial class SidebarTree : UserControl
                 // Чтение документов ОДНОЙ коллекции. Кнопка в подвале раздела читает все
                 // отмеченные разом, а здесь — охват поуже: работать обычно приходится с одной
                 // папкой, и незачем разбирать двадцать тысяч файлов ради нее.
-                if (_mode == SidebarMode.Library && !multi)
-                {
-                    var read = new MenuItem { Header = MenuIcons.ReadDocumentsHeader() };
-                    read.Click += (_, _) => ReadDocumentsRequested?.Invoke(this, new EntityRef(db, id));
-                    menu.Items.Add(read);
-                }
-
                 menu.Items.Add(new Separator());
             }
             if (!multi) menu.Items.Add(MenuItemEdit(Guard(PermAction.EditCollection, id,
@@ -1679,163 +1665,6 @@ public partial class SidebarTree : UserControl
         return panel;
     }
 
-    // Зеркало BuildDateFieldsMenu для библиотеки документов: какие file-поля коллекции дают
-    // документы (вкл/выкл IsDocFile). Первое включение авто-создает «Тип документа» — тогда
-    // обновляем и другие сайдбары/таблицу (RequestRefresh).
-    private MenuItem BuildFileFieldsMenu(int dbId, int collectionId)
-    {
-        var fileItem = new MenuItem { Header = MenuIcons.FileFieldsHeader() };
-        FixSubmenuGap(fileItem);
-
-        var host = new MenuItem { StaysOpenOnClick = true, Classes = { "dateFieldsHost" } };
-        var repo = RepoFor(dbId);
-        if (repo is not null)
-        {
-            var fileFields = repo.GetFields(collectionId).Where(f => f.FieldType == "file").ToList();
-            host.Header = BuildFileFieldsPanel(repo, fileFields);
-        }
-        fileItem.Items.Add(host);
-        return fileItem;
-    }
-
-    // Список файловых свойств коллекции с галочками. В отличие от исполнителя задач, роль здесь
-    // НЕ эксклюзивна: два файловых столбца — это два разных документа записи («Оригинал» и
-    // «Скан»), и показать нужно оба. Поэтому SyncEnabled из задачной ветки здесь не применяется —
-    // галочек можно поставить сколько угодно, ровно как у полей-дат календаря.
-    private Control BuildFileFieldsPanel(ConstructorRepository repo, List<DbField> fileFields)
-    {
-        var secondary = (IBrush)this.FindResource("BrushSecondaryText")!;
-        var fontBase  = (double)this.FindResource("FontSizeBase")!;
-        var radius    = (CornerRadius)this.FindResource("RadiusBase")!;
-
-        var panel = new StackPanel
-        {
-            Width = (double)this.FindResource("PopupContentWidth")!,
-            Margin = new Thickness(10, 8), Spacing = 6,
-            Cursor = new Cursor(StandardCursorType.Arrow),
-        };
-
-        var search = new TextBox
-        {
-            Watermark = "Поиск свойств...",
-            Height = 30, CornerRadius = radius,
-            Background = Brushes.White,
-            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
-        };
-        panel.Children.Add(search);
-
-        if (fileFields.Count == 0)
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = "Нет свойств типа «Файл»", Foreground = secondary, FontSize = fontBase,
-                Margin = new Thickness(2, 2, 0, 0),
-            });
-            return panel;
-        }
-
-        var syncing   = false;
-        // Файловых свойств у коллекции может быть сколько угодно, и каждое дает свои документы —
-        // роль не эксклюзивная, как поле-дата у календаря. Поэтому здесь, в отличие от подменю
-        // исполнителя, «(Выделить все)» законно.
-        var selectAll = new CheckBox
-        {
-            Content = "(Выделить все)", FontSize = fontBase,
-            Cursor = new Cursor(StandardCursorType.Hand),
-        };
-
-        var list = new StackPanel { Spacing = 4 };
-        var rows = new List<(DbField Field, CheckBox Box)>();
-
-        bool Matches(DbField f) =>
-            string.IsNullOrWhiteSpace(search.Text) ||
-            f.Name.Contains(search.Text!.Trim(), StringComparison.OrdinalIgnoreCase);
-
-        // Считаем по строкам, которые вообще можно переключить: свойство с ролью «Тип документа»
-        // отключено, и без этой оговорки шапка никогда не встала бы в «все отмечены».
-        void SyncSelectAll()
-        {
-            syncing = true;
-            var vis = rows.Where(r => r.Box.IsEnabled && Matches(r.Field)).ToList();
-            selectAll.IsChecked = vis.Count > 0 && vis.All(r => r.Box.IsChecked == true);
-            syncing = false;
-        }
-
-        foreach (var f in fileFields)
-        {
-            var fid = f.Id!.Value;
-            var cb = new CheckBox
-            {
-                Content = f.Name, FontSize = fontBase, IsChecked = f.IsDocFile,
-                Cursor = new Cursor(StandardCursorType.Hand),
-            };
-            // Свойство с ролью «Тип документа» источником документов быть не может — тот же
-            // запрет, что в SetFileFieldInLibrary. Гасим сразу, чтобы галочка не откатывалась.
-            if (f.IsDocType)
-            {
-                cb.IsEnabled = false;
-                ToolTip.SetTip(cb, "Это свойство — тип документа библиотеки");
-            }
-            cb.IsCheckedChanged += (_, _) =>
-            {
-                if (syncing) return;
-                bool fieldsCreated;
-                try { fieldsCreated = repo.SetFileFieldInLibrary(fid, cb.IsChecked == true); }
-                catch (InvalidOperationException)
-                {
-                    // Нет права завести «Тип документа» либо свойство несет чужую роль —
-                    // откатываем галку.
-                    syncing = true;
-                    cb.IsChecked = !cb.IsChecked;
-                    syncing = false;
-                    SyncSelectAll();
-                    return;
-                }
-                ActiveIdsChanged?.Invoke(this, GetActiveIds());
-                if (fieldsCreated) RequestRefresh?.Invoke(this, EventArgs.Empty);
-                SyncSelectAll();
-            };
-            rows.Add((f, cb));
-            list.Children.Add(cb);
-        }
-
-        // «Выделить все» действует на видимое (после поиска) подмножество и не трогает
-        // отключенные строки — их галочка все равно откатилась бы.
-        selectAll.IsCheckedChanged += (_, _) =>
-        {
-            if (syncing) return;
-            var on = selectAll.IsChecked == true;
-            foreach (var (f, box) in rows.Where(r => r.Box.IsEnabled && Matches(r.Field)))
-                if ((box.IsChecked == true) != on) box.IsChecked = on;   // дергает обработчик чекбокса
-        };
-
-        search.TextChanged += (_, _) =>
-        {
-            foreach (var (f, box) in rows) box.IsVisible = Matches(f);
-            SyncSelectAll();
-        };
-
-        SyncSelectAll();
-
-        var listBox = new Border
-        {
-            Background   = Brushes.White,
-            BorderBrush  = (IBrush)this.FindResource("BrushSeparator")!,
-            CornerRadius = radius,
-            // Padding НУЛЕВОЙ: полоса прокрутки прилегает ко всем краям карточки без белого
-            // зазора, воздух вокруг содержимого задает HeaderedList.
-            Padding      = new Thickness(0),
-            ClipToBounds = true,
-            MaxHeight    = (double)this.FindResource("PopupListHeight")!,
-            // «Выделить все» — закрепленная шапка; полоса стоит на ее уровне.
-            Child        = ScrollBarLink.HeaderedList(selectAll, new ScrollViewer { Content = list }),
-        };
-        listBox.Bind(Border.BorderThicknessProperty, listBox.GetResourceObservable("BorderLine"));
-        panel.Children.Add(listBox);
-
-        return panel;
-    }
-
     // ── CRUD ────────────────────────────────────────────────────────────────────
 
     private Window? OwnerWindow => VisualRoot as Window;
@@ -1914,7 +1743,6 @@ public partial class SidebarTree : UserControl
         try
         {
             if      (_mode == SidebarMode.Calendar) repo.EnsureCalendarCollection(collectionId);
-            else if (_mode == SidebarMode.Library)  repo.EnsureDocCollection(collectionId);
             else                                    repo.EnsureTaskCollection(collectionId);
         }
         catch (Exception ex) when (DbErrors.Handle(ex, repo.DbPath)) { }

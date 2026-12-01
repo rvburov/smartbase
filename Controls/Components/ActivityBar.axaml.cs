@@ -33,7 +33,6 @@ public partial class ActivityBar : UserControl
         TasksBtn.Click += (_, _) => SwitchModule("tasks");
         ConstructorBtn.Click += (_, _) => SwitchModule("constructor");
         NotesBtn.Click += (_, _) => SwitchModule("notes");
-        LibraryBtn.Click += (_, _) => SwitchModule("library");
         ExtensionsBtn.Click += (_, _) => SwitchModule("extensions");
         ProfileBtn.Click += (_, _) => SwitchModule("profile");
         SettingsBtn.Click += (_, _) => SwitchModule("settings");
@@ -121,7 +120,6 @@ public partial class ActivityBar : UserControl
         TasksBtn.IsVisible       = visible.Contains("tasks");
         ConstructorBtn.IsVisible = visible.Contains("constructor");
         NotesBtn.IsVisible       = visible.Contains("notes");
-        LibraryBtn.IsVisible     = visible.Contains("library");
         ExtensionsBtn.IsVisible  = visible.Contains("extensions");
     }
 
@@ -146,7 +144,6 @@ public partial class ActivityBar : UserControl
         TasksBtn.IsChecked = module == "tasks";
         ConstructorBtn.IsChecked = module == "constructor";
         NotesBtn.IsChecked = module == "notes";
-        LibraryBtn.IsChecked = module == "library";
         ExtensionsBtn.IsChecked = module == "extensions";
         ProfileBtn.IsChecked = module == "profile";
         SettingsBtn.IsChecked = module == "settings";

@@ -18,8 +18,6 @@ if (args.Length == 0)
     Console.WriteLine("  dup     --db PATH [--col ИМЯ] [--batch N] [--keep] — дубль большой коллекции и удаление копии");
     Console.WriteLine("  pgdelete [--rows N] [--db ИМЯ]                 — то же удаление на PostgreSQL (стенд sb-pg)");
     Console.WriteLine("  wide    --db PATH [--columns N]                — цена широкой таблицы в ядре: снимок открытия, страницы, значения");
-    Console.WriteLine("  docread [--count N] [--pages N] [--dir PATH] [--csv PATH] — разбор, FTS и открытие XLSX (библиотека документов)");
-    Console.WriteLine("  docfeed [--docs N] [--cols N] [--files N] [--root DIR] [--db PATH] — лента библиотеки: счет, страницы, перепись кеша");
     Console.WriteLine("  backup  --db PATH [--network]                  — резервная копия: файл проводником, прежняя и нынешняя копия");
     Console.WriteLine("  pgmove  --db PATH [--pg ИМЯ] [--col ИМЯ]       — перенос коллекции SQLite → PostgreSQL и обратно (стенд sb-pg)");
     return 1;
@@ -42,8 +40,6 @@ return args[0] switch
     "dup"     => DupBench.Run(rest),
     "pgdelete" => PgDeleteBench.Run(rest),
     "wide"    => WideBench.Run(rest),
-    "docread" => DocReadBench.Run(rest),
-    "docfeed" => DocFeedBench.Run(rest),
     "backup"  => BackupBench.Run(rest),
     "pgmove"  => PgCrossMoveBench.Run(rest),
     _         => Unknown(args[0]),
@@ -52,6 +48,6 @@ return args[0] switch
 static int Unknown(string cmd)
 {
     Console.WriteLine($"Неизвестная команда: {cmd}. Доступно: sidebar | import | export | pgload | pgperf | " +
-                      "multiuser | fileauto | csvlog | dbsize | bloat | delete | pgdelete | wide | docread | docfeed | backup | pgmove | dup.");
+                      "multiuser | fileauto | csvlog | dbsize | bloat | delete | pgdelete | wide | backup | pgmove | dup.");
     return 1;
 }

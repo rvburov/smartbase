@@ -108,10 +108,10 @@
 ## 4. Кроссплатформенность
 
 - [ ] Linux/Windows: CI (job `postgres`) гоняет `PgProviderTests`, `PgBulkWriteTests`,
-      `PgCreateDatabaseTests`, `PgLibraryTests`, `PgSearchTests` и `PgWriteTransactionTests`
+      `PgCreateDatabaseTests`, `PgSearchTests` и `PgWriteTransactionTests`
       на живом сервере — зеленый прогон с «Skipped: 0».
 - [ ] Поиск по названию на базе PostgreSQL не различает регистр латиницы — в задачах, календаре,
-      библиотеке документов и окне выбора связи: «gost» находит «GoSt-отчет», как на файловой
+      окне выбора связи: «gost» находит «GoSt-отчет», как на файловой
       базе.
 - [ ] Ручной проход окон на Windows и Linux (формулировки UAC, статусы служб,
       детект каталогов установки) — **пока не выполнялся**; при первом прогоне

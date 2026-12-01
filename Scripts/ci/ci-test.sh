@@ -110,7 +110,7 @@ case "$ci_status" in
   1) ;;
   *) fail 'не удалось проверить отсутствие публикации/удаления веток' ;;
 esac
-for target in SmartBase.csproj Tests/Unit Tests/Integration Tests/DocReader Tests/RecordPage Tests/Benchmarks Tests/DbGenerator Tests/MultiProcess Tests/run-extensions.sh; do
+for target in SmartBase.csproj Tests/Unit Tests/Integration Tests/RecordPage Tests/Benchmarks Tests/DbGenerator Tests/MultiProcess Tests/run-extensions.sh; do
   [[ -e "$target" ]] || fail "нет цели $target"
 done
 ok 'отдельной публикации и удаления веток нет; цели существуют'

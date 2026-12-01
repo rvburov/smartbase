@@ -30,13 +30,7 @@
 //   «Расположение» и «Отображение»; время до результата, паузы UI, память.
 //   --only sidebarops — раскладка строк боковой панели после сворачивания баз, подключения базы,
 //   переноса коллекции в группу и обратно, удаления коллекции.
-//   --only sidebarfilter — самостоятельная проверка фильтра баз календаря/задач/библиотеки на малых БД.
-//   --only libraryops — чужая правка до открытой ленты библиотеки: документ соседа появляется без
-//   перезахода, с чипом и в подвале; о прежних файлах диск не спрашивается; правки подряд
-//   сливаются в одно перечитывание. Затем сбои: кеш не принимает запись — чтение срывается
-//   громко (красная работа с причиной, точка у значка, «Убрать» в панели его гасит); индекс
-//   сломан — подвал говорит, что поиск внутри не сработал, находка по названию на месте. Поднятый
-//   порог берет в чтение файл, который кеш помнит «тяжелее порога».
+//   --only sidebarfilter — самостоятельная проверка фильтра баз календаря и задач на малых БД.
 
 using System.Diagnostics;
 using System.Reflection;
@@ -51,7 +45,6 @@ using Avalonia.VisualTree;
 using Avalonia.Controls.Presenters;
 using Serilog;
 using SmartBase.Database;
-using SmartBase.Database.DocIndex;
 using SmartBase.Logging;
 using SmartBase.Tests.Sections;
 using SmartBase.Tests.ServiceGrids;
@@ -75,6 +68,7 @@ var detailMs = double.Parse(Arg("--detail") ?? "1000");   // пауза не к�
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 if (only == "sidebarfilter") return SidebarFilterChecks.Run();
+if (only == "mainwindow") return RemovedLibraryMainWindowChecks.Run();
 
 // Настоящий старт App (сплэш, фоновая подготовка, окно) без экрана — --only app. Папку данных
 // отладочная сборка берет рядом с ближайшей меткой SmartBase.csproj вверх от программы
@@ -263,7 +257,7 @@ if (only == "frames") dbSet = "main";
 
 // ── Папка данных стенда ──────────────────────────────────────────────────────
 Directory.CreateDirectory(runDir);
-foreach (var name in new[] { "app.db", "main.db", DocTextIndex.FileName })
+foreach (var name in new[] { "app.db", "main.db" })
     foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
         if (File.Exists(Path.Combine(runDir, name + suffix))) File.Delete(Path.Combine(runDir, name + suffix));
 var mainPath   = Path.Combine(runDir, "main.db");
@@ -334,17 +328,10 @@ registry.Set("autoUpdate", "False");
 FontScale.Init();
 CalendarSettings.Init();
 TaskSettings.Init();
-LibrarySettings.Init();
 ConstructorSettings.Init();
 ShortcutSettings.Init();
-DocIndexService.Attach(new DocIndexService(new DocTextIndex(Path.Combine(runDir, DocTextIndex.FileName)))
-{
-    MaxFileMb = LibrarySettings.IndexMaxMb,
-});
-
-
 Scaling.Load();
-Boot("настройки, кеш документов, журнал безопасности");
+Boot("настройки и журнал безопасности");
 
 // Дефолтная база — как в Workspace.Open, но по пути стенда.
 var defEntry = registry.GetAll().First(d => d.IsDefault);
@@ -406,7 +393,6 @@ async Task Scenario()
                      ("расширения", () => new SmartBase.Views.Extensions.ExtensionsView()),
                      ("профиль",    () => new SmartBase.Views.Profile.ProfileView()),
                      ("заметки",    () => new SmartBase.Views.Notes.NotesControllerView()),
-                     ("библиотека", () => new SmartBase.Views.Library.LibraryControllerView()),
                  })
         {
             var msw = Stopwatch.StartNew();
@@ -475,7 +461,6 @@ async Task Scenario()
     if (only == "calops") { await CalendarOps(); return; }
     if (only == "tableops") { await TableOps(); return; }
     if (only == "sidebarops") { await SidebarOps(); return; }
-    if (only == "libraryops") { await LibraryOps(); return; }
     if (only == "sidebars")
     {
         // Дерево после старта: базы подключались в фоне, строки заглушек переносились на
@@ -495,7 +480,7 @@ async Task Scenario()
 
         // Цена первого показа боковых панелей разделов: перечитать дерево, показать, разложить.
         // После каждого показа — разложены ли строки по своим данным (слот стрелки, отступ).
-        foreach (var name in new[] { "ConstructorSidebar", "CalendarSidebar", "TasksSidebar", "LibrarySidebar" })
+        foreach (var name in new[] { "ConstructorSidebar", "CalendarSidebar", "TasksSidebar" })
         {
             var sidebar = main.FindControl<Control>(name)!;
             for (var pass = 1; pass <= 3; pass++)
@@ -523,7 +508,7 @@ async Task Scenario()
     }
 
     if (Want("modules"))
-    foreach (var module in new[] { "calendar", "tasks", "library", "notes", "profile", "settings", "extensions", "constructor" })
+    foreach (var module in new[] { "calendar", "tasks", "notes", "profile", "settings", "extensions", "constructor" })
     {
         Step($"раздел «{module}»");
         ShowModule(module);
@@ -1791,7 +1776,7 @@ async Task SidebarOps()
     Call(main, "SetDbStatus", back, "снова доступна");
     await Task.Delay(500);
 
-    foreach (var name in new[] { "ConstructorSidebar", "CalendarSidebar", "TasksSidebar", "LibrarySidebar" })
+    foreach (var name in new[] { "ConstructorSidebar", "CalendarSidebar", "TasksSidebar" })
     {
         var tree   = main!.FindControl<Control>(name)!;
         var before = dialogs;
@@ -1824,7 +1809,7 @@ async Task SidebarOps()
 
     // Чужая правка структуры (сосед по общей базе завел коллекцию) перестраивает деревья ВСЕХ
     // панелей баз. Библиотека раньше ее не получала и ждала перезахода в раздел.
-    var trees = new[] { "ConstructorSidebar", "CalendarSidebar", "TasksSidebar", "LibrarySidebar" }
+    var trees = new[] { "ConstructorSidebar", "CalendarSidebar", "TasksSidebar" }
         .Select(n => (Name: n, Tree: (SmartBase.Controls.Components.SidebarTree)main!.FindControl<Control>(n)!))
         .ToList();
     var stamps = trees.ToDictionary(t => t.Name, t => t.Tree.DataStamp);
@@ -2036,452 +2021,6 @@ Point EntryCenter(Control view, string title)
         return item.Owner.TranslatePoint(item.Bounds.Center, main!) ?? default;
     }
     throw new InvalidOperationException($"Нет события «{title}» в виде");
-}
-
-// ── Библиотека: чужая правка доходит до открытой ленты ──────────────────────────────
-//
-// Сосед по общей базе прикрепил документ к записи. Правка пишется мимо шины своих правок — чистым
-// SQL на своем подключении, как ее пишет другая машина, — а вызов OnRemoteChanges изображает
-// поллер журнала изменений. Открытая лента обязана показать документ без перезахода в раздел, с
-// чипом «не прочитан», и посчитать его в подвале. Перечитывание при этом ЛЕГКОЕ: о прежних файлах
-// диск не спрашивается — это видно по файлу, который убрали с диска перед правкой: лента и подвал
-// по-прежнему считают его на месте, пока раздел не перечитают целиком. Частые правки сливаются:
-// три подряд сразу после перечитывания дают одно отложенное, а не три.
-async Task LibraryOps()
-{
-    var faults = 0;
-    void Expect(bool ok, string what)
-    {
-        if (!ok) { faults++; scenarioFailed = true; }
-        Console.WriteLine(ok ? $"  {what}" : $"  НЕ ПРОШЛО: {what}");
-    }
-
-    var db   = workspace.Mounted.First(d => string.Equals(d.Path, mainPath, StringComparison.OrdinalIgnoreCase));
-    var repo = db.Constructor;
-    var dir  = Path.Combine(runDir, "libraryops");
-    if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-    Directory.CreateDirectory(dir);
-
-    // Своя библиотечная коллекция с одним документом — это своя правка, она идет шиной.
-    var col  = repo.AddCollection(new SmartBase.Core.Models.DbCollection { Name = "Стенд: документы" }).Id!.Value;
-    var file = repo.AddField(new SmartBase.Core.Models.DbField
-               { CollectionId = col, Name = "Файл", FieldType = "file", Position = 1000 }).Id!.Value;
-    repo.SetFileFieldInLibrary(file, true);
-    var ownPath = Path.Combine(dir, "свой.txt");
-    File.WriteAllText(ownPath, "свой документ");
-    var own = repo.AddRecord(new SmartBase.Core.Models.DbRecord { CollectionId = col, Title = "Стенд: свой", Position = 1000 }).Id!.Value;
-    repo.SetFieldValue(own, file, ownPath);
-
-    Step("библиотека: лента со своим документом");
-    ShowModule("library");
-    await Settle(1.5, 90);
-    var library = (SmartBase.Views.Library.LibraryControllerView)Module("LibraryModule");
-    var feed    = (SmartBase.Views.Library.DocListView)Get(library, "DocList")!;
-
-    SmartBase.Core.Models.DocRecord? Doc(string title) =>
-        feed.Cards.Select(c => c.Doc).FirstOrDefault(d => d.Title == title);
-    SmartBase.Database.DocIndex.DocCensus Census() => (SmartBase.Database.DocIndex.DocCensus)Get(library, "_census")!;
-    int Generation() => (int)Get(library, "_gen")!;
-    async Task<bool> Until(Func<bool> done, double capSec)
-    {
-        var sw = Stopwatch.StartNew();
-        while (sw.Elapsed.TotalSeconds < capSec)
-        {
-            if (done()) return true;
-            await Task.Delay(100);
-        }
-        return done();
-    }
-
-    if (!await Until(() => Doc("Стенд: свой") is not null && Census().Total == 1, 30))
-    {
-        Expect(false, $"лента не показала свой документ или перепись его не посчитала (в подвале {Census().Total})");
-        Console.WriteLine($"Библиотека: НЕ ПРОШЛО {faults}");
-        return;
-    }
-
-    Step("библиотека: два файла одного свойства");
-    var secondOwnPath = Path.Combine(dir, "второй, свой.txt");
-    File.WriteAllText(secondOwnPath, "второй документ той же записи");
-    SmartBase.Core.Models.DocRecord[] OwnFiles() => feed.Cards
-        .Where(c => !c.IsPlaceholder && c.Doc.DbId == db.DbId && c.Doc.Id == own && c.Doc.FileFieldId == file)
-        .Select(c => c.Doc).ToArray();
-    try
-    {
-        repo.SetFieldValue(own, file, SmartBase.Core.Models.FileValue.Serialize([ownPath, secondOwnPath]));
-        var expanded = await Until(() => OwnFiles().Length == 2 && Census().Total == 2, 30);
-        var files = OwnFiles();
-        Expect(expanded, $"два файла одного свойства дали две карточки и два документа в подвале (карточек {files.Length}, в подвале {Census().Total})");
-        Expect(files.Select(d => (d.Path, d.FileIndex)).SequenceEqual(new[] { (ownPath, 0), (secondOwnPath, 1) }),
-            "у карточек свои пути и индексы файлов, имя с запятой не разделилось");
-        var keys = files.Select(SmartBase.Views.Library.DocSelection.KeyOf).ToArray();
-        Expect(keys.Length == 2 && keys.All(k => k is not null) && keys.Distinct().Count() == 2,
-            "файлы одной записи и одного свойства имеют независимые ключи выделения");
-    }
-    finally { repo.SetFieldValue(own, file, ownPath); }
-
-    Step("библиотека: возврат одного файла");
-    var restored = await Until(() => OwnFiles() is [{ Path: var path, FileIndex: 0 }]
-                                    && path == ownPath && Census().Total == 1, 30);
-    Expect(restored, $"одиночный путь вернул одну карточку и один документ в подвале (в подвале {Census().Total})");
-    if (!restored)
-    {
-        Console.WriteLine($"Библиотека: НЕ ПРОШЛО {faults}");
-        return;
-    }
-
-    Step("библиотека: документ перекрывает список без сжатия");
-    var reader = main!.FindControl<SmartBase.Views.Library.DocReaderView>("LibraryReader")!;
-    var root = main.FindControl<Grid>("RootGrid")!;
-    var readerWidth = (int)Get(main, "_readerWidth")!;
-    var feedWidth = feed.Bounds.Width;
-    var readDoc = Doc("Стенд: свой")!;
-    Call(main, "OpenLibraryReader", readDoc);
-    await Settle(0.3, 20);
-    Expect(reader.IsVisible && Math.Abs(feed.Bounds.Width - feedWidth) < 1,
-        $"открытие документа не сжало ленту ({feedWidth:0} → {feed.Bounds.Width:0})");
-    foreach (var width in new[] { 400, 800 })
-    {
-        SetField(main, "_readerWidth", width);
-        Call(main, "ApplyColumns");
-        await Settle(0.2, 20);
-        Expect(Math.Abs(feed.Bounds.Width - feedWidth) < 1,
-            $"при ширине документа {width} лента сохранила ширину {feedWidth:0}");
-        var readerX = reader.TranslatePoint(default, main)!.Value.X;
-        var feedX = feed.TranslatePoint(default, main)!.Value.X;
-        Expect(readerX < feedX + feed.Bounds.Width && readerX > feedX,
-            "документ перекрывает правую часть списка");
-    }
-    var expand = reader.FindControl<Avalonia.Controls.Primitives.ToggleButton>("ListPanelBtn")!;
-    async Task ToggleReader()
-    {
-        var at = expand.TranslatePoint(new Point(expand.Bounds.Width / 2, expand.Bounds.Height / 2), main)!.Value;
-        main.MouseDown(at, MouseButton.Left);
-        main.MouseUp(at, MouseButton.Left);
-        await Settle(0.3, 20);
-    }
-    await ToggleReader();
-    Expect(reader.IsVisible && !library.IsVisible && root.ColumnDefinitions[3].ActualWidth < 1,
-        "стрелка раскрыла документ на всю рабочую ширину");
-    Expect(ToolTip.GetTip(expand)?.ToString() == "Показать список документов",
-        "стрелка раскрытого документа предлагает вернуть список");
-    Expect(reader.Document == readDoc, "раскрытие сохранило открытый документ");
-    ShowModule("settings");
-    Expect(Grid.GetColumnSpan(main.FindControl<Grid>("ModulesHost")!) == 1,
-        "другие разделы используют обычную колонку контента");
-    ShowModule("library");
-    await Settle(0.3, 20);
-    Expect(reader.IsVisible && !library.IsVisible, "возврат в раздел сохранил раскрытый документ");
-    await ToggleReader();
-    Expect(reader.IsVisible && library.IsVisible && Math.Abs(root.ColumnDefinitions[5].ActualWidth - 800) < 1,
-        "повторное нажатие вернуло список и прежнюю ширину документа");
-    Expect(Math.Abs(feed.Bounds.Width - feedWidth) < 1, "возврат списка сохранил ширину карточек");
-    Call(main, "CloseLibraryReader");
-    await Settle(0.2, 20);
-    Expect(!reader.IsVisible && library.IsVisible && Math.Abs(feed.Bounds.Width - feedWidth) < 1,
-        "закрытие документа вернуло список на всю рабочую область");
-    Call(main, "OpenLibraryReader", readDoc);
-    await Settle(0.2, 20);
-    await ToggleReader();
-    reader.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
-    await Settle(0.2, 20);
-    Expect(!reader.IsVisible && library.IsVisible && (bool)Get(main, "_libraryContentOpen")!,
-        "Escape закрыл раскрытый документ и вернул список");
-    SetField(main, "_readerWidth", readerWidth);
-
-    // Чужая правка: свой файл убрали с диска, а сосед прикрепил новый документ.
-    File.Delete(ownPath);
-    var theirPath = Path.Combine(dir, "соседа.txt");
-    File.WriteAllText(theirPath, "документ соседа");
-    using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db.Path}"))
-    {
-        conn.Open();
-        using var tx  = conn.BeginTransaction();
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = """
-            INSERT INTO db_records (CollectionId, Title, Position, CreatedAt, UpdatedAt, AllDay)
-            VALUES ($c, 'Стенд: от соседа', 2000, $now, $now, 0);
-            SELECT last_insert_rowid();
-            """;
-        cmd.Parameters.AddWithValue("$c", col);
-        cmd.Parameters.AddWithValue("$now", DateTime.Now.ToString("o"));
-        var rec = Convert.ToInt32(cmd.ExecuteScalar());
-        cmd.Parameters.Clear();
-        cmd.CommandText = "INSERT INTO db_field_values (RecordId, FieldId, Value) VALUES ($r, $f, $v)";
-        cmd.Parameters.AddWithValue("$r", rec);
-        cmd.Parameters.AddWithValue("$f", file);
-        cmd.Parameters.AddWithValue("$v", theirPath);
-        cmd.ExecuteNonQuery();
-        tx.Commit();
-    }
-
-    void Poll() => Call(main!, "OnRemoteChanges", db.DbId,
-        new List<SmartBase.Database.ChangePoller.RemoteChange> { new("insert", "record", "Стенд: документы") });
-
-    Step("библиотека: чужая правка");
-    var before = Generation();
-    Poll();
-    var arrived = await Until(() => Doc("Стенд: от соседа") is not null && Census().Total == 2, 15);
-    var theirs  = Doc("Стенд: от соседа");
-    var mine    = Doc("Стенд: свой");
-    Expect(arrived, $"документ соседа появился в открытой ленте без перезахода (в подвале {Census().Total})");
-    Expect(theirs?.TextState == SmartBase.Core.Models.DocTextState.NotRead,
-           $"у документа соседа чип «не прочитан» (состояние {theirs?.TextState})");
-    Expect(Generation() - before == 1, $"одно перечитывание на правку (было {Generation() - before})");
-    Expect(mine is { SizeBytes: >= 0 },
-           "легкий путь не спрашивал диск о прежнем файле: убранный файл лента еще считает на месте");
-
-    // Правки подряд проверяются, только пока не вышел промежуток с прошлого перечитывания: если
-    // документ соседа доезжал дольше, первая из них законно перечитала бы ленту сразу.
-    Step("библиотека: правки подряд");
-    var since = DateTime.UtcNow - (DateTime)Get(library, "_remoteLast")!;
-    if (since > TimeSpan.FromSeconds(3))
-        Console.WriteLine($"  сценарий не сложился: с перечитывания прошло {since.TotalSeconds:0.0} с — правки подряд не проверены");
-    else
-    {
-        var settled = Generation();
-        Poll(); Poll(); Poll();
-        await Task.Delay(1000);
-        Expect(Generation() == settled, $"внутри промежутка лента не перечитывается (перечитываний {Generation() - settled})");
-        await Until(() => Generation() > settled, 8);
-        await Task.Delay(1500);
-        Expect(Generation() - settled == 1, $"три правки подряд — одно отложенное перечитывание (было {Generation() - settled})");
-    }
-
-    // Полное перечитывание (здесь — Refresh раздела) спрашивает диск заново и видит убранный файл.
-    Step("библиотека: полное перечитывание");
-    Call(library, "Refresh");
-    var full = await Until(() => Doc("Стенд: свой") is { SizeBytes: < 0 } && Census().Total == 1, 15);
-    Expect(full, $"полное перечитывание увидело убранный с диска файл (в подвале {Census().Total})");
-
-    // Сбои заявляют о себе. Кеш, который читается, но не принимает запись (так выглядят кончившееся
-    // место и папка без прав), — триггером со своего подключения. Чтение обязано сорваться громко:
-    // работа в реестре красная и с причиной, у значка фоновых работ — красная точка, подвал не
-    // остается на «Читаю документы», а «Убрать» в панели гасит значок. Сломанный индекс (таблицы
-    // поиска нет) — не «ничего не найдено»: находка по названию на месте, а подвал говорит, что
-    // внутрь документов поиск не заглянул.
-    var service   = DocIndexService.Current!;
-    var cachePath = service.Index.Path;
-    void Cache(string sql)
-    {
-        using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={cachePath};Pooling=False");
-        conn.Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = sql;
-        cmd.ExecuteNonQuery();
-    }
-    var bar     = main!.FindControl<Control>("ActivityBarControl")!;
-    var workBtn = (Control)Get(bar, "WorkBtn")!;
-    var failDot = (Control)Get(bar, "WorkFailedDot")!;
-    var status  = (TextBlock)Get(feed, "StatusLabel")!;
-    SmartBase.Core.BackgroundJob? ReadJob() =>
-        SmartBase.Core.BackgroundJobs.All.FirstOrDefault(j => j.Id == "library.read");
-    Task ReadAll() => (Task)Call(library, "ReadDocumentsAsync", new object[] { null! })!;
-
-    Step("библиотека: чтение сорвалось");
-    Cache("CREATE TRIGGER stand_refuse BEFORE INSERT ON doc_files BEGIN SELECT RAISE(ABORT, 'стенд: кеш не принимает запись'); END;");
-    await ReadAll();
-    var loud = await Until(() => ReadJob() is { Failed: true } && failDot.IsVisible, 30);
-    Expect(loud, $"чтение сорвалось громко: работа красная, у значка точка (работа: «{ReadJob()?.Detail}», точка {failDot.IsVisible})");
-    Expect(ReadJob()?.Detail.Contains("кеш документов не принимает запись") == true,
-           $"в строке работы причина: «{ReadJob()?.Detail}»");
-    Expect(!service.Running && status.Text?.Contains("Читаю") == false, $"подвал не остался на чтении: «{status.Text}»");
-    Expect(sink.Entries.Any(e => e.Text.Contains("Чтение документов сорвалось")), "сбой чтения записан в журнал диагностики");
-
-    Step("библиотека: «Убрать» в панели фоновых работ");
-    SmartBase.Controls.Components.BackgroundJobsPanel.Show(bar, workBtn);
-    await Task.Delay(300);
-    var popup  = typeof(SmartBase.Controls.Components.BackgroundJobsPanel)
-                     .GetField("_popup", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null) as Avalonia.Controls.Primitives.Popup;
-    var remove = popup?.Child?.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(t => t.Text == "Убрать");
-    Expect(remove is not null, "у сорвавшейся работы в панели есть «Убрать»");
-    if (remove is not null)
-    {
-        var pointer  = new Avalonia.Input.Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
-        var released = new PointerEventArgs(InputElement.PointerReleasedEvent, remove, pointer, remove, new Point(1, 1), 0,
-                                            PointerPointProperties.None, KeyModifiers.None);
-        remove.RaiseEvent(new TappedEventArgs(InputElement.TappedEvent, released));
-        var gone = await Until(() => ReadJob() is null && !workBtn.IsVisible && popup is { IsOpen: false }, 10);
-        Expect(gone, $"«Убрать» убрало работу, погасило значок и закрыло панель (работа: «{ReadJob()?.Detail}», значок {workBtn.IsVisible})");
-    }
-
-    Step("библиотека: чтение после починки кеша");
-    Cache("DROP TRIGGER stand_refuse;");
-    await ReadAll();
-    var read = await Until(() => ReadJob() is null && !service.Running && Census().Read == 1, 30);
-    Expect(read, $"починили — чтение прошло и погасло (работа: «{ReadJob()?.Detail}», прочитано {Census().Read})");
-
-    Step("библиотека: поиск внутри сломался");
-    Cache("ALTER TABLE doc_fts RENAME TO doc_fts_stand;");
-    SetField(library, "_searchQuery", "соседа");
-    Call(library, "RefreshCurrent", false, false);
-    var broke = await Until(() => status.Text?.Contains("не сработал") == true, 15);
-    Expect(broke, $"подвал говорит, что поиск внутри не сработал: «{status.Text}»");
-    Expect(Doc("Стенд: от соседа") is not null, "находка по названию на месте");
-    Expect(sink.Entries.Any(e => e.Text.Contains("поиск внутри документов не выполнен")), "сбой поиска записан в журнал диагностики");
-
-    Step("библиотека: поиск после починки индекса");
-    Cache("ALTER TABLE doc_fts_stand RENAME TO doc_fts;");
-    Call(library, "RefreshCurrent", false, false);
-    var healed = await Until(() => status.Text?.Contains("1 внутри текста") == true, 15);
-    Expect(healed, $"починили — поиск снова находит внутри документа: «{status.Text}»");
-    SetField(library, "_searchQuery", "");
-    Call(library, "RefreshCurrent", false, false);
-
-    // Поднятый порог действует на уже встреченные файлы. Файл в 2 МБ кеш помнит «тяжелее порога»
-    // (так его записало бы чтение при пороге в мегабайт): при пороге 1 МБ он не тревожится, а
-    // подняли порог — перепись берет его в чтение, и чип говорит «текст не прочитан». Раньше
-    // отметка держалась до правки самого файла, и поднятый порог не действовал вовсе.
-    Step("библиотека: поднятый порог");
-    var limit     = LibrarySettings.IndexMaxMb;
-    var heavyPath = Path.Combine(dir, "тяжелый.txt");
-    using (var heavyFile = File.Create(heavyPath)) heavyFile.SetLength(2L * 1024 * 1024);
-    var heavyRec = repo.AddRecord(new SmartBase.Core.Models.DbRecord { CollectionId = col, Title = "Стенд: тяжелый", Position = 3000 }).Id!.Value;
-    repo.SetFieldValue(heavyRec, file, heavyPath);
-    service.Index.Put(heavyPath, SmartBase.Core.Documents.DocText.Of(SmartBase.Core.Documents.DocTextStatus.TooBig));
-    try
-    {
-        LibrarySettings.SetIndexMaxMb(1);
-        var held = await Until(() => Doc("Стенд: тяжелый")?.TextState == SmartBase.Core.Models.DocTextState.Failed, 20);
-        Expect(held, $"при пороге 1 МБ файл в 2 МБ остается отложенным (чип {Doc("Стенд: тяжелый")?.TextState})");
-        LibrarySettings.SetIndexMaxMb(64);
-        var freed = await Until(() => Doc("Стенд: тяжелый")?.TextState == SmartBase.Core.Models.DocTextState.NotRead, 20);
-        Expect(freed, $"порог подняли — файл ждет чтения (чип {Doc("Стенд: тяжелый")?.TextState})");
-    }
-    finally { LibrarySettings.SetIndexMaxMb(limit); }
-
-    // Шрифт и размер карточки меняют в настройках, пока лента скрыта. Вернулись — у верхнего края
-    // тот же документ, на котором ушли (так решил пользователь). Раньше после смены шрифта лента
-    // съезжала на пару документов: она перестраивала себя сама (источник в null и обратно), и
-    // виртуальная панель мерила место уже новой высотой строки. Размер карточки место держал и
-    // тогда, хотя в коде было написано «с начала». Место меряет сам стенд, а не проверяемый код.
-    Step("библиотека: шрифт и размер карточки держат место");
-    using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db.Path}"))
-    {
-        conn.Open();
-        using var tx  = conn.BeginTransaction();
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        for (var i = 1; i <= 80; i++)
-        {
-            cmd.Parameters.Clear();
-            cmd.CommandText = """
-                INSERT INTO db_records (CollectionId, Title, Position, CreatedAt, UpdatedAt, AllDay)
-                VALUES ($c, $t, $p, $now, $now, 0);
-                SELECT last_insert_rowid();
-                """;
-            cmd.Parameters.AddWithValue("$c", col);
-            cmd.Parameters.AddWithValue("$t", $"Стенд: лента {i:000}");
-            cmd.Parameters.AddWithValue("$p", 4000 + i);
-            cmd.Parameters.AddWithValue("$now", DateTime.Now.ToString("o"));
-            var rec = Convert.ToInt32(cmd.ExecuteScalar());
-            cmd.Parameters.Clear();
-            cmd.CommandText = "INSERT INTO db_field_values (RecordId, FieldId, Value) VALUES ($r, $f, $v)";
-            cmd.Parameters.AddWithValue("$r", rec);
-            cmd.Parameters.AddWithValue("$f", file);
-            cmd.Parameters.AddWithValue("$v", Path.Combine(dir, $"лента-{i:000}.txt"));
-            cmd.ExecuteNonQuery();
-        }
-        tx.Commit();
-    }
-    // Текст в кеше и поиск по нему: у карточки с цитатой высота растет вместе со шрифтом. Без
-    // цитаты высоту держит наименьшая высота карточки, шрифт ее не меняет — и съехать ленте не на
-    // чем, проверка ничего бы не различила.
-    for (var i = 1; i <= 80; i++)
-    {
-        var text = $"Лента {i:000}: ленточные фундаменты, армирование ленты и опалубка ленты под нагрузкой.";
-        var path = Path.Combine(dir, $"лента-{i:000}.txt");
-        File.WriteAllText(path, text);
-        service.Index.Put(path, new SmartBase.Core.Documents.DocText(SmartBase.Core.Documents.DocTextStatus.Ok, text));
-    }
-    SetField(library, "_searchQuery", "ленты");
-    Call(library, "RefreshCurrent", false, false);
-    var cardsScroll = (ScrollViewer)Get(feed, "CardsScroll")!;
-    var cardsHost   = (ItemsControl)Get(feed, "CardsHost")!;
-    var listed = await Until(() => feed.Cards.Count >= 80 && cardsScroll.Extent.Height > cardsScroll.Viewport.Height * 3, 20);
-    Expect(listed, $"поиск по тексту дал прокручиваемую ленту из 80 документов с цитатами (карточек {feed.Cards.Count})");
-
-    // Место меряет сам стенд, а не проверяемый код: верхняя карточка — первая из разложенных,
-    // чей низ ниже верхнего края ленты.
-    (int Index, string? Title, double Height) Top()
-    {
-        var best = (Index: int.MaxValue, Title: (string?)null, Height: 0.0);
-        foreach (var card in cardsHost.GetRealizedContainers())
-        {
-            if (card.Bounds.Height <= 0 || card.TranslatePoint(default, cardsScroll) is not { } at) continue;
-            if (at.Y + card.Bounds.Height <= 0) continue;
-            var i = cardsHost.IndexFromContainer(card);
-            if (i >= 0 && i < best.Index)
-                best = (i, (card.DataContext as SmartBase.Views.Library.DocCardVm)?.Doc.Title, card.Bounds.Height);
-        }
-        return best;
-    }
-    string? TopTitle() => Top().Title;
-    async Task ScrollTo(int index, double into)
-    {
-        cardsHost.ScrollIntoView(index);
-        await Settle(0.5, 5);
-        if (cardsHost.ContainerFromIndex(index) is { } card && card.TranslatePoint(default, cardsScroll) is { } at)
-            cardsScroll.Offset = cardsScroll.Offset.WithY(cardsScroll.Offset.Y + at.Y + into * card.Bounds.Height);
-        await Settle(0.5, 5);
-    }
-    // Каким путем раздел перечитался при показе: сразу (с прошлого чтения в базах что-то
-    // записали) или отложенным чтением после раскладки.
-    void ShowLibrary(string what)
-    {
-        ShowModule("library");
-        Console.WriteLine($"  {what}: перечитывание при показе — {((bool)Get(library, "_loadDeferred")! ? "после раскладки" : "сразу")}");
-    }
-
-    var fontDelta = FontScale.Delta;
-    var cardSize  = LibrarySettings.CardSize;
-    try
-    {
-        // Шрифт — от самого мелкого к самому крупному: чем сильнее меняется высота строки, тем
-        // дальше съехала бы лента, перемерь панель место новой высотой.
-        FontScale.SetDelta(AppSettings.FontDeltaMin);
-        await Settle(1.5, 20);
-        await ScrollTo(40, 0.4);
-        var atStart  = TopTitle();
-        var smallRow = Top().Height;
-        Expect(atStart is not null && !atStart.EndsWith("001"), $"лента стоит посередине («{atStart}»)");
-
-        ShowModule("settings");
-        await Settle(1, 20);
-        FontScale.SetDelta(0);   // ползунок шлет изменения пачкой
-        FontScale.SetDelta(AppSettings.FontDeltaMax);
-        ShowLibrary("шрифт");
-        await Settle(1.5, 30);
-        Console.WriteLine($"  высота карточки при шрифте {AppSettings.FontDeltaMin:+0;-0} — {smallRow:0.#}, при {AppSettings.FontDeltaMax:+0;-0} — {Top().Height:0.#}");
-        Expect(TopTitle() == atStart, $"после смены шрифта сверху тот же документ («{TopTitle()}» вместо «{atStart}»)");
-
-        // После возврата человек прокрутил ленту сам — тихое перечитывание держит уже это место.
-        await ScrollTo(10, 0.4);
-        var moved = TopTitle();
-        Call(library, "RefreshCurrent", true, false);
-        await Settle(1.5, 20);
-        Expect(moved is not null && TopTitle() == moved, $"после возврата лента держит новое место («{TopTitle()}» вместо «{moved}»)");
-
-        var beforeSize = TopTitle();
-        ShowModule("settings");
-        await Settle(1, 20);
-        LibrarySettings.SetCardSize(cardSize == SmartBase.Views.Library.DocCardSize.Large
-            ? SmartBase.Views.Library.DocCardSize.Small : SmartBase.Views.Library.DocCardSize.Large);
-        ShowLibrary("размер карточки");
-        await Settle(1.5, 30);
-        Expect(TopTitle() == beforeSize, $"после смены размера карточки сверху тот же документ («{TopTitle()}» вместо «{beforeSize}»)");
-    }
-    finally
-    {
-        FontScale.SetDelta(fontDelta);
-        LibrarySettings.SetCardSize(cardSize);
-        SetField(library, "_searchQuery", "");
-        Call(library, "RefreshCurrent", false, false);
-        await Settle(1, 20);
-    }
-
-    Console.WriteLine(faults == 0 ? "Библиотека: все проверки прошли" : $"Библиотека: НЕ ПРОШЛО {faults}");
 }
 
 // Разделы окна (кроме конструктора) строит первый показ, поэтому по имени в разметке их нет —

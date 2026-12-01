@@ -142,8 +142,6 @@ public partial class App : Application
 
                             desktop.Exit += (_, _) =>
                             {
-                                // Отмена сразу; тяжелый разбор не задерживает выход UI-потока.
-                                _ = Database.DocIndex.DocIndexService.DetachAsync();
                                 var mounted = workspace.Mounted.Count;
                                 // Файл единственного экземпляра — первым делом: если закрытие сетевой
                                 // базы зависнет, повторный запуск (и перезапуск апдейтером) не должен
@@ -225,25 +223,9 @@ public partial class App : Application
         CalendarSettings.Init();
         // Настройки раздела «Задачи» — по той же причине (стартовый фильтр, правила показа).
         TaskSettings.Init();
-        // Настройки библиотеки документов — до открытия ее кеша: порог размера файла для
-        // индексации служба читает уже готовым.
-        LibrarySettings.Init();
         // Пользовательские привязки клавиш: до создания окна — обработчики спрашивают
         // ShortcutSettings.Matches с первого нажатия.
         ShortcutSettings.Init();
-
-        // Кеш текста документов для поиска по содержимому в библиотеке. Его сбой раздел не
-        // останавливает: лента и фильтр типов читаются из самой базы, а без кеша пропадает
-        // только поиск ВНУТРИ документов — об этом раздел говорит прямо в пустой выдаче.
-        // Уборка миниатюр — здесь же, раз в запуск: файлы стареют сами, следить за ними
-        // при каждой прокрутке было бы дороже, чем один обход папки при старте.
-        // Сбой открытия пишет в журнал сам Attach; поврежденный файл он пересоздает.
-        Database.DocIndex.DocIndexService.Attach(AppSettings.DocIndexPath, LibrarySettings.IndexMaxMb);
-        try { Core.Documents.DocThumbnail.Tidy(AppSettings.DocThumbsDir); }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Миниатюры документов не убраны: {Path:l}", AppSettings.DocThumbsDir);
-        }
 
         return registry;
     }

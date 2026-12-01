@@ -51,6 +51,36 @@ public sealed class StartupModuleTests
     }
 
     [Fact]
+    public void A_retired_library_startup_uses_an_available_section_without_erasing_the_setting()
+    {
+        var store = new FakeStore();
+        AppSettings.AttachStore(store);
+        store.Set("startupModule", "library");
+
+        var selected = AppSettings.LoadStartupModule();
+
+        Assert.Equal(AppSettings.StartupModuleDefault, selected);
+        Assert.Contains(SmartBase.Settings.ViewCatalog.Navigation, item => item.Key == selected);
+        Assert.Equal("library", store.Get("startupModule"));
+    }
+
+    [Fact]
+    public void Navigation_hidden_except_for_the_retired_section_still_has_an_available_fallback()
+    {
+        var store = new FakeStore();
+        AppSettings.AttachStore(store);
+        const string hidden = "calendar;tasks;constructor;notes;extensions";
+        store.Set("hiddenViews.navigation", hidden);
+
+        var shown = SmartBase.Settings.ViewCatalog.Visible(SmartBase.Settings.ViewCatalog.ScopeNavigation);
+
+        Assert.NotEmpty(shown);
+        Assert.DoesNotContain(shown, item => item.Key == "library");
+        Assert.All(shown, item => Assert.Contains(SmartBase.Settings.ViewCatalog.Navigation, active => active.Key == item.Key));
+        Assert.Equal(hidden, store.Get("hiddenViews.navigation"));
+    }
+
+    [Fact]
     public void Default_Is_Stored_As_Absence_Of_Key()
     {
         var store = new FakeStore();
