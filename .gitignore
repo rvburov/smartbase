@@ -80,3 +80,8 @@ Tests/*.db
 # остальные ИИ — .agents/worktrees (Scripts/worktree.sh). В репозиторий они попасть не должны.
 .claude/worktrees/
 .agents/worktrees/
+
+# Каталог макетов: локальные зависимости и отчеты браузерных проверок
+/mockup/node_modules/
+/mockup/test-results/
+/mockup/playwright-report/

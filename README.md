@@ -273,6 +273,19 @@ dotnet run -c Release --project Tests/MultiProcess -- <режим>    # мног
 PostgreSQL (до 1000 сессий), критерии успеха и ограничения стенда —
 [concurrency.md](docs/developer/testing/concurrency.md).
 
+### Каталог интерфейса в браузере
+
+Отдельная галерея [mockup/](mockup/README.md) показывает текущие цвета, шрифты, компоненты,
+состояния, окна и шесть разделов на демонстрационных данных. Из корня репозитория:
+
+```bash
+python3 -m http.server 3000 --bind 127.0.0.1 --directory mockup
+```
+
+Откройте `http://127.0.0.1:3000/#/overview`. Для просмотра не нужна сборка программы.
+Экспорт токенов, браузерные проверки и границы соответствия Avalonia описаны в
+[дизайн-системе](docs/developer/ui/design-system.md).
+
 ### Сборка готового бинарника для раздачи
 
 Под каждую ОС — **один короткий скрипт** в `Scripts/` (имя = `<ОС>-build`).
@@ -443,6 +456,8 @@ SmartBase/
 ├── Tests/                      # Unit, Integration (xUnit), Extensions/* + ExtensionsShared
 │                               #   плюс Benchmarks, DbGenerator, MultiProcess и стенды без экрана
 │                               #   (GridProto, RecordPage, Sections…, см. Tests/README.md)
+├── mockup/                      # Браузерный каталог интерфейса: HTML/CSS/JS, экспорт AXAML-токенов, проверки
+│
 ├── docs/                       # developer/ (architecture, features, ui, guides, testing, qa-checklists), user/, ROADMAP (см. docs/README.md)
 │   └── assets/                 # Картинки документации: баннер README (светлый и темный)
 │

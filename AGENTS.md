@@ -163,6 +163,7 @@ PostgreSQL), а над ним надстроено остальное: кале�
 - `Core/` — модели и правила без UI; `Database/` — контексты EF, миграции, репозитории;
 - `Views/`, `Controls/`, `ViewModels/` — интерфейс; `Controls/DrawnGrid/` — рисованная сетка таблиц;
 - `Extensions/<Имя>/` — расширения: отделяемые блоки, удаляются вместе со своей папкой;
+- `mockup/` — отдельный браузерный каталог интерфейса, инструкция — [mockup/README.md](mockup/README.md);
 - `Tests/` — тесты и стенды, карта — [docs/developer/testing/overview.md](docs/developer/testing/overview.md);
 - `docs/developer/` — как устроена программа; `docs/user/` — инструкция пользователя, ее показывает
   сама программа; `docs/ROADMAP.md` — планы;
