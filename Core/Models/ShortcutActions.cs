@@ -2,14 +2,14 @@ namespace SmartBase.Core.Models;
 
 /// <summary>Блок раздела «Сочетания клавиш» — приставка в названии строки: «Таблица: Копировать
 /// значения ячеек».</summary>
-public enum ShortcutBlock { Global, Sidebar, Table, RecordPage, Calendar, Tasks, Notes, NotesTree, Windows }
+public enum ShortcutBlock { Global, Sidebar, Table, RecordPage, Calendar, Tasks, Windows }
 
 /// <summary>
 /// Зона конфликтов сочетания. Действия конфликтуют, когда их зоны пересекаются: одинаковая
 /// зона либо участие <see cref="Global"/>. Разные локальные зоны живут в разных фокусах —
 /// Delete уже сегодня значит разное в таблице, календаре и боковой панели, и это нормально.
 /// </summary>
-public enum ShortcutContext { Global, Table, Sidebar, Calendar, Tasks, Notes, NotesTree, RecordPage, Windows }
+public enum ShortcutContext { Global, Table, Sidebar, Calendar, Tasks, RecordPage, Windows }
 
 /// <summary>
 /// Действие с сочетанием клавиш. <paramref name="Defaults"/> — стандартные жесты: первый
@@ -178,38 +178,6 @@ public static class ShortcutActions
         Ref("tasks.ref.quickAdd", "Создать задачу из строки быстрого добавления",
             ShortcutBlock.Tasks, ShortcutContext.Tasks, "Enter"),
 
-        // ── Заметки ─────────────────────────────────────────────────────────────
-        Cmd("notes.save",        "Сохранить заметку сразу", ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+S"),
-        Cmd("notes.bold",        "Жирный",                  ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+B"),
-        Cmd("notes.italic",      "Курсив",                  ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+I"),
-        Cmd("notes.strike",      "Зачеркнутый",             ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Shift+K"),
-        Cmd("notes.inlineCode",  "Код внутри строки",       ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+E"),
-        Cmd("notes.link",        "Ссылка",                  ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+K"),
-        Cmd("notes.bulletList",  "Маркированный список",    ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Shift+L"),
-        Cmd("notes.orderedList", "Нумерованный список",     ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Shift+O"),
-        Cmd("notes.quote",       "Цитата",                  ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Shift+Q"),
-        Cmd("notes.codeBlock",   "Блок кода",               ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Shift+C"),
-        Cmd("notes.table",       "Таблица",                 ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Shift+T"),
-        Cmd("notes.rule",        "Разделитель",             ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Shift+M"),
-        Cmd("notes.clearFormat", "Снять оформление",        ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Shift+Z"),
-        Cmd("notes.heading1",    "Заголовок 1",             ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+1"),
-        Cmd("notes.heading2",    "Заголовок 2",             ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+2"),
-        Cmd("notes.heading3",    "Заголовок 3",             ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+3"),
-        Cmd("notes.heading4",    "Заголовок 4",             ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+4"),
-        Cmd("notes.heading5",    "Заголовок 5",             ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+5"),
-        Cmd("notes.heading6",    "Заголовок 6",             ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+6"),
-        Cmd("notes.plainText",   "Снять заголовок",         ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+0"),
-        Ref("notes.ref.undo", "Отменить правку текста",           ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Z"),
-        Ref("notes.ref.redo", "Вернуть отмененную правку текста", ShortcutBlock.Notes, ShortcutContext.Notes, "Ctrl+Y"),
-
-        // ── Дерево заметок ──────────────────────────────────────────────────────
-        Cmd("notesTree.createNote",   "Создать заметку",       ShortcutBlock.NotesTree, ShortcutContext.NotesTree, "Ctrl+N"),
-        Cmd("notesTree.createFolder", "Создать папку",         ShortcutBlock.NotesTree, ShortcutContext.NotesTree, "Ctrl+Shift+N"),
-        Cmd("notesTree.rename",       "Переименовать",         ShortcutBlock.NotesTree, ShortcutContext.NotesTree, "F2"),
-        Cmd("notesTree.duplicate",    "Дублировать",           ShortcutBlock.NotesTree, ShortcutContext.NotesTree, "Ctrl+D"),
-        Cmd("notesTree.relocate",     "Расположение",          ShortcutBlock.NotesTree, ShortcutContext.NotesTree, "Ctrl+M"),
-        Cmd("notesTree.delete",       "Переместить в корзину", ShortcutBlock.NotesTree, ShortcutContext.NotesTree, "Delete"),
-
         // ── Окна и поля ─────────────────────────────────────────────────────────
         Ref("windows.ref.confirm",     "Подтвердить окно",                        ShortcutBlock.Windows, ShortcutContext.Windows, "Enter"),
         Ref("windows.ref.close",       "Закрыть окно, отменить",                  ShortcutBlock.Windows, ShortcutContext.Windows, "Escape"),
@@ -234,8 +202,6 @@ public static class ShortcutActions
         ShortcutBlock.RecordPage => "Панель записи",
         ShortcutBlock.Calendar   => "Календарь",
         ShortcutBlock.Tasks      => "Задачи",
-        ShortcutBlock.Notes      => "Заметки",
-        ShortcutBlock.NotesTree  => "Дерево заметок",
         _                        => "Окна и поля",
     };
 

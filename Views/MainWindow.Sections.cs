@@ -4,7 +4,6 @@ using SmartBase.Database;
 using SmartBase.Utils;
 using SmartBase.Views.ConstructorDb.Calendar;
 using SmartBase.Views.Extensions;
-using SmartBase.Views.Notes;
 using SmartBase.Views.Profile;
 using SmartBase.Views.Settings;
 using SmartBase.Views.Tasks;
@@ -12,9 +11,9 @@ using SmartBase.Views.Tasks;
 namespace SmartBase.Views;
 
 // Разделы, которые строит первый показ. На старте виден один раздел — конструктор; собирать все
-// значило держать сплэш и первый кадр окна лишние доли секунды (календарь, настройки и заметки —
-// самые тяжелые разметки, 160–190 и 90 мс холодно; задачи, профиль и расширения
-// вместе — еще 0,1–0,2 с с разметкой и стилями). Раздел строит показ (ShowModule) или обращение,
+// значило держать сплэш и первый кадр окна лишние доли секунды: календарь и настройки —
+// самые тяжелые разметки. Задачи, профиль и расширения также строятся отдельно.
+// Раздел строит показ (ShowModule) или обращение,
 // которому без него не обойтись (обновление нашлось — окну «Обновить» нужен раздел настроек;
 // уведомление о задаче открывает задачу). До того сообщения для него — состав баз, галочки
 // коллекций, ход копирования, чужие правки — не нужны: построенный раздел читает все сам.
@@ -23,7 +22,6 @@ public partial class MainWindow
 {
     private CalendarControllerView? _calendarView;
     private SettingsView?          _settingsView;
-    private NotesControllerView?   _notesView;
     private TasksControllerView?   _tasksView;
     private ProfileView?           _profileView;
     private ExtensionsView?        _extensionsView;
@@ -31,7 +29,6 @@ public partial class MainWindow
 
     private CalendarControllerView CalendarModule   => _calendarView   ?? CreateCalendarModule();
     private SettingsView           SettingsModule   => _settingsView   ?? CreateSettingsModule();
-    private NotesControllerView    NotesModule      => _notesView      ?? CreateNotesModule();
     private TasksControllerView    TasksModule      => _tasksView      ?? CreateTasksModule();
     private ProfileView            ProfileModule    => _profileView    ?? CreateProfileModule();
     private ExtensionsView         ExtensionsModule => _extensionsView ?? CreateExtensionsModule();
@@ -170,34 +167,6 @@ public partial class MainWindow
         return _extensionsView = AddSection(new ExtensionsView(), "ExtensionsModule");
     }
 
-    private NotesControllerView CreateNotesModule()
-    {
-        using var slow = Logging.Diag.Measure("построение раздела «Заметки»", Logging.Diag.UiOpen);
-        var view = _notesView = AddSection(new NotesControllerView(), "NotesModule");
-        // Раздел самостоятельный: из общего — только путь к папке-хранилищу в app.db.
-        view.SetVault(AppSettings.LoadNotesVault());
-        // Переименование из шапки раздела — та же операция, что и из дерева: файл трогает
-        // только сайдбар, а раздел узнает о новом пути событием NoteMoved.
-        view.NoteRenamed += (_, r) =>
-        {
-            // Имя не подошло (занято, запрещенные символы, отказ ФС) — заголовок откатывается
-            // и объясняет причину прямо у себя, а не всплывашкой над деревом.
-            if (NotesSidebar.RenameFromHeader(r.RelativePath, r.NewName) is { } error)
-                view.RejectRename(error);
-        };
-
-        // Кнопка «Открыть настройки» из пустого состояния. Переключаем ровно тем же путем, что и
-        // панель активности, иначе подсветка кнопки разъедется с показанным разделом.
-        view.OpenSettingsRequested += (_, _) =>
-        {
-            ActivityBarControl.SetModuleActive("settings");
-            ShowModule("settings");
-            SettingsSidebar.Select("notes");
-        };
-
-        return view;
-    }
-
     private SettingsView CreateSettingsModule()
     {
         using var slow = Logging.Diag.Measure("построение раздела «Настройки»", Logging.Diag.UiOpen);
@@ -266,13 +235,6 @@ public partial class MainWindow
         view.BackupNotificationsChanged       += (_, on) => _notifications.SetBackupEnabled(on);
         // Тумблер «Общее → Фоновый режим»: показать/скрыть значок в трее (и вернуть окно при выкл).
         view.BackgroundEnabledChanged += (_, on) => OnBackgroundChanged(on);
-
-        // Папку хранилища сменили в настройках — раздать новый путь дереву и разделу.
-        view.NotesVaultChanged += (_, path) =>
-        {
-            NotesSidebar.SetVault(path);
-            _notesView?.SetVault(path);
-        };
 
         // «Отображаемые виды» и «Отображение раздела навигации»: набор скрытых применяется сразу.
         // Панель разделов видна и из настроек; переключатели видов пересобираются, пока их не

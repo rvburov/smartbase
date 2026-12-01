@@ -102,19 +102,8 @@
     </PackageReference>
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.4" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.1" />
-    <!-- Разбор markdown. ЕДИНСТВЕННЫЙ парсер разметки в приложении: на нем и живое оформление
-         в редакторе заметок, и показ готового текста (Controls/Markup — рендер свой). Готового
-         движка показа больше нет: Markdown.Avalonia приносил второй парсер со своим набором
-         разметки, и «Просмотр» неизбежно расходился с «Динамическим просмотром». -->
+    <!-- Общий разбор Markdown для описаний записей, инструкции и расширений. -->
     <PackageReference Include="Markdig"                          Version="0.37.0" />
-    <!-- Редактор с посимвольным оформлением (раздел «Заметки», живой markdown): у TextBox
-         начертание одно на все поле, жирным можно сделать либо весь текст, либо ничего.
-         Версия не ниже 11.1: в 11.0.0 приложение падает при потере фокуса редактором —
-         TextAreaTextInputMethodClient.Selection не проверяет, что TextArea уже отцеплен, а
-         Avalonia 11.2 спрашивает его в этот самый момент (SetTextArea(null) →
-         RaiseSurroundingTextChanged → NRE). Берем 11.2.0 — под ту же линию, что и сама
-         Avalonia. Сторожит номер версии Tests/Unit/EditorPackagePinTests. -->
-    <PackageReference Include="Avalonia.AvaloniaEdit"            Version="11.2.0" />
     <PackageReference Include="ClosedXML"                        Version="0.104.2" />
     <!-- Разбор ссылок Excel напрямую (Extensions/ExcelBook: проверка определенных имен
          и ловля ParsingException по типу). Версия — та же, что транзитивно тянет ClosedXML;
@@ -316,7 +305,7 @@
 
   <!--
     Сборки БЕЗ предкомпиляции (см. PublishReadyToRun выше): на старте не работают, а весят много —
-    Excel, PDF, PostgreSQL, редактор заметок, markdown; для Windows еще платформы других ОС и
+    Excel, PDF, PostgreSQL, markdown; для Windows еще платформы других ОС и
     обертки Windows SDK (29 МБ машинного кода ради уведомлений). Новая библиотека, которая
     работает на старте, в этот список попадать не должна.
   -->
@@ -325,7 +314,7 @@
     <PublishReadyToRunExclude Include="Npgsql.dll;Npgsql.EntityFrameworkCore.PostgreSQL.dll" />
     <PublishReadyToRunExclude Include="PdfSharp.dll;PdfSharp.BarCodes.dll;PdfSharp.Charting.dll;PdfSharp.Cryptography.dll;PdfSharp.Quality.dll;PdfSharp.Shared.dll;PdfSharp.Snippets.dll;PdfSharp.System.dll;PdfSharp.WPFonts.dll" />
     <PublishReadyToRunExclude Include="UglyToad.PdfPig.dll;UglyToad.PdfPig.Core.dll;UglyToad.PdfPig.DocumentLayoutAnalysis.dll;UglyToad.PdfPig.Fonts.dll;UglyToad.PdfPig.Package.dll;UglyToad.PdfPig.Tokenization.dll;UglyToad.PdfPig.Tokens.dll;Docnet.Core.dll;SixLabors.Fonts.dll;RBush.dll" />
-    <PublishReadyToRunExclude Include="AvaloniaEdit.dll;Markdig.dll;Avalonia.DesignerSupport.dll;Avalonia.Remote.Protocol.dll" />
+    <PublishReadyToRunExclude Include="Markdig.dll;Avalonia.DesignerSupport.dll;Avalonia.Remote.Protocol.dll" />
   </ItemGroup>
   <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('win'))">
     <PublishReadyToRunExclude Include="Microsoft.Windows.SDK.NET.dll;Microsoft.Toolkit.Uwp.Notifications.dll" />

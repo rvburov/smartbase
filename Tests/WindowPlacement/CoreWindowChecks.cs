@@ -4,7 +4,6 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using SmartBase.Controls.Dialogs;
 using SmartBase.Core.Models;
-using SmartBase.Core.Notes;
 using SmartBase.Database.Entities;
 using SmartBase.Database.Repositories;
 using SmartBase.Utils;
@@ -88,7 +87,6 @@ internal static class CoreWindowChecks
         runner.Banner("Создание элемента", () => new CreateItemDialog(databases, DatabaseId));
         runner.Banner("Группа", () => new GroupDialog(databases, DatabaseId));
         runner.Banner("Создание базы SQLite", () => new CreateDatabaseDialog(Path.GetTempPath()));
-        runner.Banner("Заметка", () => NoteItemDialog.ForCreate([], ""));
         runner.Banner("Подключение PostgreSQL", () => new PgConnectDialog(), "HostBox");
         runner.Banner("Создание базы PostgreSQL", () => new PgCreateDatabaseDialog(), "HostBox");
         runner.Banner("Настройки SQLite", () => new DbSettingsDialog(

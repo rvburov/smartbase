@@ -50,8 +50,6 @@ public partial class SettingsView : UserControl
     public event EventHandler<bool>?              BackupNotificationsChanged;
     // Тумблер «Общее → Фоновый режим» переключен — MainWindow показывает/прячет значок в трее.
     public event EventHandler<bool>?              BackgroundEnabledChanged;
-    // Выбрана (или очищена) папка хранилища заметок — MainWindow передает путь дереву и разделу.
-    public event EventHandler<string>?            NotesVaultChanged;
     // «Оформление → Отображение …»: набор скрытых в области (ViewCatalog.Scope*) сменился и уже
     // сохранен. MainWindow раздает его тем, кто показывает эту область: без события панель
     // разделов узнавала о скрытом разделе только при следующем запуске.
@@ -78,10 +76,6 @@ public partial class SettingsView : UserControl
         SystemInfoText.Text = $"{RuntimeInformation.OSDescription.Trim()} · {RuntimeInformation.FrameworkDescription}";
         UpdatePathBox.Text  = AppSettings.LoadUpdatePath();
         AutoUpdateToggle.IsChecked = AppSettings.LoadAutoUpdate();
-
-        // ── Заметки ──────────────────────────────────────────────────────────
-        NotesVaultBox.Text = AppSettings.LoadNotesVault();
-        RefreshNotesVaultStatus();
 
         // ── Общее ────────────────────────────────────────────────────────────
         NotificationsToggle.IsChecked = AppSettings.LoadNotificationsEnabled();
@@ -567,68 +561,6 @@ public partial class SettingsView : UserControl
     // Тумблер «Автообновление»: сохраняем сразу при переключении.
     private void OnAutoUpdateToggled(object? sender, RoutedEventArgs e) =>
         AppSettings.SaveAutoUpdate(AutoUpdateToggle.IsChecked == true);
-
-    // ── Заметки ──────────────────────────────────────────────────────────────
-
-    // Автосохранение пути при потере фокуса полем — как у «Пути обновления».
-    private void OnNotesVaultChanged(object? sender, RoutedEventArgs e) =>
-        ApplyNotesVault(NotesVaultBox.Text ?? "");
-
-    private async void OnNotesVaultBrowse(object? sender, RoutedEventArgs e)
-    {
-        if (TopLevel.GetTopLevel(this) is not { } top) return;
-
-        // Открываем пикер там, где стоит текущее хранилище: менять папку чаще всего нужно
-        // по соседству с прежней.
-        IStorageFolder? start = null;
-        var current = (NotesVaultBox.Text ?? "").Trim();
-        if (current.Length > 0 && Directory.Exists(current))
-            start = await top.StorageProvider.TryGetFolderFromPathAsync(current);
-
-        var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-        {
-            Title                  = "Папка хранилища заметок",
-            AllowMultiple          = false,
-            SuggestedStartLocation = start,
-        });
-
-        var folder = folders.FirstOrDefault();
-        if (folder is null) return;
-
-        NotesVaultBox.Text = folder.Path.LocalPath;
-        ApplyNotesVault(NotesVaultBox.Text);
-    }
-
-    private void OnNotesVaultClear(object? sender, RoutedEventArgs e)
-    {
-        NotesVaultBox.Text = "";
-        ApplyNotesVault("");
-    }
-
-    private void ApplyNotesVault(string path)
-    {
-        var trimmed = (path ?? "").Trim();
-        AppSettings.SaveNotesVault(trimmed);
-        RefreshNotesVaultStatus();
-        NotesVaultChanged?.Invoke(this, trimmed);
-    }
-
-    // Папка задана, но ее нет — сказать об этом здесь, а не оставлять человека гадать
-    // над пустым деревом в самом разделе.
-    private void RefreshNotesVaultStatus()
-    {
-        var path = AppSettings.LoadNotesVault();
-        if (path.Length == 0)
-        {
-            NotesVaultStatus.IsVisible = false;
-            return;
-        }
-
-        NotesVaultStatus.Text = Directory.Exists(path)
-            ? "Папка найдена — раздел «Заметки» показывает ее содержимое."
-            : "Папка не найдена. Проверьте путь или выберите другую.";
-        NotesVaultStatus.IsVisible = true;
-    }
 
     // Тихая проверка при запуске (тумблер «Автообновление», вызывает MainWindow.Opened):
     // путь пуст/папка недоступна/версия актуальна — никаких окон, приложение стартует как
@@ -1217,7 +1149,6 @@ public partial class SettingsView : UserControl
         ConstructorPanel.IsVisible = key == "constructor";
         ExtensionsPanel.IsVisible = key == "extensions";
         GuidePanel.IsVisible      = key == "guide";
-        NotesPanel.IsVisible      = key == "notes";
         ShortcutsPanel.IsVisible  = key == "shortcuts";
         LogsPanel.IsVisible       = key == "logs";
         AboutPanel.IsVisible      = key == "about";

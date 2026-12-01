@@ -26,7 +26,7 @@ PostgreSQL. Малые регрессии входят в `Integration`; отд�
 | [ConcurrentAccessTests.cs](../../../Tests/Integration/ConcurrentAccessTests.cs) | Регистрация, перезагруженные права и курсоры получателей событий задач |
 | [ConcurrentBackupTests.cs](../../../Tests/Integration/ConcurrentBackupTests.cs) | Живые писатели, очередь снимков, пропажа готового файла, kill/commit и настоящий PG dump/restore |
 | [ConcurrentConnectionRecoveryTests.cs](../../../Tests/Integration/ConcurrentConnectionRecoveryTests.cs) | Разрыв только собственных PG-сессий и новый контекст после отказа |
-| [ConcurrentPersonalFilesTests.cs](../../../Tests/Integration/ConcurrentPersonalFilesTests.cs) | Независимые заметки/хранилища, конфликты имен и сохранения |
+| [ConcurrentPersonalFilesTests.cs](../../../Tests/Integration/ConcurrentPersonalFilesTests.cs) | Независимые локальные настройки и реестры |
 | [ConcurrentUi](../../../Tests/ConcurrentUi/Program.cs) | Один UI-наблюдатель: поток работ, снимок 1000 работ и результаты копий через fake notifier/badge |
 | [MultiUserBench.cs](../../../Tests/Benchmarks/MultiUserBench.cs) | Параметры, подготовка сессий, общий барьер, таймауты, статистика и JSON |
 | [MultiUserWorkload.cs](../../../Tests/Benchmarks/MultiUserWorkload.cs) | Новая фикстура, команды репозитория, учет подтвержденных результатов и сверка данных |

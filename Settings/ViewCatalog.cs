@@ -40,7 +40,6 @@ public static class ViewCatalog
         new("calendar",    "Календарь"),
         new("tasks",       "Задачи"),
         new("constructor", "Конструктор базы данных"),
-        new("notes",       "Заметки"),
         new("extensions",  "Расширения"),
     ];
 

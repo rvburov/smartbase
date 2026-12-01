@@ -53,14 +53,13 @@
             <comp:SidebarList x:Name="SettingsSidebar" IsVisible="False" />
             <comp:SidebarList x:Name="ExtensionsSidebar" IsVisible="False" />
             <comp:SidebarList x:Name="ProfileSidebar" IsVisible="False" />
-            <comp:SidebarFiles x:Name="NotesSidebar" IsVisible="False" />
         </Grid>
         <Border Grid.Column="2"
                 Classes="separator v"
                 HorizontalAlignment="Right" />
 
         <!-- Основная область контента -->
-        <!-- Остальные разделы (календарь, задачи, заметки, профиль, расширения,
+        <!-- Остальные разделы (календарь, задачи, профиль, расширения,
              настройки) добавляет сюда первый показ (MainWindow.Sections.cs). -->
         <Grid Grid.Column="3" x:Name="ModulesHost">
             <con:ConstructorControllerView x:Name="ConstructorModule" IsVisible="False" />

@@ -21,7 +21,7 @@ echo "== Размещение окон и динамические формы ==
 dotnet run --project Tests/WindowPlacement -f net10.0
 
 echo
-echo "== Главное окно и панель записи после удаления раздела документов =="
+echo "== Главное окно и панель записи после удаления разделов =="
 dotnet run --project Tests/Sections -f net10.0 -- --only mainwindow
 
 echo

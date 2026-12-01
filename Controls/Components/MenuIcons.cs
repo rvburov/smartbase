@@ -36,7 +36,6 @@ public static class MenuIcons
     private static Geometry FolderTree     => Icon("IconFolderTree");
     private static Geometry FolderPlus     => Icon("IconFolderPlus");
     private static Geometry CollectionPlus => Icon("IconCollectionPlus");
-    private static Geometry FilePlus       => Icon("IconFilePlus");
     private static Geometry Palette        => Icon("IconPalette");
     private static Geometry Workflow       => Icon("IconWorkflow");
     private static Geometry Play           => Icon("IconPlay");
@@ -112,38 +111,6 @@ public static class MenuIcons
     /// </summary>
     public static Control PlainHeader(string text) => ChoiceHeader(text, selected: false);
 
-    // ── Меню редактора заметки ──────────────────────────────────────────────────
-
-    // Работа с буфером в тексте заметки. Иконки те же, что у значений ячеек таблицы
-    // (планшет со стрелкой), — одно действие в программе выглядит одинаково везде.
-    public static Control CutTextHeader()       => Header(Icon("IconScissors"),          "Вырезать");
-    public static Control CopyTextHeader()      => Header(ClipboardCopy,                 "Копировать");
-    public static Control PasteTextHeader()     => Header(ClipboardPaste,                "Вставить");
-    public static Control SelectAllTextHeader() => Header(Icon("IconTextSelect"),        "Выделить все");
-
-    // Названия подменю редактора: иконка говорит, что внутри, — стиль текста, абзац, вставка блока.
-    public static Control FormattingHeader()    => Header(Icon("IconType"),              "Форматирование");
-    public static Control ParagraphHeader()     => Header(Icon("IconPilcrow"),           "Абзац");
-    public static Control InsertHeader()        => Header(Icon("IconSquarePlus"),        "Вставка");
-
-    public static Control BoldHeader()          => Header(Icon("IconBold"),              "Жирный");
-    public static Control ItalicHeader()        => Header(Icon("IconItalic"),            "Курсив");
-    public static Control StrikeHeader()        => Header(Icon("IconStrikethrough"),     "Зачеркнутый");
-    public static Control InlineCodeHeader()    => Header(Icon("IconCode"),              "Код");
-    public static Control LinkHeader()          => Header(Icon("IconLink"),              "Ссылка");
-    public static Control ClearFormatHeader()   => Header(Icon("IconRemoveFormatting"),  "Очистить форматирование");
-
-    public static Control BulletListHeader()    => Header(Icon("IconList"),              "Маркированный список");
-    public static Control OrderedListHeader()   => Header(Icon("IconListOrdered"),       "Нумерованный список");
-    public static Control QuoteHeader()         => Header(Icon("IconQuote"),             "Цитата");
-    public static Control HeadingHeader(string text) => Header(Icon("IconHeading"), text);
-    // «Обычный текст» — снятие заголовка: абзац без уровня, поэтому align-left, а не heading.
-    public static Control PlainTextHeader()     => Header(Icon("IconAlignLeft"),         "Обычный текст");
-
-    public static Control TableHeader()         => Header(Icon("IconTable"),             "Таблица");
-    public static Control CodeBlockHeader()     => Header(Icon("IconCode"),              "Блок кода");
-    public static Control RuleHeader()          => Header(Icon("IconMinus"),             "Горизонтальная линия");
-
     // Заголовок пункта «Дублировать»: иконка copy + стандартный текст.
     public static Control DuplicateHeader() => Header(Copy, "Дублировать");
 
@@ -159,22 +126,10 @@ public static class MenuIcons
     // Заголовок пункта «Создать коллекцию»: иконка таблицы с плюсом + стандартный текст.
     public static Control CreateCollectionHeader() => Header(CollectionPlus, "Создать коллекцию");
 
-    // Заголовок пункта «Создать папку» (раздел «Заметки»): та же иконка folder-plus, что у
-    // «Создать группу» в конструкторе — для человека это одно и то же действие.
-    public static Control CreateFolderHeader() => Header(FolderPlus, "Создать папку");
-
-    // Заголовок пункта «Создать заметку»: иконка файла с плюсом + стандартный текст.
-    public static Control CreateNoteHeader() => Header(FilePlus, "Создать заметку");
-
-    // Заголовок пункта «Переименовать» (раздел «Заметки»): тот же карандаш, что у «Изменить»,
-    // но текст точнее — у файла правится ровно имя.
-    public static Control RenameHeader() => Header(Pencil, "Переименовать");
-
     // Заголовок пункта «Изменить цвет»: иконка палитры + стандартный текст.
     public static Control ColorHeader() => PaletteHeader("Изменить цвет");
 
-    // Подменю «Форматирование текста» таблицы: та же «T», что у «Форматирования» редактора заметок,
-    // — одно и то же действие в программе выглядит одинаково везде. Внутри — «Расположение текста»
+    // Подменю «Форматирование текста» таблицы. Внутри — «Расположение текста»
     // с иконкой строк, прижатых к краю.
     public static Control TextFormattingHeader() => Header(Icon("IconType"),      "Форматирование текста");
     public static Control TextPlacementHeader()  => Header(Icon("IconAlignLeft"), "Расположение текста");

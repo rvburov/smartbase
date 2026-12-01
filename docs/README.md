@@ -56,7 +56,7 @@
 - **Конструктор** ([constructor/](developer/features/constructor/)): [overview](developer/features/constructor/overview.md) · [table](developer/features/constructor/table.md) · [record-page](developer/features/constructor/record-page.md).
 - **Импорт/экспорт** ([import-export/](developer/features/import-export/)): [overview](developer/features/import-export/overview.md) · [import](developer/features/import-export/import.md) · [export](developer/features/import-export/export.md) · [cross-database-move](developer/features/import-export/cross-database-move.md).
 - [tasks.md](developer/features/tasks.md) — раздел «Задачи».
-- [notes.md](developer/features/notes.md) — раздел «Заметки»: папка с Markdown на диске, дерево файлов, редактор и просмотр.
+- [notes.md](developer/features/notes.md) — архив удаленного файлового раздела и сведения о сохранении Markdown-файлов.
 - [library.md](developer/features/library.md) — общая очередь PDFium и сведения об удаленном разделе документов, сохранении файлов и старых настроек.
 - **Расширения** ([extensions/](developer/features/extensions/)): [overview](developer/features/extensions/overview.md) (механизм: контракт, реестр, настройки, видимость, файлы данных) — дальше **файл на расширение**, имя файла равно его `Id`: [pdf-rename](developer/features/extensions/pdf-rename.md) · [product-compare](developer/features/extensions/product-compare.md) · [assembly-calc](developer/features/extensions/assembly-calc.md) · [pdf-analyzer](developer/features/extensions/pdf-analyzer.md) · [docs-collection](developer/features/extensions/docs-collection.md) · [time-collector](developer/features/extensions/time-collector.md) · [pdf-watermark](developer/features/extensions/pdf-watermark.md).
 - [categories.md](developer/features/categories.md) · [settings.md](developer/features/settings.md) · [backup.md](developer/features/backup.md) · [user-guide-section.md](developer/features/user-guide-section.md) · [notifications.md](developer/features/notifications.md) · [autostart-background.md](developer/features/autostart-background.md) · [profile.md](developer/features/profile.md) · [logging.md](developer/features/logging.md) · [icons.md](developer/features/icons.md).
@@ -85,7 +85,7 @@
 
 ### QA-чеклисты ([developer/qa-checklists/](developer/qa-checklists/))
 
-Ручные прогоны фич (что нажать → что должно получиться): [overview.md](developer/qa-checklists/overview.md) · [database-file](developer/qa-checklists/database-file.md) · [backup](developer/qa-checklists/backup.md) · [calendar-diagram](developer/qa-checklists/calendar-diagram.md) · [calendar-settings](developer/qa-checklists/calendar-settings.md) · [import](developer/qa-checklists/import.md) · [export](developer/qa-checklists/export.md) · [profile](developer/qa-checklists/profile.md) · [postgresql](developer/qa-checklists/postgresql.md) · [tasks](developer/qa-checklists/tasks.md) · [cross-section-sync](developer/qa-checklists/cross-section-sync.md) · [relation](developer/qa-checklists/relation.md) · [table-columns](developer/qa-checklists/table-columns.md) · [table-navigation](developer/qa-checklists/table-navigation.md) · [filter-date-tree](developer/qa-checklists/filter-date-tree.md) · [diagnostics](developer/qa-checklists/diagnostics.md) · [shortcuts](developer/qa-checklists/shortcuts.md) · [notes](developer/qa-checklists/notes.md).
+Ручные прогоны фич (что нажать → что должно получиться): [overview.md](developer/qa-checklists/overview.md) · [database-file](developer/qa-checklists/database-file.md) · [backup](developer/qa-checklists/backup.md) · [calendar-diagram](developer/qa-checklists/calendar-diagram.md) · [calendar-settings](developer/qa-checklists/calendar-settings.md) · [import](developer/qa-checklists/import.md) · [export](developer/qa-checklists/export.md) · [profile](developer/qa-checklists/profile.md) · [postgresql](developer/qa-checklists/postgresql.md) · [tasks](developer/qa-checklists/tasks.md) · [cross-section-sync](developer/qa-checklists/cross-section-sync.md) · [relation](developer/qa-checklists/relation.md) · [table-columns](developer/qa-checklists/table-columns.md) · [table-navigation](developer/qa-checklists/table-navigation.md) · [filter-date-tree](developer/qa-checklists/filter-date-tree.md) · [diagnostics](developer/qa-checklists/diagnostics.md) · [shortcuts](developer/qa-checklists/shortcuts.md).
 
 ---
 
@@ -97,7 +97,7 @@
 
 - Начало: [overview](user/overview.md) · [data-structure](user/data-structure.md)
 - Работа с данными: [table](user/table.md) · [record-page](user/record-page.md) · [properties](user/properties.md) · [date-period](user/date-period.md) · [filters-sorting](user/filters-sorting.md)
-- Планирование: [calendar](user/calendar.md) · [tasks](user/tasks.md) · [notes](user/notes.md)
+- Планирование: [calendar](user/calendar.md) · [tasks](user/tasks.md)
 - Обмен и инструменты: [import-export](user/import-export.md) · [extensions](user/extensions.md)
 - Настройка: [settings](user/settings.md) · [profile-access](user/profile-access.md) · [postgresql](user/postgresql.md) · [postgresql-server](user/postgresql-server.md) · [install-update](user/install-update.md)
 - Справочное: [shortcuts](user/shortcuts.md)

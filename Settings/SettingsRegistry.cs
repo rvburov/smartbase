@@ -20,7 +20,6 @@ public static class SettingsRegistry
         new("calendar",   "Календарь",                 "IconCalendarDate"),
         new("tasks",      "Задачи",                    "IconSquareCheck"),
         new("constructor","Конструктор базы данных",   "IconDatabaseCheck"),
-        new("notes",      "Заметки",                   "IconNotebook"),
         new("extensions", "Расширения",                "IconBlocks"),
         new("shortcuts",  "Сочетания клавиш",          "IconKeyboard"),
         new("guide",      "Инструкция пользователя",   "IconBook"),

@@ -61,8 +61,8 @@ public static class ShortcutSettings
         Matches(actionId, e.Key, e.KeyModifiers);
 
     /// <summary>То же без KeyEventArgs — для мест, тестируемых без Avalonia-событий
-    /// (NoteEditorBox.CommandFor). Сравнивается целый жест: клавиша и полный набор
-    /// модификаторов, Meta считается за Ctrl.</summary>
+    /// и для обработчиков с уже разобранными клавишами. Сравнивается целый жест: клавиша
+    /// и полный набор модификаторов, Meta считается за Ctrl.</summary>
     public static bool Matches(string actionId, Key key, KeyModifiers mods)
     {
         var gestures = GesturesFor(actionId);

@@ -5,6 +5,7 @@ using Avalonia.Headless;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SmartBase.Controls.Components;
+using SmartBase.Controls.Widgets;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Utils;
@@ -13,8 +14,8 @@ using SmartBase.Views.ConstructorDb;
 
 namespace SmartBase.Tests.Sections;
 
-/// <summary>Настоящее главное окно на маленькой временной базе. Снятый раздел документов
-/// не меняет колонки конструктора, страницу записи и переключение боковой панели.</summary>
+/// <summary>Настоящее главное окно на маленькой временной базе. Снятые разделы документов и
+/// заметок не меняют колонки конструктора, записи, архивные настройки и файлы хранилища.</summary>
 internal static class RemovedLibraryMainWindowChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -49,6 +50,28 @@ internal static class RemovedLibraryMainWindowChecks
         var assertions = 0;
         try
         {
+            var vault = Path.Combine(directory, "vault");
+            var nested = Directory.CreateDirectory(Path.Combine(vault, "Папка")).FullName;
+            Directory.CreateDirectory(Path.Combine(vault, "Пустая папка"));
+            Directory.CreateDirectory(Path.Combine(vault, ".trash"));
+            File.WriteAllBytes(Path.Combine(nested, "План.md"),
+                new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes("# План\r\n\r\n**Текст** заметки\r\n")).ToArray());
+            File.WriteAllText(Path.Combine(vault, "Вторая.md"), "Обычная заметка\n");
+            File.WriteAllBytes(Path.Combine(vault, ".trash", "Старая.md"), [35, 32, 120, 10]);
+            File.WriteAllBytes(Path.Combine(nested, "attachment.bin"), [0, 1, 2, 255]);
+            var vaultFiles = Directory.GetFiles(vault, "*", SearchOption.AllDirectories)
+                .ToDictionary(file => Path.GetRelativePath(vault, file), File.ReadAllBytes);
+            var vaultFolders = Directory.GetDirectories(vault, "*", SearchOption.AllDirectories)
+                .Select(folder => Path.GetRelativePath(vault, folder)).Order(StringComparer.Ordinal).ToArray();
+            var noteSettings = new Dictionary<string, string>
+            {
+                ["notesVault"] = vault, ["notesLastFile"] = "Папка/План.md",
+                ["notesViewMode"] = "source", ["notesSort"] = "desc",
+                ["shortcut.notes.bold"] = "Ctrl+Alt+B", ["shortcut.notesTree.rename"] = "Ctrl+Alt+F2",
+            };
+            foreach (var (key, value) in noteSettings) settings.Set(key, value);
+            ShortcutSettings.Init();
+
             registry = DatabaseRegistry.Open(dataPath, appPath);
             var entry = registry.GetAll().Single(db => db.IsDefault);
             var manager = DatabaseManager.Open(entry.Id, entry.Name, dataPath);
@@ -60,6 +83,10 @@ internal static class RemovedLibraryMainWindowChecks
             var record = repo.AddRecord(new DbRecord
                 { CollectionId = collection, Title = "Проверка страницы записи" }).Id!.Value;
             repo.SetFieldValue(record, text, "Сохраненное значение");
+            var description = repo.AddField(new DbField
+                { CollectionId = collection, Name = "Описание", FieldType = "text", IsDescription = true }).Id!.Value;
+            const string markdown = "# Заголовок\n\n**Сохраненное** описание записи.";
+            repo.SetFieldValue(record, description, markdown);
 
             window = new MainWindow(workspace) { Width = 1500, Height = 900 };
             window.Show();
@@ -91,6 +118,33 @@ internal static class RemovedLibraryMainWindowChecks
                 "страница записи открывается рядом с коллекцией");
             Expect(root.ColumnDefinitions[3].ActualWidth > 1 && Grid.GetColumnSpan(host) == 1,
                 "коллекция использует обычную колонку без перекрытия");
+            var markdownEditor = panel.FindControl<TextBox>("MarkdownEditor")
+                ?? throw new InvalidOperationException("Пропал общий редактор описания записи.");
+            var footer = panel.FindControl<FooterPage>("FooterBar")
+                ?? throw new InvalidOperationException("Пропал футер страницы записи.");
+            footer.IsPreview = false;
+            Pump(window);
+            Expect(markdownEditor.Classes.Contains("notesEditor") && markdownEditor.IsEffectivelyVisible
+                && markdownEditor.Text == markdown,
+                "общий TextBox описания сохранил стиль и исходный Markdown");
+            const string editedMarkdown = "# Измененное описание\n\n**Правка** общего редактора записи.";
+            markdownEditor.Text = editedMarkdown;
+            Pump(window);
+            Expect(repo.GetFieldValues(record)[description] == editedMarkdown,
+                "правка общего редактора сохраняет Markdown в запись");
+            footer.IsPreview = true;
+            Pump(window);
+            var preview = panel.FindControl<AppMarkdown>("MarkdownPreview");
+            Expect(preview is { IsEffectivelyVisible: true } && preview.Markdown == editedMarkdown
+                && preview.Children.Count > 0,
+                "переключение просмотра использует общий рендер Markdown");
+            footer.IsPreview = false;
+            Pump(window);
+            markdownEditor.Text = markdown;
+            Pump(window);
+            Expect(repo.GetFieldValues(record)[description] == markdown,
+                "возврат в редактор сохраняет возможность вернуть исходное описание");
+
             var editor = panel.GetVisualDescendants().OfType<TextBox>()
                 .FirstOrDefault(box => box.IsEffectivelyVisible && box.IsEnabled);
             if (editor is not null)
@@ -140,12 +194,47 @@ internal static class RemovedLibraryMainWindowChecks
                 "закрытие раскрытой записи возвращает коллекцию");
             Expect(repo.GetFieldValues(record)[text] == "Сохраненное значение",
                 "переключение панелей не меняет данные записи");
+            Expect(repo.GetFieldValues(record)[description] == markdown,
+                "Markdown-описание записи сохранено после переключения панелей");
+            Expect(settings.Get("startupModule") == "library", "старое значение запуска библиотеки не перезаписано");
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            settings.Set("startupModule", "notes");
+            window = new MainWindow(workspace) { Width = 1500, Height = 900 };
+            window.Show();
+            Pump(window);
+            Expect((string?)Field(window, "_activeModule") == "constructor",
+                "старый запуск заметок открывает конструктор");
+            Expect(settings.Get("startupModule") == "notes", "старое значение запуска заметок не перезаписано");
+            var secondActivity = Required<ActivityBar>(window, "ActivityBarControl");
+            Expect(secondActivity.FindControl<Control>("NotesBtn") is null
+                && window.FindControl<Control>("NotesSidebar") is null,
+                "кнопка и боковая панель заметок отсутствуют");
+            Call(window, "ShowModule", "settings");
+            Pump(window);
+            Expect(!window.GetVisualDescendants().OfType<Control>().Any(control =>
+                control.Name is "NotesPanel" or "NotesVaultBox" or "NotesModule"),
+                "в настройках нет панели и редактора хранилища заметок");
+            foreach (var (key, value) in noteSettings)
+                Expect(settings.Get(key) == value, $"архивная настройка {key} сохранена");
+            var currentFiles = Directory.GetFiles(vault, "*", SearchOption.AllDirectories)
+                .Select(file => Path.GetRelativePath(vault, file)).Order(StringComparer.Ordinal).ToArray();
+            Expect(currentFiles.SequenceEqual(vaultFiles.Keys.Order(StringComparer.Ordinal)),
+                "состав файлов хранилища не изменился");
+            foreach (var (relative, bytes) in vaultFiles)
+                Expect(bytes.SequenceEqual(File.ReadAllBytes(Path.Combine(vault, relative))),
+                    $"файл хранилища {relative} не изменен");
+            Expect(vaultFolders.SequenceEqual(Directory.GetDirectories(vault, "*", SearchOption.AllDirectories)
+                .Select(folder => Path.GetRelativePath(vault, folder)).Order(StringComparer.Ordinal)),
+                "папки хранилища, включая пустые, сохранены");
+            Expect(repo.GetFieldValues(record)[description] == markdown,
+                "Markdown-описание записи сохранено после повторного открытия окна");
             Console.WriteLine($"Главное окно: проверок {assertions}, расхождений 0.");
             return 0;
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"ПРОВАЛ: главное окно после удаления библиотеки: {error}");
+            Console.Error.WriteLine($"ПРОВАЛ: главное окно после удаления разделов: {error}");
             return 1;
         }
         finally

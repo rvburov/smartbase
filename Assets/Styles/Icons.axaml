@@ -70,8 +70,6 @@
     <StreamGeometry x:Key="IconDatabaseCheck">M4 6c0 1.657 3.582 3 8 3s8 -1.343 8 -3s-3.582 -3 -8 -3s-8 1.343 -8 3 M4 6v6c0 1.657 3.582 3 8 3c1.075 0 2.1 -.08 3.037 -.224 M20 6v8 M4 12v6c0 1.657 3.582 3 8 3c.166 0 .331 -.002 .495 -.006 M15 19l2 2l4 -4</StreamGeometry>
     <!-- Модуль «Расширения» (lucide blocks) -->
     <StreamGeometry x:Key="IconBlocks">M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2 M15 2 H21 A1 1 0 0 1 22 3 V9 A1 1 0 0 1 21 10 H15 A1 1 0 0 1 14 9 V3 A1 1 0 0 1 15 2 Z</StreamGeometry>
-    <!-- Модуль «Заметки» и раздел настроек «Заметки» (lucide notebook-pen) -->
-    <StreamGeometry x:Key="IconNotebook">M13.4 2 H6 A2 2 0 0 0 4 4 V20 A2 2 0 0 0 6 22 H18 A2 2 0 0 0 20 20 V12.6 M2 6 H6 M2 10 H6 M2 14 H6 M2 18 H6 M21.378 5.626 A1 1 0 1 0 18.374 2.622 L13.364 7.634 A2 2 0 0 0 12.858 8.488 L12.021 11.358 A0.5 0.5 0 0 0 12.641 11.978 L15.511 11.141 A2 2 0 0 0 16.365 10.635 Z</StreamGeometry>
     <!-- Модуль «Настройки» (lucide settings) -->
     <StreamGeometry x:Key="IconSettings">M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1 -2.33 4.033 2.34 2.34 0 0 0 -3.319 1.915 2.34 2.34 0 0 1 -4.659 0 2.34 2.34 0 0 0 -3.32 -1.915 2.34 2.34 0 0 1 -2.33 -4.033 2.34 2.34 0 0 0 0 -3.831 A2.34 2.34 0 0 1 6.35 6.051 a2.34 2.34 0 0 0 3.319 -1.915 Z M15 12 A3 3 0 0 1 9 12 A3 3 0 0 1 15 12 Z</StreamGeometry>
     <!-- Модуль «Профиль» и разделы профиля / тип поля «пользователь» (lucide circle-user-round) -->
@@ -107,10 +105,8 @@
 
     <!-- Архив (lucide archive) — раздел «Резервное копирование» -->
     <StreamGeometry x:Key="IconArchive">M3 3 H21 A1 1 0 0 1 22 4 V7 A1 1 0 0 1 21 8 H3 A1 1 0 0 1 2 7 V4 A1 1 0 0 1 3 3 Z M4 8 V19 A2 2 0 0 0 6 21 H18 A2 2 0 0 0 20 19 V8 M10 12 H14</StreamGeometry>
-    <!-- Заметка .md в дереве заметок (lucide file-text) -->
+    <!-- Текстовый документ (lucide file-text) -->
     <StreamGeometry x:Key="IconFileText">M15 2 H6 A2 2 0 0 0 4 4 V20 A2 2 0 0 0 6 22 H18 A2 2 0 0 0 20 20 V7 Z M14 2 V6 A2 2 0 0 0 16 8 H20 M10 9 H8 M16 13 H8 M16 17 H8</StreamGeometry>
-    <!-- Любой другой файл в дереве заметок: виден, но не открывается (lucide file) -->
-    <StreamGeometry x:Key="IconFile">M15 2 H6 A2 2 0 0 0 4 4 V20 A2 2 0 0 0 6 22 H18 A2 2 0 0 0 20 20 V7 Z M14 2 V6 A2 2 0 0 0 16 8 H20</StreamGeometry>
 
     <!-- ─── Сайдбар: разделы настроек (расширения = IconBlocks, БД = IconDatabase) ─── -->
 
@@ -185,46 +181,17 @@
     <StreamGeometry x:Key="IconPencil">M13 21 H21 M15 5 L19 9 M21.174 6.812 A1 1 0 0 0 17.188 2.825 L3.842 16.174 A2 2 0 0 0 3.342 17.004 L2.021 21.356 A0.5 0.5 0 0 0 2.644 21.978 L6.997 20.658 A2 2 0 0 0 7.827 20.161 Z</StreamGeometry>
     <!-- Исходник / разметка (lucide code) -->
     <StreamGeometry x:Key="IconCode">M18 16 L22 12 L18 8 M6 8 L2 12 L6 16 M14.5 4 L9.5 20</StreamGeometry>
-    <!-- Просмотр заметки целиком (lucide book-open) -->
+    <!-- Открытая книга (lucide book-open) -->
     <StreamGeometry x:Key="IconBookOpen">M12 5 V21 M20.001 19 A2 2 0 0 0 22 17 V5 A2 2 0 0 0 20.001 3 L16 3.002 A5 5 0 0 0 12 5 A5 5 0 0 0 8 3 H4 A2 2 0 0 0 2 5 V17 A2 2 0 0 0 3.999 19 H8 A5 5 0 0 1 12 21 A5 5 0 0 1 16 19 Z</StreamGeometry>
-    <!-- Библиотека документов в панели разделов (lucide book-open-text): тот же
-         разворот, что у IconBookOpen, плюс строки текста на страницах. -->
+    <!-- Открытая книга со строками текста (lucide book-open-text). -->
     <StreamGeometry x:Key="IconBookOpenText">M12 5 V21 M20.001 19 A2 2 0 0 0 22 17 V5 A2 2 0 0 0 20.001 3 L16 3.002 A5 5 0 0 0 12 5 A5 5 0 0 0 8 3 H4 A2 2 0 0 0 2 5 V17 A2 2 0 0 0 3.999 19 H8 A5 5 0 0 1 12 21 A5 5 0 0 1 16 19 Z M6 9 H8 M6 13 H8 M16 9 H18 M16 13 H18</StreamGeometry>
-    <!-- ─── Форматирование текста заметки (меню редактора) ───
+    <!-- ─── Форматирование текста в меню ───
          Геометрии lucide как есть. Пары «размер ↔ толщина» те же, что у остальных
          пунктов меню: IconSizeMedium + IconStrokeMedium. -->
-    <!-- Жирный (lucide bold) -->
-    <StreamGeometry x:Key="IconBold">M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8</StreamGeometry>
-    <!-- Курсив (lucide italic) -->
-    <StreamGeometry x:Key="IconItalic">M19 4h-9 M14 20H5 M15 4 9 20</StreamGeometry>
-    <!-- Зачеркнутый (lucide strikethrough) -->
-    <StreamGeometry x:Key="IconStrikethrough">M16 4H9a3 3 0 0 0-2.83 4 M14 12a4 4 0 0 1 0 8H6 M4 12h16</StreamGeometry>
-    <!-- Ссылка (lucide link) -->
-    <StreamGeometry x:Key="IconLink">M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71</StreamGeometry>
-    <!-- Маркированный список (lucide list) -->
-    <StreamGeometry x:Key="IconList">M3 12h.01 M3 18h.01 M3 6h.01 M8 12h13 M8 18h13 M8 6h13</StreamGeometry>
-    <!-- Нумерованный список (lucide list-ordered) -->
-    <StreamGeometry x:Key="IconListOrdered">M11 5h10 M11 12h10 M11 19h10 M4 4h1v5 M4 9h2 M6 17.5c0 .8-.7 1.5-1.5 1.5S3 18.3 3 17.5c0-1.4 3-1.6 3-4 0-.9-.7-1.5-1.5-1.5S3 12.7 3 13.5</StreamGeometry>
-    <!-- Заголовок (lucide heading) -->
-    <StreamGeometry x:Key="IconHeading">M6 12h12 M6 20V4 M18 20V4</StreamGeometry>
-    <!-- Цитата (lucide text-quote) -->
-    <StreamGeometry x:Key="IconQuote">M17 6H3 M21 12H8 M21 18H8 M3 12v6</StreamGeometry>
-    <!-- Таблица (lucide table) -->
-    <StreamGeometry x:Key="IconTable">M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M12 3v18 M3 9h18 M3 15h18</StreamGeometry>
-    <!-- Очистить форматирование (lucide remove-formatting) -->
-    <StreamGeometry x:Key="IconRemoveFormatting">M4 7V4h16v3 M5 20h6 M13 4 8 20 M15 15l5 5 M20 15l-5 5</StreamGeometry>
-    <!-- Вырезать (lucide scissors) -->
-    <StreamGeometry x:Key="IconScissors">M9 6 A3 3 0 1 1 3 6 A3 3 0 1 1 9 6 Z M9 18 A3 3 0 1 1 3 18 A3 3 0 1 1 9 18 Z M8.12 8.12 12 12 M20 4 8.12 15.88 M14.8 14.8 20 20</StreamGeometry>
-    <!-- Выделить все (lucide text-select): пунктирная рамка вокруг строк текста -->
-    <StreamGeometry x:Key="IconTextSelect">M5 3a2 2 0 0 0-2 2 M19 3a2 2 0 0 1 2 2 M21 19a2 2 0 0 1-2 2 M5 21a2 2 0 0 1-2-2 M9 3h1 M9 21h1 M14 3h1 M14 21h1 M3 9v1 M21 9v1 M3 14v1 M21 14v1 M7 9h10 M7 13h10 M7 17h5</StreamGeometry>
     <!-- Форматирование текста (lucide type) -->
     <StreamGeometry x:Key="IconType">M4 7V4h16v3 M9 20h6 M12 4v16</StreamGeometry>
-    <!-- Абзац (lucide pilcrow) -->
-    <StreamGeometry x:Key="IconPilcrow">M13 4v16 M17 4v16 M19 4H9.5a4.5 4.5 0 0 0 0 9H13</StreamGeometry>
     <!-- Обычный текст (lucide align-left) — абзац без заголовка -->
     <StreamGeometry x:Key="IconAlignLeft">M15 12H3 M17 18H3 M21 6H3</StreamGeometry>
-    <!-- Вставка блока (lucide square-plus) -->
-    <StreamGeometry x:Key="IconSquarePlus">M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M8 12h8 M12 8v8</StreamGeometry>
 
     <!-- Сброс к умолчанию (rotate-ccw) -->
     <StreamGeometry x:Key="IconRotateCcw">M3 12 a9 9 0 1 0 9 -9 a9.75 9.75 0 0 0 -6.74 2.74 L3 8 M3 3 V8 H8</StreamGeometry>
@@ -288,8 +255,7 @@
          IconClipboardPaste. Отдельная от IconClipboard: та — два листа и слишком похожа на
          «Дублировать», стоящее в том же меню. -->
     <StreamGeometry x:Key="IconClipboardCopy">M15 2H9a1 1 0 0 0-1 1v2c0 .6.4 1 1 1h6c.6 0 1-.4 1-1V3c0-.6-.4-1-1-1Z M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2 M16 4h2a2 2 0 0 1 2 2v4 M21 14H11 M15 10l-4 4 4 4</StreamGeometry>
-    <!-- Очистка значений ячеек (lucide eraser). Не IconRemoveFormatting: та означает «Очистить
-         форматирование» в заметках, а здесь стираются сами значения. -->
+    <!-- Очистка значений ячеек (lucide eraser): стираются сами значения. -->
     <StreamGeometry x:Key="IconEraser">M7 21l-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21 M22 21H7 M5 11l9 9</StreamGeometry>
     <!-- Расположение (folder-tree) -->
     <StreamGeometry x:Key="IconFolderTree">M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z M3 5a2 2 0 0 0 2 2h3 M3 3v13a2 2 0 0 0 2 2h3</StreamGeometry>
@@ -301,8 +267,6 @@
     <StreamGeometry x:Key="IconCheckCheck">M18 6 7 17l-5-5 M22 10l-7.5 7.5L13 16</StreamGeometry>
     <!-- Создать группу (folder-plus) -->
     <StreamGeometry x:Key="IconFolderPlus">M12 10v6 M9 13h6 M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z</StreamGeometry>
-    <!-- Создать заметку (file-plus) -->
-    <StreamGeometry x:Key="IconFilePlus">M15 2 H6 A2 2 0 0 0 4 4 V20 A2 2 0 0 0 6 22 H18 A2 2 0 0 0 20 20 V7 Z M14 2 V6 A2 2 0 0 0 16 8 H20 M9 15 H15 M12 18 V12</StreamGeometry>
     <!-- Создать коллекцию (grid-2x2-plus) -->
     <StreamGeometry x:Key="IconCollectionPlus">M12 3v17a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1H3 M16 19h6 M19 22v-6</StreamGeometry>
     <!-- Изменить цвет (palette): контур + 4 точки-кружка (r≈0.5, обводкой выглядят заполненными) -->

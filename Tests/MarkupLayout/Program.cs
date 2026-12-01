@@ -8,25 +8,22 @@
 //   * `LineSpacing` входит в измеренную высоту, но не входит в раскладку отрисовки, и на
 //     настоящем шрифте ПОСЛЕДНЯЯ СТРОКА абзаца переставала рисоваться. Лечится высотой строки
 //     (`LineHeight`) вместо просвета;
-//   * просвет между блоками обязан равняться пустым строкам исходника — иначе «Просмотр»
-//     расходится с «Динамическим просмотром», где просвет дают настоящие пустые строки файла.
+//   * просвет между блоками обязан отражать пустые строки исходника, чтобы структура
+//     размеченного текста сохранялась при показе описаний записей, расширений и справки.
 //
-// Стиль приложения сюда не поднимается: без него размеры приходят запасными значениями
-// MarkupTheme, а проверяется устройство раскладки, а не палитра.
+// Подключаются общие ресурсы текста и цветов. Проверяется устройство раскладки,
+// сохранность строк и отступов; палитра не сравнивается.
 
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
-using Avalonia.VisualTree;
-using AvaloniaEdit.Rendering;
 using SmartBase.Controls.Widgets;
 
 AppBuilder.Configure<Application>()
           .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true })
           .SetupWithoutStarting();
 
-// Стенду нужны настоящие ресурсы приложения: редактор заметок собирает контекстное меню из
-// реестра иконок, а размеры и цвета берутся из общих токенов. Тема Fluent — под саму AvaloniaEdit.
+// Размеры и цвета markdown берутся из настоящих общих токенов приложения.
 var app     = Application.Current!;
 var baseUri = new Uri("avares://SmartBase/");
 app.Styles.Add(new Avalonia.Themes.Fluent.FluentTheme());
@@ -43,10 +40,6 @@ app.Styles.Add(new Avalonia.Markup.Xaml.Styling.StyleInclude(baseUri)
 SmartBase.Utils.FontScale.Init();
 
 var failed = 0;
-
-// Сколько занимает заголовок вместе с воздухом в «Просмотре». Считается там, сверяется с
-// редактором: это и есть число, из-за которого режимы расходятся или совпадают.
-double HeadingBlockHeight = 0;
 
 Check("абзац не теряет перенесенные строки", """
     Длинный абзац, который обязан перенестись на несколько строк, чтобы стало видно, теряется ли последняя из них при отрисовке.
@@ -85,38 +78,22 @@ Check("заголовок отбит воздухом и не обрезан", "
     blocks =>
     {
         var heading = (TextBlock)blocks[1];
-        // Строка заголовка ТА ЖЕ, что у текста: в редакторе высота строки одна на все. Глифы в
-        // нее не влезают и выступают, поэтому обрезка по границам блока обязана быть снята.
+        // Вертикальный ритм заголовка равен строке текста. Более крупные глифы выступают
+        // за границы строки, поэтому обрезка по границам блока должна быть снята.
         Expect(Near(heading.Bounds.Height, blocks[0].Bounds.Height),
                $"строка заголовка {heading.Bounds.Height:F1} равна строке текста {blocks[0].Bounds.Height:F1}");
         Expect(!heading.ClipToBounds, "заголовку разрешено выступать за строку, иначе он обрезан");
 
-        // Пустых строк вокруг заголовка в исходнике нет, а просвет быть обязан — и ровно
-        // такой, какой дала бы пустая строка: тогда с редактором совпадает до пикселя.
+        // Заголовок отделяется от соседнего текста просветом в одну обычную строку,
+        // даже если в исходнике вокруг него нет пустых строк.
         var line = ((TextBlock)blocks[0]).TextLayout.Height;
         Expect(Near(blocks[0].Margin.Bottom, line), "перед заголовком просвет в одну строку");
         Expect(Near(blocks[1].Margin.Bottom, line), "после заголовка просвет в одну строку");
 
-        // Главное число: сколько занимает заголовок вместе с воздухом. Оно обязано совпасть
-        // с редактором — там это три текстовые строки (пустая, заголовок, пустая).
-        HeadingBlockHeight = blocks[0].Margin.Bottom + heading.Bounds.Height + blocks[1].Margin.Bottom;
-        Console.WriteLine($"    заголовок с воздухом занимает {HeadingBlockHeight:F1}");
+        // Полная высота блока включает заголовок и просветы с обеих сторон.
+        var headingBlockHeight = blocks[0].Margin.Bottom + heading.Bounds.Height + blocks[1].Margin.Bottom;
+        Console.WriteLine($"    заголовок с воздухом занимает {headingBlockHeight:F1}");
     });
-
-// ── Редактор заметок: тот же воздух вокруг заголовка ────────────────────────────
-//
-// Высота ОДНОЙ текстовой строки в AvaloniaEdit жестко фиксирована, но строка документа состоит
-// из скольких угодно текстовых строк — на этом стоит перенос по словам. Пустая строка вокруг
-// заголовка и делается лишней текстовой строкой, поэтому проверяется их число.
-
-// Пустая строка принадлежит строке НАД ней: иначе каретка следующей строки рисуется на воздухе.
-Editor("заголовок вплотную к тексту — воздух добавлен", "текст до\n# Заголовок\nтекст после",
-       [1, 2, 2]);
-
-Editor("заголовок уже отбит пустыми строками — второго воздуха нет",
-       "текст до\n\n# Заголовок\n\nтекст после", [1, 1, 1, 1, 1]);
-
-Editor("без заголовков воздуха нет вовсе", "первый\nвторой\nтретий", [1, 1, 1]);
 
 Console.WriteLine(failed == 0 ? "\nВсе проверки пройдены." : $"\nНе пройдено проверок: {failed}.");
 return failed == 0 ? 0 : 1;
@@ -137,39 +114,6 @@ void Check(string name, string markdown, Action<IReadOnlyList<Control>> assert)
                           + $"строк={lines} | {text[..Math.Min(34, text.Length)]}");
     }
     assert(view.Children);
-}
-
-// Сколько текстовых строк заняла каждая строка документа. Единица — обычная строка, двойка —
-// строка с добавленной пустой.
-void Editor(string name, string text, int[] expected)
-{
-    Console.WriteLine($"\n{name}");
-
-    var box    = new NoteEditorBox { Text = text, LiveMarkup = true };
-    var window = new Window { Width = 400, Height = 300, Content = box };
-    window.Show();
-    window.UpdateLayout();
-
-    var view = box.GetVisualDescendants().OfType<TextView>().FirstOrDefault();
-    if (view is null) { Expect(false, "редактор не построил разметку"); return; }
-
-    var actual = view.Document.Lines.Select(l => view.GetOrConstructVisualLine(l).TextLines.Count).ToArray();
-    Console.WriteLine($"    текстовых строк по строкам документа: {string.Join(", ", actual)}");
-    Expect(actual.SequenceEqual(expected), $"ожидалось {string.Join(", ", expected)}");
-
-    // Заголовок вместе с воздухом обязан занимать столько же, сколько в «Просмотре». В
-    // редакторе это: пустая строка + строка заголовка (обе в его визуальной строке) плюс пустая
-    // строка, приписанная к следующей строке документа.
-    if (expected.SequenceEqual([1, 2, 2]) && HeadingBlockHeight > 0)
-    {
-        var heights = view.Document.Lines.Select(l => view.GetOrConstructVisualLine(l).Height).ToArray();
-        var line    = heights[0];                        // обычная строка без воздуха
-        var total   = heights[1] + (heights[2] - line);  // заголовок с воздухом сверху и снизу
-
-        // Допуск в пиксель: «Просмотр» округляет высоту блока до целых устройства.
-        Expect(Math.Abs(total - HeadingBlockHeight) <= 1,
-               $"заголовок с воздухом занимает {total:F1}, в «Просмотре» {HeadingBlockHeight:F1}");
-    }
 }
 
 void Expect(bool ok, string what)

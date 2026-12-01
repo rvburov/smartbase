@@ -66,7 +66,7 @@
         <!-- Высота строки ТАБЛИЦЫ конструктора и выровненного с ней дерева коллекций: то же
              36, но отдельным токеном, потому что его меняет настройка «Плотность строк
              таблицы» (ConstructorSettings публикует значение в Application.Resources, как
-             Scaling — AppZoomTransform). Списки настроек, профиля и заметок остаются на
+             Scaling — AppZoomTransform). Списки настроек и профиля остаются на
              RowHeightStandard: их плотность к конструктору отношения не имеет.
              ТОЛЬКО DynamicResource — со StaticResource смена настройки не доедет до экрана. -->
         <x:Double x:Key="RowHeightTable">36</x:Double>
@@ -1021,7 +1021,7 @@
         <Setter Property="Margin" Value="0,6" />
     </Style>
 
-    <!-- Безбордерный редактор (письмо как в заметках): убираем рамку во всех состояниях,
+    <!-- Безбордерное многострочное поле: убираем рамку во всех состояниях,
          включая синюю рамку фокуса. -->
     <Style Selector="TextBox.notesEditor">
         <Setter Property="Background"               Value="Transparent" />

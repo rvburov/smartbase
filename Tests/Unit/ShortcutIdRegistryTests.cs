@@ -18,7 +18,7 @@ public sealed class ShortcutIdRegistryTests
     // Литерал вида «блок.действие» или «блок.ref.действие» с блоком из реестра. Имена файлов
     // (app.db, notes.md) отсеиваются по расширению: у id расширений не бывает.
     private static readonly Regex IdLiteral = new(
-        "\"((?:app|sidebar|table|record|calendar|tasks|notes|notesTree|windows)\\.[A-Za-z0-9_.]+)\"",
+        "\"((?:app|sidebar|table|record|calendar|tasks|windows)\\.[A-Za-z0-9_.]+)\"",
         RegexOptions.Compiled);
 
     private static readonly string[] FileSuffixes = [".db", ".md", ".json", ".cs", ".axaml", ".log", ".txt"];

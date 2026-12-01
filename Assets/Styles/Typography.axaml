@@ -6,7 +6,7 @@
         <FontFamily x:Key="FontFamilyBase">Helvetica Neue, Arial, sans-serif</FontFamily>
         <!-- Код: моноширинный. Цепочка запасных — свой шрифт на каждой системе, чтобы не
              тащить файл в Assets ради одной роли. Пользуются им блоки кода и код внутри
-             строки: и в разметке markdown, и в живом редакторе заметок. -->
+             строки в разметке Markdown. -->
         <FontFamily x:Key="FontFamilyMono">Menlo, Consolas, DejaVu Sans Mono, Courier New, monospace</FontFamily>
 
         <!-- Размеры шрифтов -->
@@ -24,9 +24,9 @@
              сайдбара, заголовок страницы настроек -->
         <x:Double x:Key="FontSizeLarge">20</x:Double>
 
-        <!-- ── Два размера под markdown ─────────────────────────────────────
-             Заводились под раздел «Заметки», но живут здесь: набор размеров в
-             приложении один. Оба, как и остальные, двигает настройка «Размер шрифта».
+        <!-- ── Дополнительные размеры разметки ─────────────────────────────
+             Набор размеров в приложении один. Оба, как и остальные,
+             меняются настройкой «Размер шрифта».
 
              H3 в длинном тексте. Без него H3..H6 идут одним базовым размером, и
              четыре уровня подряд различить нечем: вес у всех одинаковый. -->
@@ -48,7 +48,7 @@
         <Setter Property="Foreground"  Value="{StaticResource BrushPrimaryText}" />
     </Style>
 
-    <!-- TextBox = поле ВВОДА (туда печатают: имя коллекции, поиск, заметки) -->
+    <!-- TextBox = поле ввода (имя коллекции, поиск, описание записи) -->
     <Style Selector="TextBox">
         <Setter Property="FontFamily"  Value="{StaticResource FontFamilyBase}" />
         <Setter Property="FontSize"    Value="{DynamicResource FontSizeBase}" />

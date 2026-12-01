@@ -253,16 +253,6 @@ public partial class MainWindow : Window
         // Живой состав пользователей уже смонтированных баз (дальше — из SyncMountedToUi).
         HookPermissionEvents();
 
-        // ── Заметки ──────────────────────────────────────────────────────────────
-        //
-        // Раздел самостоятельный: базы данных он не касается вовсе, из общего — только путь к
-        // папке-хранилищу в app.db. Пока папка не выбрана, дерево пустое, а раздел показывает
-        // подсказку с кнопкой в нужный раздел настроек.
-        //
-        // Хранилище раздается ДО первого ShowModule: иначе при запуске сразу в «Заметках» раздел
-        // открылся бы с пустым деревом и без прошлой заметки.
-        NotesSidebar.SetVault(AppSettings.LoadNotesVault());
-
         // Начальное состояние: раздел при запуске берем из настроек (стандарт — конструктор).
         // Его могли скрыть в «Оформлении» уже после выбора — тогда открываем первый видимый,
         // иначе программа стартовала бы на разделе, кнопки которого в панели нет.
@@ -293,12 +283,6 @@ public partial class MainWindow : Window
         ProfileSidebar.Title = "Профиль";
         SyncProfileSidebar();
         ProfileSidebar.CategorySelected += (_, key) => _profileView?.ShowCategory(key);
-
-        NotesSidebar.NoteSelected        += (_, rel)  => NotesModule.OpenNote(rel);
-        NotesSidebar.UnsupportedSelected += (_, name) => NotesModule.ShowUnsupported(name);
-        NotesSidebar.NoteMoved           += (_, m)    => _notesView?.NotePathChanged(m.OldPath, m.NewPath);
-        NotesSidebar.NoteRemoved         += (_, rel)  => _notesView?.NoteRemoved(rel);
-        NotesSidebar.VaultChanged        += (_, _)    => _notesView?.Refresh();
 
         // Sidebar коллекций передает активные id в CalendarModule
         CalendarSidebar.ActiveIdsChanged += (_, ids) =>
@@ -430,10 +414,6 @@ public partial class MainWindow : Window
         {
             CloseOpenPopups();
             _changes.SetForeground(false);
-            // Ушли в другую программу — дописать черновик заметки: пользователь мог уйти
-            // править тот же файл снаружи. Вызов синхронный и без диалогов (на macOS
-            // Deactivated приходит и при открытии собственной модалки).
-            _notesView?.FlushPendingSave();
         };
 
         // Уровень масштабирования: применяем сохраненный и реагируем на изменения из настроек.
@@ -484,9 +464,7 @@ public partial class MainWindow : Window
         // предупреждаем, что обновление продолжится при следующем запуске.
         Closing += async (_, e) =>
         {
-            // Первым делом — черновик заметки на диск и открытую правку ячейки в базу: дальше окно
-            // может уйти в фоновый режим или закрыться совсем, и несохраненный текст пропал бы.
-            _notesView?.FlushPendingSave();
+            // Сохраняем открытую правку ячейки до ухода окна в фоновый режим или закрытия.
             ConstructorModule.CommitCellEdit();
 
             // Фоновый режим: нажатие на «крестик» окна не завершает приложение, а СКРЫВАЕТ его
@@ -556,7 +534,6 @@ public partial class MainWindow : Window
         "constructor" => "Конструктор",
         "settings"    => "Настройки",
         "profile"     => "Профиль",
-        "notes"       => "Заметки",
         "extensions"  => "Расширения",
         _             => module,
     };
@@ -1115,7 +1092,7 @@ public partial class MainWindow : Window
     /// Дерево коллекций текущего раздела. Конструктор, календарь и задачи
     /// показывают одни и те же коллекции с одним и тем же
     /// меню, поэтому клавиши «Создать коллекцию»/«Создать группу»/«Дублировать» работают в
-    /// каждом. В разделах со своим сайдбаром (настройки, профиль, заметки) коллекций нет —
+    /// каждом. В разделах со своим сайдбаром (настройки, профиль) коллекций нет —
     /// там null.
     /// </summary>
     private SidebarTree? ActiveSidebarTree() => _activeModule switch
@@ -1360,16 +1337,11 @@ public partial class MainWindow : Window
         // Порог медленности: раздел, который открывался дольше Diag.UiOpen, попадает в журнал.
         using var slow = Diag.Measure($"открытие раздела «{ModuleTitle(module)}»", Diag.UiOpen);
 
-        // Уходим из заметок — дописать несохраненный текст: автосохранение работает с паузой,
-        // и последние набранные символы иначе остались бы только в редакторе.
-        if (_activeModule == "notes" && module != "notes") _notesView?.FlushPendingSave();
-
         _activeModule = module;
 
         // Разделы, которые строит первый показ: видимым — построить, прочим — скрыть построенные.
         ShowSection(_calendarView,   () => CalendarModule,   module == "calendar");
         ShowSection(_settingsView,   () => SettingsModule,   module == "settings");
-        ShowSection(_notesView,      () => NotesModule,      module == "notes");
         ShowSection(_tasksView,      () => TasksModule,      module == "tasks");
         ShowSection(_extensionsView, () => ExtensionsModule, module == "extensions");
         ShowSection(_profileView,    () => ProfileModule,    module == "profile");
@@ -1417,17 +1389,6 @@ public partial class MainWindow : Window
             ProfileSidebar.IsVisible     = _sidebarOpen;
             ProfileModule.ShowCategory(ProfileSidebar.SelectedKey);
         }
-        else if (module == "notes") // собственный сайдбар-дерево файлов, без панели записи
-        {
-            CalendarSidebar.IsVisible    = false;
-            ConstructorSidebar.IsVisible = false;
-            NotesSidebar.IsVisible       = _sidebarOpen;
-            // Хранилище живет на диске и меняется мимо программы — перечитываем при каждом заходе
-            // (тот же прием, что у остальных сайдбаров; следить за папкой watcher'ом не беремся).
-            NotesSidebar.Refresh();
-            RestoreLastNoteOnce();
-            NotesModule.Refresh();
-        }
         else // extensions — собственный сайдбар со списком расширений, без панели записи
         {
             CalendarSidebar.IsVisible    = false;
@@ -1442,7 +1403,6 @@ public partial class MainWindow : Window
         if (module != "settings")   SettingsSidebar.IsVisible   = false;
         if (module != "extensions") ExtensionsSidebar.IsVisible = false;
         if (module != "profile")    ProfileSidebar.IsVisible    = false;
-        if (module != "notes")      NotesSidebar.IsVisible      = false;
 
         ApplyColumns();
     }
@@ -1483,25 +1443,6 @@ public partial class MainWindow : Window
         if (keys.Contains(previous, StringComparer.Ordinal)) ExtensionsSidebar.Select(previous);
     }
 
-    // Заметка, открытая в прошлый раз, восстанавливается ОДИН раз за запуск — при первом заходе
-    // в раздел, а не при каждом. Иначе возврат в «Заметки» после закрытия файла снова открывал бы
-    // его, и закрыть заметку было бы нельзя.
-    private bool _lastNoteRestored;
-
-    private void RestoreLastNoteOnce()
-    {
-        if (_lastNoteRestored) return;
-        _lastNoteRestored = true;
-
-        var last = AppSettings.LoadNotesLastFile();
-        if (last.Length == 0) return;
-        // Файл могли удалить или переименовать между запусками — тогда просто открываем раздел пустым.
-        if (!File.Exists(NotesSidebar.FullPathOf(last))) return;
-
-        NotesSidebar.Reveal(last);
-        NotesModule.OpenNote(last);
-    }
-
     private void OnSidebarToggled(bool isOpen)
     {
         _sidebarOpen = isOpen;
@@ -1516,8 +1457,6 @@ public partial class MainWindow : Window
             SettingsSidebar.IsVisible = isOpen;
         else if (_activeModule == "profile")
             ProfileSidebar.IsVisible = isOpen;
-        else if (_activeModule == "notes")
-            NotesSidebar.IsVisible = isOpen;
         else // extensions
             ExtensionsSidebar.IsVisible = isOpen;
 

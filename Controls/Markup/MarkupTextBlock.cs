@@ -71,7 +71,7 @@ internal sealed class MarkupTextBlock : SelectableTextBlock
     public MarkupTextBlock()
     {
         TextWrapping   = TextWrapping.Wrap;
-        // Одна высота на ВСЕ строки, включая заголовки, — так же, как в редакторе заметок.
+        // Единая высота всех строк, включая заголовки.
         LineHeight     = MarkupTheme.LineHeight;
         // Кисть выделения зарегистрирована БЕЗ значения по умолчанию: не задать — подсветки
         // не будет вовсе.

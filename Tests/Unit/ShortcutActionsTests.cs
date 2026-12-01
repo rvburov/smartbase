@@ -76,10 +76,10 @@ public sealed class ShortcutActionsTests
     {
         // Delete значит разное в таблице, календаре и боковой панели — это не конфликт.
         Assert.False(ShortcutActions.ContextsOverlap(ShortcutContext.Table, ShortcutContext.Calendar));
-        Assert.False(ShortcutActions.ContextsOverlap(ShortcutContext.Sidebar, ShortcutContext.Notes));
+        Assert.False(ShortcutActions.ContextsOverlap(ShortcutContext.Sidebar, ShortcutContext.Tasks));
         Assert.True(ShortcutActions.ContextsOverlap(ShortcutContext.Table, ShortcutContext.Table));
-        Assert.True(ShortcutActions.ContextsOverlap(ShortcutContext.Global, ShortcutContext.Notes));
-        Assert.True(ShortcutActions.ContextsOverlap(ShortcutContext.Notes, ShortcutContext.Global));
+        Assert.True(ShortcutActions.ContextsOverlap(ShortcutContext.Global, ShortcutContext.Tasks));
+        Assert.True(ShortcutActions.ContextsOverlap(ShortcutContext.Tasks, ShortcutContext.Global));
         // Клавиши окон и полей — своя зона: Ctrl+C в текстовом поле не мешает Ctrl+C таблицы.
         Assert.False(ShortcutActions.ContextsOverlap(ShortcutContext.Windows, ShortcutContext.Table));
     }

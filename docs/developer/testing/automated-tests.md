@@ -141,7 +141,7 @@ job `postgres` (фильтр `PgProviderTests|PgCreateDatabaseTests|PgBulkWriteT
 
 - **Регистр.** Файловая система Linux различает регистр, и `StringComparison.Ordinal` для
   тождества путей там верен. Но признак формата — не тождество: расширение файла сравнивается
-  без учета регистра на любой ОС (`VaultRules.IsMarkdown`).
+  без учета регистра на любой ОС.
 - **UNC-путь.** `Path.GetFullPath` на Linux и macOS не знает записи `\\server\share`: обратный
   слеш там обычный знак имени, и к строке приклеивается текущая папка. UNC распознается по сырой
   строке до нормализации (`NetworkPath.IsUnc`).

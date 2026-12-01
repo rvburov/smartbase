@@ -1,84 +1,16 @@
 using System.Collections.Concurrent;
-using System.Text;
-using SmartBase.Core.Notes;
 using SmartBase.Database;
-using SmartBase.Views.Notes;
 
 namespace SmartBase.Tests.Integration;
 
 /// <summary>
-/// Личные файлы и app.db принадлежат отдельным пользователям. Проверяем параллельный
-/// ввод/файловые действия, не приписывая глобальному AppSettings несколько хранилищ сразу.
-/// Системная корзина и ее нативный интерфейс восстановления этим набором не имитируются.
+/// Личные app.db принадлежат отдельным пользователям. Проверяем параллельную запись настроек,
+/// не приписывая глобальному AppSettings несколько хранилищ сразу.
 /// </summary>
 public sealed class ConcurrentPersonalFilesTests
 {
     [Fact]
-    public void Independent_vaults_keep_content_encoding_and_paths_through_parallel_file_actions()
-    {
-        using var root = new TempDir();
-        RunUsers(32, 32, client =>
-        {
-            var home = Success(VaultOperations.CreateFolder(root.Path, $"Участник {client:D4}"));
-            CheckFileLifecycle(home, client);
-        });
-        Assert.Equal(32, Directory.GetFiles(root.Path, "План.md", SearchOption.AllDirectories).Length);
-        Assert.Empty(Directory.GetFiles(root.Path, "*.sbtmp", SearchOption.AllDirectories));
-        Assert.Empty(Directory.GetFiles(root.Path, "*.sbren", SearchOption.AllDirectories));
-    }
-
-    [Fact]
-    public void Parallel_creators_of_one_note_have_one_winner_and_never_overwrite_existing_content()
-    {
-        using var root = new TempDir();
-        var results = new VaultResult[32];
-        RunUsers(results.Length, results.Length, client => results[client] = VaultOperations.CreateNote(root.Path, "Общая"));
-        var created = Assert.Single(results.Where(r => r.Ok));
-        Assert.All(results.Where(r => !r.Ok), r => Assert.False(string.IsNullOrEmpty(r.Error)));
-        Assert.Equal(1, Directory.GetFiles(root.Path, "*.md").Length);
-        Assert.Equal(0, new FileInfo(created.Path!).Length);
-
-        const string preserved = "Чужой текст должен сохраниться полностью";
-        Success(VaultOperations.WriteNoteAtomic(created.Path!, preserved, false, "\n"));
-        RunUsers(results.Length, results.Length, client => results[client] = VaultOperations.CreateNote(root.Path, "Общая"));
-        Assert.All(results, r => Assert.False(r.Ok));
-        Assert.Equal(preserved, File.ReadAllText(created.Path!));
-    }
-
-    [Fact]
-    public void Parallel_note_conflicts_keep_both_external_and_unsaved_versions()
-    {
-        using var root = new TempDir();
-        RunUsers(32, 32, client =>
-        {
-            var home = Success(VaultOperations.CreateFolder(root.Path, $"Участник {client:D4}"));
-            var path = Success(VaultOperations.CreateNote(home, "Открытая"));
-            Success(VaultOperations.WriteNoteAtomic(path, "Исходная", false, "\n"));
-            var opened = VaultOperations.ReadNote(path);
-            Assert.Null(opened.Error);
-            Assert.NotNull(opened.Content);
-            var external = $"Внешняя правка другого редактора {client}, более длинная";
-            Success(VaultOperations.WriteNoteAtomic(path, external, false, "\n"));
-            Assert.True(NoteAutosave.ChangedOutside(opened.Content!.Snapshot, VaultOperations.Snapshot(path)));
-
-            // Тот же безопасный путь, что при выборе «Сохранить копию» в редакторе.
-            var name = NoteAutosave.ConflictName(Path.GetFileName(path), new DateTime(2026, 11, 1, 12, 0, 0));
-            var copy = Success(VaultOperations.CreateNote(home, name));
-            var mine = $"Несохраненный текст участника {client}";
-            Success(VaultOperations.WriteNoteAtomic(copy, mine, opened.Content.Bom, opened.Content.NewLine));
-            Assert.Equal(external, File.ReadAllText(path));
-            Assert.Equal(mine, File.ReadAllText(copy));
-            Assert.NotEqual(path, copy);
-            Assert.Equal(2, Directory.GetFiles(home, "*.md").Length);
-
-            Success(VaultOperations.DeletePermanently(path, isFolder: false));
-            Assert.True(NoteAutosave.ChangedOutside(opened.Content.Snapshot, VaultOperations.Snapshot(path)));
-            Assert.Equal(mine, File.ReadAllText(copy));
-        });
-    }
-
-    [Fact]
-    public void Thousand_independent_personal_stores_roundtrip_settings_and_notes_without_static_store_races()
+    public void Thousand_independent_personal_stores_roundtrip_settings_without_static_store_races()
     {
         using var root = new TempDir();
         try
@@ -87,7 +19,7 @@ public sealed class ConcurrentPersonalFilesTests
             // работниками. Личные настройки не являются общей многопользовательской БД.
             RunUsers(1000, 8, client =>
             {
-                var home = Success(VaultOperations.CreateFolder(root.Path, $"Участник {client:D4}"));
+                var home = Directory.CreateDirectory(Path.Combine(root.Path, $"Участник {client:D4}")).FullName;
                 var source = Path.Combine(home, "database.db");
                 var system = Path.Combine(home, "app.db");
                 var first = $"Имя {client}";
@@ -125,10 +57,8 @@ public sealed class ConcurrentPersonalFilesTests
                     using var key = SqliteGate.NewConnection($"Data Source={system}");
                     SqliteGate.ClearPool(key);
                 }
-                CheckFileLifecycle(home, client);
             });
             Assert.Equal(1000, Directory.GetFiles(root.Path, "app.db", SearchOption.AllDirectories).Length);
-            Assert.Equal(1000, Directory.GetFiles(root.Path, "План.md", SearchOption.AllDirectories).Length);
             Assert.Empty(Directory.GetFiles(root.Path, "*.sbtmp", SearchOption.AllDirectories));
         }
         finally
@@ -137,45 +67,6 @@ public sealed class ConcurrentPersonalFilesTests
             // pooled SQLite-хендлы на Windows могут еще удерживать app.db открытыми.
             SqliteGate.ClearAllPools();
         }
-    }
-
-    private static void CheckFileLifecycle(string home, int client)
-    {
-        var work = Success(VaultOperations.CreateFolder(home, "Работа"));
-        var archive = Success(VaultOperations.CreateFolder(home, "Архив"));
-        var note = Success(VaultOperations.CreateNote(work, "Черновик"));
-        var text = $"# Участник {client:D4}\nПервая строка\nВторая строка: уникальное содержимое {client}";
-        Success(VaultOperations.WriteNoteAtomic(note, text, bom: true, newLine: "\r\n"));
-        var read = VaultOperations.ReadNote(note);
-        Assert.Null(read.Error);
-        Assert.NotNull(read.Content);
-        Assert.Equal(text, read.Content!.Text);
-        Assert.True(read.Content.Bom);
-        Assert.Equal("\r\n", read.Content.NewLine);
-        Assert.False(NoteAutosave.ChangedOutside(read.Content.Snapshot, VaultOperations.Snapshot(note)));
-
-        var renamed = Success(VaultOperations.Rename(note, "План", isFolder: false));
-        Assert.False(File.Exists(note));
-        var duplicate = Success(VaultOperations.Duplicate(renamed, isFolder: false));
-        var moved = Success(VaultOperations.Move(renamed, archive, isFolder: false));
-        Assert.False(File.Exists(renamed));
-        Assert.Equal(File.ReadAllBytes(duplicate), File.ReadAllBytes(moved));
-        var renamedFolder = Success(VaultOperations.Rename(archive, "Завершено", isFolder: true));
-        var final = Path.Combine(renamedFolder, "План.md");
-        Assert.False(Directory.Exists(archive));
-        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
-        var bytes = encoding.GetPreamble().Concat(encoding.GetBytes(text.Replace("\n", "\r\n"))).ToArray();
-        Assert.Equal(bytes, File.ReadAllBytes(final));
-        Success(VaultOperations.DeletePermanently(duplicate, isFolder: false));
-        Assert.False(File.Exists(duplicate));
-        Assert.Equal(1, Directory.GetFiles(home, "*.md", SearchOption.AllDirectories).Length);
-    }
-
-    private static string Success(VaultResult result)
-    {
-        Assert.True(result.Ok, result.Error);
-        Assert.NotNull(result.Path);
-        return result.Path!;
     }
 
     private static void RunUsers(int count, int workers, Action<int> action)

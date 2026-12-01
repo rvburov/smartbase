@@ -78,11 +78,11 @@ public sealed class ShortcutSettingsTests
     public void Reset_removes_the_key_and_brings_the_standard_back()
     {
         var store = Attach();
-        ShortcutSettings.SetGesture("notes.bold", G("Ctrl+Alt+B"));
-        ShortcutSettings.Reset("notes.bold");
+        ShortcutSettings.SetGesture("table.copy", G("Ctrl+Alt+C"));
+        ShortcutSettings.Reset("table.copy");
 
-        Assert.False(store.Has("shortcut.notes.bold"));
-        Assert.True(ShortcutSettings.Matches("notes.bold", Key.B, KeyModifiers.Control));
+        Assert.False(store.Has("shortcut.table.copy"));
+        Assert.True(ShortcutSettings.Matches("table.copy", Key.C, KeyModifiers.Control));
     }
 
     [Fact]
@@ -164,7 +164,7 @@ public sealed class ShortcutSettingsTests
         // Delete в боковой панели не мешает Delete в таблице.
         Assert.Null(ShortcutSettings.ConflictOf(G("Delete"), "calendar.deleteSelection"));
         // А глобальное действие сталкивается с любым блоком.
-        Assert.Equal("notes.bold", ShortcutSettings.ConflictOf(G("Ctrl+B"), "app.quit")?.Id);
+        Assert.Equal("table.copy", ShortcutSettings.ConflictOf(G("Ctrl+C"), "app.quit")?.Id);
     }
 
     [Fact]

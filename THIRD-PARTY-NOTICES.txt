@@ -8,7 +8,7 @@ THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 об уведомлении и должен распространяться вместе с приложением.
 
 Перечень построен по фактическому графу зависимостей сборки (runtime-граф
-проекта SmartBase: 95 пакетов, поставляемых с приложением). Тестовые
+проекта SmartBase: 94 пакета, поставляемых с приложением). Тестовые
 зависимости в него не входят, поскольку не распространяются.
 
 Полные тексты лицензий приведены в конце файла.
@@ -71,13 +71,11 @@ THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 по данным репозитория разработчика: Avalonia.BuildServices 0.0.29
 (AvaloniaUI, MIT).
 
-### MIT — компонентов: 77
+### MIT — компонентов: 76
 
   Avalonia 11.2.3
       Copyright 2013-2024 © The AvaloniaUI Project
       https://avaloniaui.net/
-  Avalonia.AvaloniaEdit 11.0.0
-      Авторы: AvaloniaEdit
   Avalonia.Controls.DataGrid 11.2.3
       Copyright 2013-2024 © The AvaloniaUI Project
       https://avaloniaui.net/

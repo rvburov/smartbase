@@ -69,16 +69,16 @@ public sealed class DbShortcutSettingsTests
 
             Assert.Empty(AppSettings.LoadShortcuts());
 
-            ShortcutSettings.SetGesture("notes.bold", G("Ctrl+Alt+B"));
+            ShortcutSettings.SetGesture("table.copy", G("Ctrl+Alt+C"));
             var saved = AppSettings.LoadShortcuts();
-            Assert.Equal(("notes.bold", "Ctrl+Alt+B"), Assert.Single(saved));
+            Assert.Equal(("table.copy", "Ctrl+Alt+C"), Assert.Single(saved));
 
             // Назначение стандартного жеста — это сброс: строки в базе не остается.
-            ShortcutSettings.SetGesture("notes.bold", G("Ctrl+B"));
+            ShortcutSettings.SetGesture("table.copy", G("Ctrl+C"));
             Assert.Empty(AppSettings.LoadShortcuts());
 
-            ShortcutSettings.SetGesture("notes.bold", G("Ctrl+Alt+B"));
-            ShortcutSettings.Reset("notes.bold");
+            ShortcutSettings.SetGesture("table.copy", G("Ctrl+Alt+C"));
+            ShortcutSettings.Reset("table.copy");
             Assert.Empty(AppSettings.LoadShortcuts());
         }
         finally
@@ -111,4 +111,49 @@ public sealed class DbShortcutSettingsTests
             Cleanup(dir, appDb, dataDb);
         }
     }
+
+    [Fact]
+    public void Archived_note_settings_survive_startup_cleanup_and_reopening()
+    {
+        var (dir, appDb, dataDb) = TempPaths();
+        var archived = new Dictionary<string, string>
+        {
+            ["startupModule"] = "notes",
+            ["notesVault"] = Path.Combine(dir, "vault-that-is-not-opened"),
+            ["notesLastFile"] = "Папка/План.md",
+            ["notesViewMode"] = "preview",
+            ["notesSort"] = "desc",
+            ["shortcut.notes.save"] = "Ctrl+Alt+S",
+            ["shortcut.notesTree.rename"] = "Ctrl+Alt+F2",
+        };
+        try
+        {
+            using (var registry = DatabaseRegistry.Open(dataDb, appDb))
+            {
+                AppSettings.AttachStore(registry);
+                foreach (var (key, value) in archived) registry.Set(key, value);
+                registry.Set("shortcut.table.fromOldVersion", "Ctrl+J");
+                var removed = AppSettings.RemoveOrphanShortcutSettings(
+                    ShortcutActions.All.Where(action => action.Rebindable).Select(action => action.Id));
+                Assert.Equal(1, removed);
+                ShortcutSettings.Init();
+                Assert.Equal(AppSettings.StartupModuleDefault, AppSettings.LoadStartupModule());
+                Assert.False(ShortcutSettings.IsCustomized("notes.save"));
+                Assert.False(ShortcutSettings.IsCustomized("notesTree.rename"));
+            }
+            using (var reopened = DatabaseRegistry.Open(dataDb, appDb))
+            {
+                foreach (var (key, value) in archived) Assert.Equal(value, reopened.Get(key));
+                Assert.Null(reopened.Get("shortcut.table.fromOldVersion"));
+                Assert.False(Directory.Exists(archived["notesVault"]));
+            }
+        }
+        finally
+        {
+            AppSettings.AttachStore(new FakeSettingsDatabase());
+            ShortcutSettings.Init();
+            Cleanup(dir, appDb, dataDb);
+        }
+    }
+
 }

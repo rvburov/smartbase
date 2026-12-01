@@ -76,48 +76,12 @@ public sealed class ScrollingConventionTests
                     "(docs/developer/ui/scrolling.md):\n" + string.Join('\n', offenders));
     }
 
-    /// <summary>
-    /// Markdown ставится только виджетом <c>AppMarkdown</c>. Отследить это по разметке нельзя —
-    /// «показал markdown руками» выглядит как обычный <c>TextBlock</c>. Зато можно отследить
-    /// второй ДВИЖОК: разбор в приложении собирается ровно в двух местах — показ
-    /// (<c>Controls/Widgets/AppMarkdown</c>) и живое оформление в заметках
-    /// (<c>Core/Notes/NoteMarkupScanner</c>). Третий конвейер означает третий набор
-    /// поддержанной разметки.
-    /// </summary>
+    /// <summary>Общий показ разметки использует единственный конвейер Markdig.</summary>
     [Fact]
-    public void Markdown_is_parsed_in_exactly_two_places()
+    public void Markdown_is_parsed_only_by_the_shared_renderer()
     {
         var found = PipelineFiles(RepoRoot()).Keys.Order().ToArray();
-
-        Assert.Equal(
-            ["Controls/Widgets/AppMarkdown.cs", "Core/Notes/NoteMarkupScanner.cs"],
-            found);
-    }
-
-    /// <summary>
-    /// Набор расширений у обоих конвейеров одинаков. Движок теперь один на «Просмотр» и
-    /// «Динамический просмотр», и единственный способ их развести — включить расширение в одном
-    /// месте и забыть в другом: разметка окажется оформленной в готовом виде и сырой по ходу
-    /// набора (docs/developer/ui/markdown.md).
-    /// </summary>
-    [Fact]
-    public void Both_parsers_enable_the_same_extensions()
-    {
-        // Точные смещения узлов нужны только живому оформлению — на набор разметки они не влияют.
-        string[] allowedApart = ["UsePreciseSourceLocation"];
-
-        var sets = PipelineFiles(RepoRoot())
-            .ToDictionary(p => p.Key,
-                          p => Regex.Matches(p.Value, @"\.(Use[A-Za-z]+)\s*\(")
-                                    .Select(m => m.Groups[1].Value)
-                                    .Except(allowedApart)
-                                    .ToHashSet(StringComparer.Ordinal));
-
-        var apart = sets.Values.Aggregate((a, b) => [.. a.Except(b), .. b.Except(a)]);
-
-        Assert.True(apart.Count == 0,
-                    "Наборы расширений markdown разошлись — «Просмотр» и «Динамический просмотр» "
-                    + "начнут показывать разное:\n" + string.Join(", ", apart));
+        Assert.Equal(["Controls/Widgets/AppMarkdown.cs"], found);
     }
 
     /// <summary>Файлы, где собирается конвейер Markdig, — путь от корня и содержимое.</summary>
