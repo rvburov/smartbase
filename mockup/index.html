@@ -4,21 +4,55 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="description" content="Система дизайна SmartBase: оформление, компоненты, окна и кликабельные макеты приложения.">
-  <title>SmartBase — система дизайна</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23007AFF'/%3E%3Cpath d='M8 11h16M8 16h16M8 21h16M12 8v16' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="styles/tokens.css">
-  <link rel="stylesheet" href="styles/base.css">
-  <link rel="stylesheet" href="styles/catalog.css">
-  <link rel="stylesheet" href="styles/dialogs.css">
-  <link rel="stylesheet" href="styles/screens.css">
-  <script type="module" src="js/app.js"></script>
+  <meta name="description" content="Каталог настоящих кадров интерфейса SmartBase, полученных из контролов приложения Avalonia.">
+  <title>Кадры интерфейса SmartBase</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='5' width='26' height='22' rx='2' fill='none' stroke='%23444' stroke-width='2'/%3E%3Cpath d='M8 21l6-7 4 4 3-3 4 6' fill='none' stroke='%23444' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles/base.css">
+  <script src="./js/app.js" defer></script>
 </head>
-<body>
-  <a class="skip-link" href="#main">Перейти к содержимому</a>
-  <div id="app"></div>
-  <div id="modal-root"></div>
-  <div id="toast-root" aria-live="polite" aria-atomic="false"></div>
-  <noscript>Для просмотра кликабельных макетов включите JavaScript в браузере.</noscript>
+<body data-zoom="fit">
+  <a class="skip-link" href="#main">Перейти к кадрам</a>
+  <header class="viewer-header">
+    <div>
+      <p class="viewer-title">Кадры интерфейса SmartBase</p>
+      <p class="viewer-subtitle">Настоящие окна и контролы приложения</p>
+    </div>
+    <a class="readme-link" href="https://github.com/rvburov/smartbase/tree/main/mockup" target="_blank" rel="noopener noreferrer">Описание каталога ↗</a>
+  </header>
+  <section class="capture-context" id="capture-context" aria-label="Условия захвата" hidden></section>
+  <div class="viewer-layout">
+    <aside class="viewer-sidebar">
+      <nav id="category-nav" aria-label="Категории кадров"></nav>
+      <details class="capture-details" id="capture-details" hidden>
+        <summary>Данные экспорта</summary>
+        <dl id="capture-metadata"></dl>
+      </details>
+      <p class="viewer-help">«100%» показывает PNG в его исходном размере: один пиксель изображения равен одному CSS-пикселю.</p>
+    </aside>
+    <main id="main" tabindex="-1">
+      <div class="gallery-toolbar">
+        <div><h1 id="page-title">Загрузка кадров</h1><p id="result-count" aria-live="polite">Читаем манифест экспорта…</p></div>
+        <div class="gallery-tools">
+          <label class="search-field"><span class="visually-hidden">Поиск кадров</span><input id="frame-search" type="search" placeholder="Название или исходник" aria-label="Поиск кадров" autocomplete="off" disabled><kbd aria-hidden="true">Ctrl K</kbd></label>
+          <div class="zoom-control" role="group" aria-label="Размер изображений">
+            <button id="zoom-fit" type="button" data-zoom-mode="fit" aria-pressed="true" disabled>По размеру</button>
+            <button id="zoom-actual" type="button" data-zoom-mode="actual" aria-pressed="false" disabled>100%</button>
+          </div>
+        </div>
+      </div>
+      <p class="gallery-description" id="gallery-description"></p>
+      <div id="load-error" class="load-error" role="alert" hidden></div>
+      <div id="gallery" class="frame-gallery" aria-label="Кадры интерфейса"></div>
+      <div class="empty-result" id="empty-result" hidden><h2>Кадры не найдены</h2><p>Измените запрос или выберите другую категорию.</p><button id="clear-search" type="button">Очистить поиск</button></div>
+    </main>
+  </div>
+  <dialog id="image-dialog" aria-labelledby="image-title" aria-describedby="image-description">
+    <header class="image-dialog-header"><div><p class="viewer-subtitle">Просмотр кадра</p><h2 id="image-title"></h2></div><button id="close-image" type="button" aria-label="Закрыть просмотр">Закрыть <span aria-hidden="true">×</span></button></header>
+    <div class="image-dialog-tools"><p id="image-description"></p><div class="zoom-control" role="group" aria-label="Размер открытого кадра"><button type="button" data-zoom-mode="fit" aria-pressed="true">По размеру</button><button type="button" data-zoom-mode="actual" aria-pressed="false">100%</button></div></div>
+    <div class="large-image-viewport" id="large-image-viewport"><img id="large-image" alt=""></div>
+    <footer class="image-dialog-footer"><div class="image-source"><span>Исходник</span><span id="image-source"></span></div><div class="image-navigation"><button id="previous-image" type="button" aria-label="Предыдущий кадр">←</button><span id="image-position"></span><button id="next-image" type="button" aria-label="Следующий кадр">→</button><a id="download-image" download>Скачать PNG</a></div></footer>
+    <p class="image-note" id="image-note" hidden></p>
+  </dialog>
+  <noscript>Для навигации по каталогу включите JavaScript. Исходные кадры PNG находятся в папке native/.</noscript>
 </body>
 </html>

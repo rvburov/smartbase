@@ -3,11 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Кликабельный каталог системы дизайна SmartBase",
+  "description": "Каталог снимков настоящего интерфейса SmartBase",
   "scripts": {
     "test": "playwright test",
-    "test:ui": "playwright test --ui",
-    "tokens:check": "python3 scripts/sync-tokens.py --check"
+    "test:ui": "playwright test --ui"
   },
   "devDependencies": {
     "@playwright/test": "1.58.2"

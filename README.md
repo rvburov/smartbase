@@ -273,18 +273,23 @@ dotnet run -c Release --project Tests/MultiProcess -- <режим>    # мног
 PostgreSQL (до 1000 сессий), критерии успеха и ограничения стенда —
 [concurrency.md](docs/developer/testing/concurrency.md).
 
-### Каталог интерфейса в браузере
+### Каталог настоящего интерфейса
 
-Отдельная галерея [mockup/](mockup/README.md) показывает текущие цвета, шрифты, компоненты,
-состояния, окна и шесть разделов на демонстрационных данных. Из корня репозитория:
+[Каталог](mockup/README.md) показывает PNG-снимки настоящих классов Avalonia, а в браузере
+позволяет выбрать снимок и его масштаб. Прежняя ручная HTML-реконструкция удалена.
+Захват на Linux и macOS из корня репозитория:
 
 ```bash
+dotnet run -c Debug --project Tests/UiCatalog -f net10.0 -- --out mockup/native
 python3 -m http.server 3000 --bind 127.0.0.1 --directory mockup
 ```
 
-Откройте `http://127.0.0.1:3000/#/overview`. Для просмотра не нужна сборка программы.
-Экспорт токенов, браузерные проверки и границы соответствия Avalonia описаны в
-[дизайн-системе](docs/developer/ui/design-system.md).
+На Windows сохраните `-c Debug` и используйте `-f net10.0-windows10.0.17763`. Генерация
+в `Release` запрещена: этот путь инициализации включает миграцию старой пользовательской
+папки данных. Просмотр —
+`http://127.0.0.1:3000/`. Снимки клиентской области содержат источник, SHA-256 и параметры
+среды; Linux-набор не обещает совпадения со шрифтами и рамкой окна Windows.
+Команда упаковки в один HTML и подробности — в [README каталога](mockup/README.md).
 
 ### Сборка готового бинарника для раздачи
 
@@ -456,7 +461,7 @@ SmartBase/
 ├── Tests/                      # Unit, Integration (xUnit), Extensions/* + ExtensionsShared
 │                               #   плюс Benchmarks, DbGenerator, MultiProcess и стенды без экрана
 │                               #   (GridProto, RecordPage, Sections…, см. Tests/README.md)
-├── mockup/                      # Браузерный каталог интерфейса: HTML/CSS/JS, экспорт AXAML-токенов, проверки
+├── mockup/                      # Просмотрщик настоящих Avalonia-снимков, манифест, упаковка в HTML
 │
 ├── docs/                       # developer/ (architecture, features, ui, guides, testing, qa-checklists), user/, ROADMAP (см. docs/README.md)
 │   └── assets/                 # Картинки документации: баннер README (светлый и темный)
