@@ -63,7 +63,7 @@
 
 ### UI ([developer/ui/](developer/ui/))
 
-- [design-system.md](developer/ui/design-system.md) — снимки настоящих классов Avalonia, проверяемый источник и среда захвата, браузерный просмотр и упаковка в HTML.
+- [design-system.md](developer/ui/design-system.md) — редактируемый HTML/CSS-макет, действующие экраны и окна, исходные ресурсы, CSS-правки и сохранение вариантов.
 - [widgets.md](developer/ui/widgets.md) · [dialogs.md](developer/ui/dialogs.md) · [theming.md](developer/ui/theming.md) · [scrolling.md](developer/ui/scrolling.md) · [markdown.md](developer/ui/markdown.md).
 
 ### Гайды ([developer/guides/](developer/guides/))

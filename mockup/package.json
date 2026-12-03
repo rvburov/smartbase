@@ -3,10 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Каталог снимков настоящего интерфейса SmartBase",
+  "description": "Редактируемый HTML/CSS-макет действующего интерфейса SmartBase",
   "scripts": {
-    "test": "playwright test",
-    "test:ui": "playwright test --ui"
+    "build": "python3 scripts/sync-tokens.py --check && python3 scripts/package-preview.py --bundle-only",
+    "test": "npm run build && playwright test",
+    "test:ui": "npm run build && playwright test --ui",
+    "tokens:check": "python3 scripts/sync-tokens.py --check"
   },
   "devDependencies": {
     "@playwright/test": "1.58.2"

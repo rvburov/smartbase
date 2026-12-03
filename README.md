@@ -273,23 +273,21 @@ dotnet run -c Release --project Tests/MultiProcess -- <режим>    # мног
 PostgreSQL (до 1000 сессий), критерии успеха и ограничения стенда —
 [concurrency.md](docs/developer/testing/concurrency.md).
 
-### Каталог настоящего интерфейса
+### Редактируемый макет интерфейса
 
-[Каталог](mockup/README.md) показывает PNG-снимки настоящих классов Avalonia, а в браузере
-позволяет выбрать снимок и его масштаб. Прежняя ручная HTML-реконструкция удалена.
-Захват на Linux и macOS из корня репозитория:
+Отдельный [HTML/CSS-макет](mockup/README.md) воспроизводит действующие экраны, окна,
+кнопки, поля и ресурсы оформления. Его элементы можно редактировать до переноса
+согласованных изменений в основной код. Самостоятельный файл из корня репозитория:
 
 ```bash
-dotnet run -c Debug --project Tests/UiCatalog -f net10.0 -- --out mockup/native
-python3 -m http.server 3000 --bind 127.0.0.1 --directory mockup
+python3 mockup/scripts/package-preview.py --output artifacts/mockup/SmartBase-html-mockup.html
 ```
 
-На Windows сохраните `-c Debug` и используйте `-f net10.0-windows10.0.17763`. Генерация
-в `Release` запрещена: этот путь инициализации включает миграцию старой пользовательской
-папки данных. Просмотр —
-`http://127.0.0.1:3000/`. Снимки клиентской области содержат источник, SHA-256 и параметры
-среды; Linux-набор не обещает совпадения со шрифтами и рамкой окна Windows.
-Команда упаковки в один HTML и подробности — в [README каталога](mockup/README.md).
+Откройте полученный HTML в браузере. CSS и JavaScript включены в файл, .NET и сервер
+для его просмотра не нужны. Редактор CSS и сохранение вариантов находятся вне области
+приложения. Макет использует вымышленные данные и не меняет рабочие базы и настройки.
+Источник ресурсов, проверка реальных мест вызова и границы соответствия Windows — в
+[описании макета](docs/developer/ui/design-system.md).
 
 ### Сборка готового бинарника для раздачи
 
@@ -461,7 +459,7 @@ SmartBase/
 ├── Tests/                      # Unit, Integration (xUnit), Extensions/* + ExtensionsShared
 │                               #   плюс Benchmarks, DbGenerator, MultiProcess и стенды без экрана
 │                               #   (GridProto, RecordPage, Sections…, см. Tests/README.md)
-├── mockup/                      # Просмотрщик настоящих Avalonia-снимков, манифест, упаковка в HTML
+├── mockup/                      # Редактируемый HTML/CSS-макет, исходные токены, упаковка в HTML
 │
 ├── docs/                       # developer/ (architecture, features, ui, guides, testing, qa-checklists), user/, ROADMAP (см. docs/README.md)
 │   └── assets/                 # Картинки документации: баннер README (светлый и темный)

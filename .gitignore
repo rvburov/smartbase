@@ -85,3 +85,5 @@ Tests/*.db
 /mockup/node_modules/
 /mockup/test-results/
 /mockup/playwright-report/
+/mockup/build/
+/mockup/scripts/__pycache__/

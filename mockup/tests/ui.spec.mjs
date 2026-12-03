@@ -1,203 +1,436 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tokens } from '../js/tokens.js';
+import { icons } from '../js/icons.js';
+import { dialogCatalog } from '../js/dialogs.js';
 
-// В тестах используются только PNG настоящего экспортера, собственных изображений-заглушек нет.
+// Редактируемый DOM: для этих проверок не нужны PNG и запуск Avalonia.
 const mockup = fileURLToPath(new URL('../', import.meta.url));
-const manifest = JSON.parse(readFileSync(path.join(mockup, 'native/manifest.json'), 'utf8'));
-if (manifest.schemaVersion !== 1 || !manifest.items?.length) throw new Error('Перед проверкой просмотрщика создайте native/manifest.json и PNG экспортером Tests/UiCatalog.');
-const categories = ['screens', 'windows', 'components', 'states'];
-const first = manifest.items[0];
 const repository = path.resolve(mockup, '..');
+const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const modules = ['constructor', 'calendar', 'tasks', 'extensions', 'profile', 'settings'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const groupItems = group => manifest.items.filter(item => item.group === group);
-const go = (page, route = 'screens') => page.goto(`/index.html#/${route}`);
-const card = (page, item) => page.locator(`.frame-card[data-frame-id="${item.id}"]`);
-const frameImage = (page, item) => card(page, item).locator('img');
-const loaded = async image => {
-  await image.scrollIntoViewIfNeeded();
-  await expect.poll(() => image.evaluate(element => element.complete && element.naturalWidth > 0)).toBe(true);
-};
+const runPython = (...args) => execFileSync(python, args, { encoding: 'utf8' });
+const go = (page, view = 'screen/constructor') => page.goto(`/index.html#/${view}`);
+const root = page => page.locator('#prototype-root');
+const stage = page => root(page).locator('.sb-stage');
+const dialog = page => root(page).locator('.sb-dialog');
+const control = (page, name) => dialog(page).locator(`[data-control="${name}"]`);
+async function choose(page, view) {
+  await page.locator('#view-picker').selectOption(view);
+  await expect(page.locator('#view-picker')).toHaveValue(view);
+  await expect.poll(() => new URL(page.url()).hash).toBe('#/' + view);
+}
+async function noRaster(scope) {
+  await expect(scope.locator('img,canvas,picture,iframe,object,embed,svg image,[data-native-frame]')).toHaveCount(0);
+  const backgrounds = await scope.evaluate(element => [element, ...element.querySelectorAll('*')].flatMap(node =>
+    ['', '::before', '::after'].flatMap(pseudo => {
+      const image = getComputedStyle(node, pseudo || null).backgroundImage;
+      return /data:image\/(?!svg\+xml)|\.(?:png|jpe?g|webp|gif|avif)(?:[?#"')]|$)/i.test(image) ? [image] : [];
+    })));
+  expect(backgrounds).toEqual([]);
+}
 
-test('манифест связан с настоящими исходниками и PNG через размеры и SHA-256', () => {
-  expect(manifest.sharedSources?.length).toBeGreaterThanOrEqual(8);
-  const sharedPaths = manifest.sharedSources.map(item => item.source);
-  for (const source of ['App.axaml', 'Assets/Styles/Colors.axaml', 'Assets/Styles/Controls.axaml', 'Assets/Styles/Typography.axaml', 'Assets/Styles/WindowMetrics.axaml', 'Assets/Styles/Icons.axaml']) expect(sharedPaths).toContain(source);
-  for (const item of manifest.sharedSources) {
-    expect(item.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(sha256(readFileSync(path.join(repository, item.source)))).toBe(item.sha256);
+test('ресурсы и SHA-256 соответствуют действующим AXAML', () => {
+  expect(tokens.values.FontSizeBase).toBe('12');
+  expect(tokens.values.FontWeightBold).toBe('SemiBold');
+  expect(tokens.fontWeights.find(item => item.key === 'FontWeightBold').cssValue).toBe('600');
+  expect(tokens.values.ControlHeightStandard).toBe('30');
+  expect(tokens.values.DialogWidthBase).toBe('520');
+  expect(tokens.values.DialogWidthCompact).toBe('420');
+  for (const [source, hash] of Object.entries(tokens.sourceHashes)) {
+    expect(hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(sha256(readFileSync(path.join(repository, source)))).toBe(hash);
   }
-  for (const item of manifest.items) {
-    expect(item.sourceSha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(sha256(readFileSync(path.join(repository, item.source)))).toBe(item.sourceSha256);
-    expect(item.className).toBeTruthy();
-    const png = readFileSync(path.resolve(mockup, 'native', item.image));
-    expect([...png.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([item.width, item.height]);
-  }
+  const generator = path.join(mockup, 'scripts/sync-tokens.py');
+  expect(sha256(readFileSync(generator))).toBe(tokens.metadata.generatorSha256);
+  expect(runPython(generator, '--check')).toContain('актуальны');
 });
 
-test('браузер декодирует все реальные PNG с указанными naturalWidth и naturalHeight', async ({ page }) => {
-  await go(page, 'all');
-  await expect(page.locator('.frame-card')).toHaveCount(manifest.items.length);
-  const actual = await page.locator('img[data-native-frame]').evaluateAll(async images => {
-    for (const image of images) image.loading = 'eager';
-    await Promise.all(images.map(image => image.decode()));
-    return images.map(image => ({ id: image.dataset.nativeFrame, width: image.naturalWidth, height: image.naturalHeight }));
-  });
-  expect(actual).toEqual(manifest.items.map(({ id, width, height }) => ({ id, width, height })));
+test('проверка актуальности отклоняет измененный AXAML в отдельной временной копии', () => {
+  const temporary = mkdtempSync(path.join(tmpdir(), 'smartbase-token-guard-'));
+  try {
+    for (const file of [...tokens.sources, 'mockup/scripts/sync-tokens.py', 'mockup/js/tokens.js', 'mockup/js/icons.js', 'mockup/styles/tokens.css']) {
+      const destination = path.join(temporary, file);
+      mkdirSync(path.dirname(destination), { recursive: true });
+      copyFileSync(path.join(repository, file), destination);
+    }
+    const generator = path.join(temporary, 'mockup/scripts/sync-tokens.py');
+    expect(runPython(generator, '--check')).toContain('актуальны');
+    const source = path.join(temporary, 'Assets/Styles/Colors.axaml');
+    const before = readFileSync(source, 'utf8');
+    const after = before.replace(/(<Color x:Key="ColorAccent">)[^<]+/, '$1#123456');
+    expect(after).not.toBe(before);
+    writeFileSync(source, after);
+    let failure;
+    try { runPython(generator, '--check'); } catch (error) { failure = error; }
+    expect(failure?.status).toBe(1);
+    expect(String(failure?.stderr)).toContain('Нужно обновить экспорт');
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 
-for (const group of categories) {
-  test(`категория ${group}: настоящие файлы, размеры и источники`, async ({ page }) => {
-    const items = groupItems(group);
-    expect(items.length).toBeGreaterThan(0);
-    await go(page, group);
-    await expect(page.locator(`[data-category="${group}"]`)).toHaveAttribute('aria-current', 'page');
-    await expect(page.locator('.frame-card')).toHaveCount(items.length);
-    const item = items[0];
-    const image = frameImage(page, item);
-    await loaded(image);
-    expect(await image.evaluate(element => [element.naturalWidth, element.naturalHeight])).toEqual([item.width, item.height]);
-    const ratio = await image.evaluate(element => {
-      const rect = element.getBoundingClientRect();
-      return Math.abs(rect.width / element.naturalWidth - rect.height / element.naturalHeight);
-    });
-    expect(ratio).toBeLessThan(.002);
-    await card(page, item).getByText('Исходник', { exact: true }).click();
-    await expect(card(page, item).locator('.source-path')).toContainText(item.source);
-    await expect(page.locator('#capture-context')).toContainText(manifest.platform);
-    await expect(page.locator('.sb-demo')).toHaveCount(0);
+test('формы связаны с существующими вызовами UI, неиспользуемого окна записи нет', () => {
+  expect(dialogCatalog.length).toBeGreaterThanOrEqual(13);
+  expect(new Set(dialogCatalog.map(item => item.id)).size).toBe(dialogCatalog.length);
+  expect(dialogCatalog.some(item => ['record-new', 'record-edit'].includes(item.id))).toBe(false);
+  for (const item of dialogCatalog) {
+    expect(readFileSync(path.join(repository, item.source), 'utf8')).toContain(item.className);
+    expect(readFileSync(path.join(repository, item.caller.replace(/:\d+$/, '')), 'utf8')).toContain(item.className);
+    expect(item.context.length).toBeGreaterThan(10);
+  }
+  expect(dialogCatalog.filter(item => item.className === 'RecordDialog').map(item => item.id)).toEqual(['calendar-record', 'calendar-record-edit']);
+});
+
+for (const module of modules) {
+  test(`раздел ${module}: DOM, источники и навигация панели разделов`, async ({ page }) => {
+    await go(page, `screen/${module}`);
+    await expect(page.locator('#view-picker')).toHaveValue(`screen/${module}`);
+    await expect(stage(page)).toBeVisible();
+    await expect(stage(page).locator('.sb-main')).toBeVisible();
+    await expect(stage(page).locator('.sb-sidebar')).toBeVisible();
+    await expect(stage(page)).toHaveAttribute('data-source', /(?:Views|Controls)\/.+\.axaml/);
+    const actualModules = await stage(page).locator('.sb-activity [data-module]').evaluateAll(elements => elements.map(element => element.dataset.module).sort());
+    expect(actualModules).toEqual([...modules].sort());
+    await noRaster(stage(page));
+    await stage(page).locator('.sb-activity [data-module="constructor"]').click();
+    await expect(page.locator('#view-picker')).toHaveValue('screen/constructor');
+    await stage(page).locator('.sb-activity [data-module="settings"]').click();
+    await expect(page.locator('#view-picker')).toHaveValue('screen/settings');
   });
 }
 
-test('все категории открываются без ошибок и внешних запросов', async ({ page }) => {
-  const errors = [];
-  const external = [];
+test('окно 1331×813, колонки 48+1+220 и навбар 56 не заменены произвольной сеткой', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await go(page);
+  await page.locator('#scale-picker').selectOption('1');
+  const actual = await stage(page).evaluate(element => {
+    const outer = element.getBoundingClientRect();
+    const box = selector => {
+      const bounds = element.querySelector(selector).getBoundingClientRect();
+      return { x: bounds.left - outer.left, y: bounds.top - outer.top, width: bounds.width, height: bounds.height };
+    };
+    return { width: outer.width, height: outer.height, activity: box('.sb-activity'), sidebar: box('.sb-sidebar'),
+      main: box('.sb-main'), navbar: box('.sb-screen-navbar'), fontSize: getComputedStyle(element).fontSize };
+  });
+  expect(actual.width).toBeCloseTo(1331, 0); expect(actual.height).toBeCloseTo(813, 0);
+  expect(actual.activity.width).toBeCloseTo(48, 0);
+  expect(actual.sidebar.x).toBeCloseTo(49, 0); expect(actual.sidebar.width).toBeCloseTo(220, 0);
+  expect(actual.main.x).toBeCloseTo(269, 0); expect(actual.main.y).toBeCloseTo(0, 0);
+  expect(actual.navbar.height).toBeCloseTo(56, 0); expect(actual.fontSize).toBe('12px');
+});
+
+test('SVG берет исходные геометрии ресурсов', async ({ page }) => {
+  await go(page);
+  const actual = await stage(page).locator('svg[data-icon-resource]').evaluateAll(elements => elements.map(element =>
+    ({ key: element.dataset.iconResource, path: element.querySelector('path')?.getAttribute('d') })));
+  expect(actual.length).toBeGreaterThan(5);
+  for (const item of actual) expect(item.path).toBe(icons[item.key]);
+  const navigationIcons = stage(page).locator('.sb-activity [data-module] svg');
+  await expect(navigationIcons).toHaveCount(6);
+  for (const element of await navigationIcons.all()) {
+    await expect(element).toHaveAttribute('width', tokens.values.IconSizeXLarge);
+    await expect(element.locator('path')).toHaveCSS('stroke-width', tokens.values.IconStrokeXLargeBold + 'px');
+  }
+});
+
+test('все экраны и формы открываются без растров, ошибок и внешних запросов', async ({ page }) => {
+  test.setTimeout(90000);
+  const errors = [], requests = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('response', response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
   page.on('request', request => {
     const url = new URL(request.url());
-    if (url.protocol !== 'data:' && url.origin !== 'http://127.0.0.1:3017') external.push(request.url());
+    if (/^https?:$/.test(url.protocol) && url.origin !== 'http://127.0.0.1:3017') requests.push(request.url());
+    if (url.pathname.includes('/native/')) requests.push(request.url());
+    if (!['GET', 'HEAD'].includes(request.method())) requests.push(request.method() + ' ' + request.url());
   });
-  for (const group of ['all', ...categories]) {
-    await go(page, group);
-    await expect(page.locator('main h1')).toBeVisible();
-    await expect(page.locator('#load-error')).toBeHidden();
-    await expect(page.locator('.frame-card')).toHaveCount(group === 'all' ? manifest.items.length : groupItems(group).length);
-  }
-  expect(errors).toEqual([]);
-  expect(external).toEqual([]);
-});
-
-test('поиск по кадрам, пустой результат и клавиатурное открытие', async ({ page }) => {
-  await go(page, 'all');
-  await page.keyboard.press('Control+k');
-  const search = page.getByRole('searchbox', { name: 'Поиск кадров' });
-  await expect(search).toBeFocused();
-  await search.fill('ТакогоКадраНет123456789');
-  await expect(page.locator('.frame-card')).toHaveCount(0);
-  await expect(page.locator('#empty-result')).toBeVisible();
-  await page.getByRole('button', { name: 'Очистить поиск' }).click();
-  await expect(page.locator('.frame-card')).toHaveCount(manifest.items.length);
-  await search.fill(first.id);
-  await expect(card(page, first)).toBeVisible();
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.locator('#image-title')).toHaveText(first.title);
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toBeHidden();
-});
-
-test('режим 100% сохраняет исходный размер PNG и внутреннюю прокрутку', async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 900 });
-  const largest = [...manifest.items].sort((a, b) => b.width - a.width)[0];
-  await go(page, largest.group);
-  const image = frameImage(page, largest);
-  await loaded(image);
-  await page.getByRole('button', { name: '100%', exact: true }).click();
-  await expect(page.locator('body')).toHaveAttribute('data-zoom', 'actual');
-  const actual = await image.evaluate(element => ({ width: element.getBoundingClientRect().width, natural: element.naturalWidth }));
-  expect(Math.abs(actual.width - actual.natural)).toBeLessThan(1);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-  await page.getByRole('button', { name: 'По размеру', exact: true }).click();
-  const fitted = await image.evaluate(element => ({ width: element.getBoundingClientRect().width, available: element.parentElement.clientWidth }));
-  expect(fitted.width).toBeLessThanOrEqual(fitted.available);
-});
-
-test('прямая ссылка на кадр, источник, стрелки, Escape и возврат фокуса', async ({ page }) => {
-  const group = categories.find(value => groupItems(value).length > 1);
-  const items = groupItems(group);
-  const item = items[0];
-  await go(page, `item/${encodeURIComponent(item.id)}`);
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible();
-  await loaded(page.locator('#large-image'));
-  await expect(page.locator('#image-title')).toHaveText(item.title);
-  await expect(page.locator('#image-source')).toContainText(item.source);
-  const source = page.locator('#image-source a');
-  if (/^[0-9a-f]{40}$/i.test(manifest.commit)) await expect(source).toHaveAttribute('href', new RegExp(`/blob/${manifest.commit}/`));
-  await page.keyboard.press('ArrowRight');
-  await expect(page.locator('#image-title')).toHaveText(items[1].title);
-  await page.keyboard.press('ArrowLeft');
-  await expect(page.locator('#image-title')).toHaveText(item.title);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  const trigger = card(page, item).getByRole('button', { name: `Открыть кадр: ${item.title}`, exact: true });
-  await trigger.click();
-  for (const key of ['Tab', 'Shift+Tab']) {
-    for (let index = 0; index < 12; index++) {
-      await page.keyboard.press(key);
-      expect(await dialog.evaluate(element => element.contains(document.activeElement))).toBe(true);
+  await go(page);
+  const views = await page.locator('#view-picker option').evaluateAll(options => options.map(option => option.value).filter(Boolean));
+  for (const id of ['foundation/colors', 'foundation/typography', 'foundation/components', 'foundation/states', 'foundation/icons']) expect(views).toContain(id);
+  for (const view of views) {
+    await choose(page, view);
+    await expect(root(page)).not.toBeEmpty();
+    await noRaster(root(page));
+    if (view.startsWith('dialog/')) {
+      await expect(dialog(page)).toHaveAttribute('data-dialog-id', view.slice(7));
+      await expect(dialog(page)).toHaveAttribute('data-caller', /\.cs:\d+$/);
     }
   }
-  await page.keyboard.press('Escape');
-  await expect(trigger).toBeFocused();
+  expect(views).not.toContain('dialog/record-new'); expect(views).not.toContain('dialog/record-edit');
+  expect(errors).toEqual([]); expect(requests).toEqual([]);
 });
 
-test('на узком экране исходные изображения не растягивают страницу', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  for (const group of categories) {
-    await go(page, group);
-    await expect(page.locator('main h1')).toBeVisible();
-    await loaded(page.locator('.frame-card img').first());
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+test('ширины типов окон равны 420, 520, 800 и 760 при 100%', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await go(page); await page.locator('#scale-picker').selectOption('1');
+  for (const [id, width] of [['confirm', 420], ['collection-edit', 520], ['task-edit', 520], ['display-properties', 800], ['display-records', 800], ['pdf-watermark', 760]]) {
+    await choose(page, `dialog/${id}`);
+    await expect(dialog(page)).toBeVisible();
+    await expect.poll(() => dialog(page).evaluate(element => element.getBoundingClientRect().width)).toBeCloseTo(width, 0);
   }
 });
 
-test('при отсутствии манифеста нет подмены кадров HTML-имитацией', async ({ page }) => {
-  await page.route('**/native/manifest.json', route => route.fulfill({ status: 404, body: 'Not found' }));
+test('семь видов календаря имеют разные структуры и соответствующие исходники', async ({ page }) => {
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await go(page, 'screen/calendar');
+  const bodies = [];
+  for (const [view, title, source, selector, count] of [
+    ['month', 'Месяц', 'MonthView', '.sb-month-cell', 42],
+    ['week', 'Неделя', 'WeekView', '.sb-week-column', 7],
+    ['schedule', 'Расписание', 'ListView', '.sb-extra-list-row', 1],
+    ['journal', 'Журнал', 'JournalView', '.sb-extra-journal-day', 7],
+    ['day', 'День', 'DayView', '.sb-extra-hour', 24],
+    ['year', 'Год', 'YearView', '.sb-extra-year-month', 12],
+    ['diagram', 'Диаграмма', 'DiagramView', '.sb-extra-diagram-group', 1],
+  ]) {
+    await choose(page, view === 'month' ? 'screen/calendar' : `screen/calendar-${view}`);
+    const body = stage(page).locator(`[data-calendar-view="${view}"]`);
+    await expect(body).toBeVisible();
+    await expect(stage(page).locator('[data-sb-calendar-view]')).toHaveValue(title);
+    await expect(stage(page).locator(`[data-source="Views/ConstructorDb/Calendar/${source}.axaml"]`)).toBeVisible();
+    await expect(body.locator(selector)).toHaveCount(count);
+    bodies.push(await body.innerHTML());
+  }
+  expect(new Set(bodies).size).toBe(7);
+  await choose(page, 'screen/calendar');
+  for (const [title, key] of [['Расписание', 'schedule'], ['Журнал', 'journal'], ['День', 'day'],
+    ['Неделя', 'week'], ['Месяц', 'month'], ['Журнал', 'journal'], ['Месяц', 'month']]) {
+    await stage(page).locator('[data-sb-calendar-view]').selectOption({ label: title });
+    await expect(stage(page).locator(`[data-calendar-view="${key}"]`)).toBeVisible();
+  }
+  expect(errors).toEqual([]);
+});
+
+test('двойной клик открывает редактирование ячейки, правка переживает расфокус', async ({ page }) => {
   await go(page);
-  await expect(page.locator('#load-error')).toBeVisible();
-  await expect(page.locator('#load-error')).toContainText('настоящие кадры');
-  await expect(page.locator('[data-native-frame]')).toHaveCount(0);
-  await expect(page.locator('.sb-demo')).toHaveCount(0);
+  const cell = stage(page).locator('input[data-cell="title"][data-id="1"]');
+  await expect(cell).toHaveAttribute('readonly', '');
+  await cell.dblclick();
+  await expect(cell).not.toHaveAttribute('readonly', '');
+  await cell.fill('Проверяемая правка ячейки'); await cell.press('Tab');
+  await expect(cell).toHaveValue('Проверяемая правка ячейки');
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor');
 });
 
-test('автономный HTML работает без HTTP и внешних ресурсов', async ({ page, context }) => {
-  const directory = mkdtempSync(path.join(tmpdir(), 'smartbase-native-preview-'));
-  const output = path.join(directory, 'SmartBase-UI.html');
-  try {
-    const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-    execFileSync(python, [path.join(mockup, 'scripts/package-preview.py'), '--output', output], { encoding: 'utf8' });
-    const requests = [];
-    page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
-    await context.setOffline(true);
-    await page.goto('about:blank#/all');
-    await page.setContent(readFileSync(output, 'utf8'));
-    await expect(page.locator('#load-error')).toBeHidden();
-    await expect(page.locator('.frame-card')).toHaveCount(manifest.items.length);
-    const image = frameImage(page, first);
-    await loaded(image);
-    await expect(image).toHaveAttribute('src', /^data:image\/png;base64,/);
-    expect(await image.evaluate(element => [element.naturalWidth, element.naturalHeight])).toEqual([first.width, first.height]);
-    expect(requests).toEqual([]);
-  } finally {
-    await context.setOffline(false);
-    rmSync(directory, { recursive: true, force: true });
+test('поля профиля редактируются, тумблер настроек переключается только в макете', async ({ page }) => {
+  await go(page, 'screen/profile');
+  const input = stage(page).locator('[data-profile-field="LastNameBox"]');
+  await input.fill('Демонстрационный'); await input.press('Tab');
+  await expect(input).toHaveValue('Демонстрационный');
+  await choose(page, 'screen/settings');
+  const checkbox = stage(page).locator('.sb-main input[type="checkbox"]:enabled').first();
+  const before = await checkbox.isChecked(); await checkbox.setChecked(!before);
+  await expect(checkbox).toBeChecked({ checked: !before });
+});
+
+test('панель записи открывается рядом с коллекцией и содержит редактируемое название', async ({ page }) => {
+  await go(page);
+  await stage(page).locator('[data-sb-action="open-record"][data-id="1"]').first().click();
+  const panel = stage(page).locator('.sb-record-pane');
+  await expect(panel).toBeVisible();
+  const title = panel.locator('[data-record-field="title"]');
+  await title.fill('Название в панели записи'); await title.press('Tab');
+  await expect(title).toHaveValue('Название в панели записи');
+});
+
+test('пустое название дает видимую ошибку, фокус и безопасный текстовый ввод', async ({ page }) => {
+  await go(page, 'dialog/create-item'); await dialog(page).locator('[type="submit"]').click();
+  await expect(dialog(page).locator('[data-error]')).toContainText('название коллекции');
+  await expect(control(page, 'NameBox')).toHaveAttribute('aria-invalid', 'true');
+  await expect(control(page, 'NameBox')).toBeFocused();
+  await control(page, 'NameBox').fill('<b>Рабочая коллекция & пример</b>');
+  await expect(control(page, 'NameBox')).toHaveValue('<b>Рабочая коллекция & пример</b>');
+  await expect(dialog(page).locator('[data-error]')).toBeHidden();
+  await expect(dialog(page).locator('b')).toHaveCount(0);
+});
+
+test('форма пароля проверяет повтор без сетевых операций', async ({ page }) => {
+  const requests = []; page.on('request', request => { if (!['GET', 'HEAD'].includes(request.method())) requests.push(request.url()); });
+  await go(page, 'dialog/password-set');
+  await control(page, 'PasswordBox').fill('fake-demo-password'); await control(page, 'RepeatBox').fill('different-demo-password');
+  await dialog(page).locator('[type="submit"]').click();
+  await expect(dialog(page).locator('[data-error]')).toContainText('Пароли не совпадают'); expect(requests).toEqual([]);
+});
+
+test('Без даты и Весь день меняют доступность настоящих полей формы', async ({ page }) => {
+  await go(page, 'dialog/task-edit'); await control(page, 'NoDateCheck').check();
+  await expect(dialog(page).locator('[data-date-section]:visible')).toHaveCount(0);
+  await expect(control(page, 'AllDayCheck')).toBeDisabled(); await expect(control(page, 'CollectionCombo')).toBeDisabled();
+  await control(page, 'NoDateCheck').uncheck();
+  await expect(dialog(page).locator('[data-date-section]:visible')).toHaveCount(2);
+  await control(page, 'AllDayCheck').check();
+  await expect(dialog(page).locator('[data-date-kind="time"]:visible')).toHaveCount(0);
+  await expect(control(page, 'CollectionCombo')).toBeEnabled();
+});
+
+test('режимы импорта и экспорта раскрывают соответствующие редактируемые поля', async ({ page }) => {
+  await go(page, 'dialog/import-standard'); await control(page, 'TypeCombo').selectOption({ label: 'Ручной (только Excel)' });
+  await expect(dialog(page).locator('[data-import-manual]')).toBeVisible();
+  await control(page, 'HeaderRowBox').fill('2'); await expect(control(page, 'HeaderRowBox')).toHaveValue('2');
+  await control(page, 'ModeCombo').selectOption({ label: 'Экспорт' });
+  await expect(dialog(page).locator('[data-export-fields]')).toBeVisible(); await expect(dialog(page).locator('[data-import-fields]')).toBeHidden();
+  await control(page, 'ExportTypeCombo').selectOption({ label: 'Ручная выгрузка Excel' });
+  await expect(dialog(page).locator('[data-export-manual]')).toBeVisible();
+});
+
+test('водяной знак принимает нули и отрицательный наклон, сохраняет компактную строку', async ({ page }) => {
+  await go(page, 'dialog/pdf-watermark'); await page.locator('#scale-picker').selectOption('1');
+  await expect(control(page, 'ModeCombo')).toHaveValue('Свободный текст');
+  await expect(control(page, 'PlacementCombo')).toHaveValue('Блоками по всей странице');
+  await control(page, 'TransparencyBox').fill('0'); await control(page, 'AngleBox').fill('0'); await control(page, 'AngleBox').press('Tab');
+  await expect(control(page, 'TransparencyBox')).toHaveValue('0'); await expect(control(page, 'AngleBox')).toHaveValue('0');
+  const first = await control(page, 'TransparencyBox').boundingBox(), second = await control(page, 'AngleBox').boundingBox();
+  expect(first.y).toBeCloseTo(second.y, 0); expect(first.x + first.width).toBeLessThan(second.x);
+  await control(page, 'AngleBox').fill('-35'); await expect(control(page, 'AngleBox')).toHaveValue('-35');
+  await control(page, 'ModeCombo').selectOption({ label: 'С записью в таблицу' });
+  await expect(dialog(page).locator('[data-pdf-journal]')).toBeVisible(); await expect(dialog(page).locator('[data-pdf-free]')).toBeHidden();
+  await control(page, 'PlacementCombo').selectOption({ label: 'По центру' }); await expect(dialog(page).locator('[data-pdf-gaps]')).toBeHidden();
+});
+
+test('модальная форма удерживает фокус, Escape возвращает его кнопке экрана', async ({ page }) => {
+  await go(page); const trigger = stage(page).locator('button[data-dialog]').first(); await expect(trigger).toBeVisible(); await trigger.click();
+  const modal = page.locator('#modal-layer [role="dialog"]'); await expect(modal).toBeVisible(); await noRaster(modal);
+  for (const key of ['Tab', 'Shift+Tab']) for (let index = 0; index < 10; index++) {
+    await page.keyboard.press(key); expect(await modal.evaluate(element => element.contains(document.activeElement))).toBe(true);
   }
+  await page.keyboard.press('Escape'); await expect(page.locator('#modal-layer')).toBeHidden(); await expect(trigger).toBeFocused();
+});
+
+test('редактор CSS применяет видимые правила, сохраняет их при навигации и сбрасывает', async ({ page }) => {
+  await go(page); const sidebar = stage(page).locator('.sb-sidebar');
+  const before = await sidebar.evaluate(element => getComputedStyle(element).backgroundColor);
+  await page.locator('#toggle-editor').click(); await expect(page.locator('#css-editor')).toBeVisible();
+  await expect(page.locator('#toggle-editor')).toHaveAttribute('aria-expanded', 'true');
+  await page.locator('#css-source').fill('.sb-sidebar { background-color: rgb(12, 34, 56) !important; }'); await page.locator('#apply-css').click();
+  await expect(sidebar).toHaveCSS('background-color', 'rgb(12, 34, 56)'); await choose(page, 'screen/tasks');
+  await expect(stage(page).locator('.sb-sidebar')).toHaveCSS('background-color', 'rgb(12, 34, 56)');
+  await page.locator('#reset-css').click(); await expect(page.locator('#css-source')).toHaveValue('');
+  await choose(page, 'screen/constructor'); await expect(sidebar).toHaveCSS('background-color', before);
+});
+
+test('подгонка на узком экране сохраняет сетку внутри доступной ширины', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const view of ['screen/constructor', 'screen/settings', 'dialog/pdf-watermark', 'dialog/display-properties']) {
+    await go(page, view); await expect(root(page)).not.toBeEmpty(); await expect(page.locator('#scale-picker')).toHaveValue('fit');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true); await noRaster(root(page));
+  }
+});
+
+test('самостоятельный HTML работает без HTTP и сохраняет редактируемый DOM', async ({ page, context }) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'smartbase-dom-package-'));
+  try {
+    const output = path.join(directory, 'SmartBase.html'); runPython(path.join(mockup, 'scripts/package-preview.py'), '--output', output);
+    const requests = []; page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
+    // Политика управляемого Chromium блокирует file://; тот же HTML разбирается
+    // браузером с about:blank при полностью отключенной сети.
+    await context.setOffline(true); await page.goto('about:blank#/screen/constructor'); await page.setContent(readFileSync(output, 'utf8'));
+    await expect(stage(page)).toBeVisible(); await expect(page.locator('script[src],link[rel="stylesheet"]')).toHaveCount(0); await noRaster(stage(page));
+    const cell = stage(page).locator('input[data-cell="title"][data-id="1"]'); await cell.dblclick(); await cell.fill('Правка автономного макета');
+    await expect(cell).toHaveValue('Правка автономного макета'); await choose(page, 'dialog/collection-edit');
+    await control(page, 'NameBox').fill('Автономная коллекция'); await expect(control(page, 'NameBox')).toHaveValue('Автономная коллекция'); expect(requests).toEqual([]);
+  } finally { await context.setOffline(false); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('Сохранить HTML включает текущий экран и CSS, самостоятельный DOM работает без HTTP', async ({ page, context }) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'smartbase-dom-download-'));
+  try {
+    await go(page, 'dialog/collection-edit'); await page.locator('#toggle-editor').click();
+    await page.locator('#css-source').fill('.sb-dialog { background-color: rgb(231, 239, 253) !important; }'); await page.locator('#apply-css').click();
+    await expect(dialog(page)).toHaveCSS('background-color', 'rgb(231, 239, 253)');
+    const pending = page.waitForEvent('download'); await page.locator('#export-prototype').click(); const download = await pending;
+    const output = path.join(directory, 'Export.html'); await download.saveAs(output);
+    const requests = []; page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
+    await context.setOffline(true); await page.goto('about:blank'); await page.setContent(readFileSync(output, 'utf8'));
+    await expect(page.locator('body')).toHaveAttribute('data-initial-view', 'dialog/collection-edit');
+    await expect(page.locator('#view-picker')).toHaveValue('dialog/collection-edit'); await expect(dialog(page)).toHaveCSS('background-color', 'rgb(231, 239, 253)');
+    await expect(page.locator('script[src],link[rel="stylesheet"]')).toHaveCount(0); await noRaster(dialog(page));
+    await control(page, 'NameBox').fill('Изменено после экспорта'); await expect(control(page, 'NameBox')).toHaveValue('Изменено после экспорта'); expect(requests).toEqual([]);
+  } finally { await context.setOffline(false); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('экспорт сохраняет обычные правки и нули, исключает пароли и свободный текст PDF', async ({ page, context }) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'smartbase-dom-edits-'));
+  const title = 'Измененная коллекция перед сохранением';
+  const password = 'SECRET-CATALOG-ONLY-83K2';
+  const watermark = 'VOLATILE-PDF-TEXT-94M3';
+  try {
+    await go(page, 'dialog/collection-edit');
+    await control(page, 'NameBox').fill(title);
+    await choose(page, 'dialog/password-set');
+    await control(page, 'PasswordBox').fill(password); await control(page, 'RepeatBox').fill(password);
+    await choose(page, 'dialog/pdf-watermark');
+    await control(page, 'FreeTextBox').fill(watermark);
+    await control(page, 'TransparencyBox').fill('50'); await control(page, 'AngleBox').fill('0');
+    await choose(page, 'dialog/collection-edit'); await expect(control(page, 'NameBox')).toHaveValue(title);
+    const pending = page.waitForEvent('download'); await page.locator('#export-prototype').click();
+    const output = path.join(directory, 'Edited.html'); await (await pending).saveAs(output);
+    const html = readFileSync(output, 'utf8');
+    expect(html.includes(password), 'Пароль не должен попадать в сохраненный HTML').toBe(false);
+    expect(html.includes(watermark), 'Свободный текст PDF не должен попадать в сохраненный HTML').toBe(false);
+    const requests = []; page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
+    await context.setOffline(true); await page.goto('about:blank'); await page.setContent(html);
+    await expect(control(page, 'NameBox')).toHaveValue(title);
+    const edits = await page.locator('#prototype-edits').textContent();
+    const fields = Object.values(JSON.parse(edits)).flat();
+    expect(fields.every(field => field.type !== 'password' && !field.key.includes('FreeTextBox'))).toBe(true);
+    await choose(page, 'dialog/pdf-watermark');
+    await expect(control(page, 'TransparencyBox')).toHaveValue('50'); await expect(control(page, 'AngleBox')).toHaveValue('0');
+    await expect(control(page, 'FreeTextBox')).toHaveValue('');
+    await choose(page, 'dialog/password-set');
+    await expect(control(page, 'PasswordBox')).toHaveValue(''); await expect(control(page, 'RepeatBox')).toHaveValue('');
+    expect(requests).toEqual([]);
+  } finally { await context.setOffline(false); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('настройки отражают исходные значения установленной Windows-версии', async ({ page }) => {
+  const settings = readFileSync(path.join(repository, 'Utils/AppSettings.cs'), 'utf8');
+  const defaultBoolean = name => {
+    const match = settings.match(new RegExp(name + '\\s*=\\s*(true|false)'));
+    expect(match, `В исходнике должен существовать ${name}`).not.toBeNull();
+    return match[1] === 'true';
+  };
+  const version = readFileSync(path.join(repository, 'SmartBase.csproj'), 'utf8').match(/<Version>([^<]+)<\/Version>/)?.[1];
+  expect(version).toMatch(/^\d+\.\d+\.\d+/);
+  await go(page, 'screen/settings');
+  await expect(stage(page).locator('[data-setting="NotificationsToggle"]')).toBeChecked({ checked: defaultBoolean('NotificationsEnabledDefault') });
+  const autostart = stage(page).locator('[data-setting="AutostartToggle"]');
+  await expect(autostart).toBeEnabled();
+  await expect(autostart).toBeChecked({ checked: defaultBoolean('AutostartEnabledDefault') });
+  await expect(autostart.locator('xpath=ancestor::*[contains(@class,"sb-setting-row")]')).not.toContainText(/Debug|сборк[аи] для разработки/);
+  await choose(page, 'screen/settings-about');
+  await expect(stage(page).locator('.sb-settings-about')).toContainText('Версия ' + version);
+
+  await choose(page, 'screen/settings-appearance');
+  const checklist = stage(page).locator('details').filter({ has: page.locator('input[data-checklist="NavigationVisibility"]') });
+  await checklist.locator('summary').click();
+  const boxes = checklist.locator('input[type="checkbox"]');
+  const total = await boxes.count(); expect(total).toBeGreaterThan(1);
+  await boxes.first().uncheck();
+  await expect(checklist.locator('summary')).toContainText(`Показано ${total - 1} из ${total}`);
+  for (let index = 1; index < total - 1; index++) await boxes.nth(index).uncheck();
+  await expect(checklist.locator('summary')).toContainText(`Показано 1 из ${total}`);
+  await expect(boxes.last()).toBeChecked(); await expect(boxes.last()).toBeDisabled();
+
+  await choose(page, 'screen/settings-calendar');
+  for (const [field, constant] of [['CalendarDayStartField', 'CalendarDayStartDefault'], ['CalendarDayEndField', 'CalendarDayEndDefault']]) {
+    const minutes = Number(settings.match(new RegExp(constant + '\\s*=\\s*(\\d+)'))?.[1]);
+    expect(Number.isFinite(minutes)).toBe(true);
+    const expected = `${String(Math.floor(minutes % 1440 / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+    const input = stage(page).locator(`[data-setting="${field}"]`);
+    expect(await input.evaluate(element => element.type)).toBe('text');
+    await expect(input).toHaveValue(expected);
+    await expect(input.locator('..').locator('svg[data-icon-resource="IconClock"]')).toBeVisible();
+  }
+  await choose(page, 'screen/settings-shortcuts');
+  for (const [id, keys] of [['app.zoomIn', ['Ctrl', '+']], ['app.zoomOut', ['Ctrl', '-']],
+    ['table.ref.extend', ['Shift+Стрелки']], ['table.ref.jump', ['Ctrl+Стрелки']]]) {
+    await expect(stage(page).locator(`[data-caller="${id}"] .sb-settings-key`)).toHaveText(keys);
+  }
+  await page.setViewportSize({ width: 390, height: 844 }); await choose(page, 'screen/settings-guide');
+  await expect(stage(page).locator('.sb-settings-guide-toc')).toBeVisible();
 });

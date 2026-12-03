@@ -1,279 +1,235 @@
-(() => {
-  'use strict';
-  // Просмотрщик читает готовые изображения, интерфейс приложения здесь не строится.
-  const groups = [
-    { id: 'all', title: 'Все кадры', description: 'Исходные изображения, полученные при отрисовке настоящих контролов приложения.' },
-    { id: 'screens', title: 'Экраны приложения', description: 'Кадры действующих разделов SmartBase на демонстрационной базе.' },
-    { id: 'windows', title: 'Окна и диалоги', description: 'Клиентская область настоящих окон. Системное оформление окна зависит от операционной системы.' },
-    { id: 'components', title: 'Компоненты', description: 'Элементы приложения, созданные из общих ресурсов, стилей и виджетов Avalonia.' },
-    { id: 'states', title: 'Состояния', description: 'Настоящие состояния контролов: выбор, фокус, недоступность, ошибка и другие примеры экспорта.' },
+import { tokens } from './tokens.js';
+import { icon } from './icons.js';
+import { esc, sourceLink } from './ui.js';
+import * as screens from './screens.js';
+import { dialogCatalog, renderDialog, bindDialog } from './windows.js';
+import { foundationCatalog, renderFoundation } from './catalog.js';
+
+const $ = id => document.getElementById(id);
+const modules = [
+  ['calendar','Календарь','IconCalendarDate'], ['tasks','Задачи','IconSquareCheck'],
+  ['constructor','Конструктор базы данных','IconDatabaseCheck'], ['extensions','Расширения','IconBlocks'],
+  ['profile','Профиль','IconUser'], ['settings','Настройки','IconSettings'],
+];
+const primaryScreens = [
+  {id:'constructor',title:'Конструктор: таблица',source:'Views/ConstructorDb/ConstructorControllerView.axaml'},
+  {id:'constructor-record',title:'Конструктор: панель записи',source:'Views/ConstructorDb/RecordPageView.axaml'},
+  {id:'calendar',title:'Календарь: месяц',source:'Views/ConstructorDb/Calendar/CalendarControllerView.axaml'},
+  {id:'calendar-week',title:'Календарь: неделя',source:'Views/ConstructorDb/Calendar/CalendarControllerView.axaml'},
+  {id:'tasks',title:'Задачи',source:'Views/Tasks/TasksControllerView.axaml'},
+  {id:'settings',title:'Настройки: общее',source:'Views/Settings/SettingsView.axaml'},
+  {id:'settings-appearance',title:'Настройки: оформление',source:'Views/Settings/SettingsView.axaml'},
+  {id:'profile',title:'Профиль: общие данные',source:'Views/Profile/ProfileView.axaml'},
+  {id:'extensions',title:'Расширения',source:'Views/Extensions/ExtensionsView.axaml'},
+];
+const screenCatalog = screens.screenCatalog || primaryScreens;
+const state = { key:'screen/constructor', scale:'fit', sidebar:true, modalReturn:null, edits:{}, restoring:false, rendering:false, viewDispose:null, modalDispose:null };
+
+function fields(root) { return [...root.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(element=>!['password','file'].includes(element.type)&&!element.matches('[data-secret],[data-control="FreeTextBox"],[data-sb-calendar-view],[data-navigation]')); }
+function fieldKey(element,index) { return element.id?'id:'+element.id:element.dataset.control?'control:'+element.dataset.control:element.name?'name:'+element.name:'index:'+index; }
+function remember() {
+  if(state.restoring||state.rendering)return;
+  state.edits[state.key]=fields($('prototype-root')).map((element,index)=>({
+    key:fieldKey(element,index),tag:element.tagName,type:element.type,
+    value:element.isContentEditable?element.textContent:element.value,
+    checked:element.checked,
+  }));
+}
+function restore() {
+  const snapshot=state.edits[state.key];if(!snapshot)return;
+  state.restoring=true;
+  try {
+    // Сначала списки: выбранный тип может создавать дополнительные поля формы.
+    for(const selectPass of [true,false]) {
+      const available=new Map(fields($('prototype-root')).map((element,index)=>[fieldKey(element,index),element]));
+      for(const item of snapshot) {
+        if((item.tag==='SELECT')!==selectPass)continue;
+        const element=available.get(item.key);if(!element||element.tagName!==item.tag)continue;
+        if(element.isContentEditable)element.textContent=item.value;
+        else {element.value=item.value;if(item.checked!==undefined)element.checked=item.checked;}
+        if(element.tagName==='SELECT'||['checkbox','radio','range'].includes(element.type))element.dispatchEvent(new Event('change',{bubbles:true}));
+        else element.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+    }
+  } finally {state.restoring=false;}
+}
+
+function entries() {
+  return [
+    ...screenCatalog.map(item => ({...item,key:'screen/'+item.id,kind:'screen'})),
+    ...dialogCatalog.map(item => ({...item,key:'dialog/'+item.id,kind:'dialog'})),
+    ...foundationCatalog.map(item => ({...item,key:'foundation/'+item.id,kind:'foundation'})),
   ];
-  const state = { manifest: null, items: [], group: 'screens', query: '', zoom: 'fit', openId: null, returnId: null, pendingFocusId: null, visible: [] };
-  const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
-  const normalize = value => String(value ?? '').toLocaleLowerCase('ru-RU').replace(/\u0451/g, 'е').trim();
-  const $ = id => document.getElementById(id);
-  const groupInfo = id => groups.find(group => group.id === id) || groups[0];
-  const dimensions = item => `${item.width} × ${item.height} px`;
-  let elements;
-
-  function sourceMarkup(item) {
-    const path = String(item.source || 'Источник не указан');
-    const commit = String(state.manifest.commit || '');
-    if (/^[0-9a-f]{40}$/i.test(commit) && path && !path.startsWith('/') && !path.split('/').includes('..') && !/[\r\n]/.test(path)) {
-      const encoded = path.split('/').map(encodeURIComponent).join('/');
-      return `<a class="source-path" href="https://github.com/rvburov/smartbase/blob/${commit}/${encoded}" target="_blank" rel="noopener noreferrer"><code>${esc(path)}</code> ↗</a>`;
+}
+function entryFor(key) { return entries().find(entry => entry.key === key); }
+function moduleFor(name) { return name.startsWith('settings')?'settings':name.startsWith('profile')?'profile':name.startsWith('calendar')?'calendar':name.startsWith('constructor')?'constructor':name.startsWith('extensions')?'extensions':name; }
+function activity(name) {
+  const active=moduleFor(name);
+  const item=([key,label,path]) => `<button type="button" class="sb-activity-button ${key===active?'active':''}" data-module="${key}" aria-label="${esc(label)}" title="${esc(label)}" ${key===active?'aria-current="page"':''}>${icon(path,32,'bold')}</button>`;
+  return `<nav class="sb-activity" aria-label="Разделы программы" data-source="Controls/Components/ActivityBar.axaml"><div class="sb-activity-top"><button type="button" class="sb-activity-button" data-action="toggle-sidebar" aria-label="Сайдбар" title="Сайдбар" aria-pressed="${state.sidebar}">${icon(state.sidebar?'IconPanelClose':'IconPanelOpen',32,'bold')}</button><div class="sb-activity-rule"></div>${modules.slice(0,4).map(item).join('')}</div><div class="sb-activity-bottom">${modules.slice(4).map(item).join('')}</div></nav>`;
+}
+function source(entry) {
+  const files = [...new Set(['Views/MainWindow.axaml',entry.source].filter(Boolean))];
+  $('source-info').innerHTML = `<p><strong>HTML/CSS-макет:</strong> отдельные DOM-элементы, поля и кнопки. Файлы макета: <code>mockup/js/screens.js</code>, <code>mockup/js/dialogs.js</code>, <code>mockup/styles/</code>.</p><p>Разметка программы: ${files.map(sourceLink).join(' · ')}</p>${entry.caller?`<p>Место вызова: <code>${esc(entry.caller)}</code></p>`:''}${entry.context?`<p>${esc(entry.context)}</p>`:''}<p>Шрифты: ${esc(tokens.values.FontFamilyBase)}. Системная рамка ОС в макет не входит.</p><details><summary>Ресурсы и SHA-256</summary>${Object.entries(tokens.sourceHashes||{}).map(([name,sha])=>`<p>${sourceLink(name)}<br><code>${esc(sha)}</code></p>`).join('')}</details>`;
+}
+function fillPicker() {
+  const groups=[['screen','Разделы'],['dialog','Окна'],['foundation','Система дизайна']];
+  $('view-picker').innerHTML=groups.map(([kind,title])=>`<optgroup label="${title}">${entries().filter(entry=>entry.kind===kind).map(entry=>`<option value="${esc(entry.key)}">${esc(entry.title)}</option>`).join('')}</optgroup>`).join('');
+}
+function fit() {
+  const root=$('prototype-root');
+  const element=root.firstElementChild;
+  if(!element)return;
+  const width=element.offsetWidth, height=element.offsetHeight;
+  const available=$('stage-viewport').clientWidth;
+  const scale=state.scale==='fit'?Math.min(1,Math.max(.1,available/width)):Number(state.scale);
+  root.style.transform=`scale(${scale})`;
+  $('stage-sizer').style.width=Math.ceil(width*scale)+'px';
+  $('stage-sizer').style.height=Math.ceil(height*scale)+'px';
+  $('view-size').textContent=`${width} × ${height} · ${Math.round(scale*100)}%`;
+}
+function render() {
+  // Удаление сфокусированного поля может синхронно послать change от старого DOM.
+  // В этот момент новый экран уже выбран, а его правки еще не восстановлены.
+  state.rendering=true;
+  try {
+  if(typeof state.viewDispose==='function')state.viewDispose();
+  state.viewDispose=null;
+  let entry=entryFor(state.key);
+  if(!entry){state.key='screen/constructor';entry=entryFor(state.key);}
+  const root=$('prototype-root');
+  if(entry.kind==='screen') {
+    root.innerHTML=`<div class="sb-stage ${state.sidebar?'':'sidebar-hidden'}" data-view="${esc(entry.id)}" data-source="Views/MainWindow.axaml">${activity(entry.id)}<div class="sb-divider"></div><aside class="sb-sidebar">${screens.renderSidebar(entry.id)}</aside><section class="sb-main">${screens.renderScreen(entry.id)}</section><div class="sb-resize-grip" data-action="resize-sidebar" aria-label="Ширина боковой панели"><i></i><i></i><i></i></div></div>`;
+    state.viewDispose=screens.bindScreen?.(root.querySelector('.sb-main'),entry.id);
+  } else if(entry.kind==='dialog') {
+    root.innerHTML=renderDialog(entry.id);
+    state.viewDispose=bindDialog(root,entry.id);
+  } else root.innerHTML=renderFoundation(entry.id);
+  restore();
+  $('view-title').textContent=entry.title;
+  if(entryFor(state.key))$('view-picker').value=state.key;
+  document.body.dataset.initialView=state.key;
+  source(entry);
+  requestAnimationFrame(fit);
+  } finally {state.rendering=false;}
+}
+function navigate(key) { if(key===state.key)return;remember();state.key=key;location.hash='#/'+key;render(); }
+function closeModal() {
+  if(typeof state.modalDispose==='function')state.modalDispose();
+  state.modalDispose=null;
+  $('modal-layer').hidden=true;
+  $('modal-layer').replaceChildren();
+  state.modalReturn?.focus(); state.modalReturn=null;
+}
+function openDialog(id,trigger) {
+  const entry=dialogCatalog.find(item=>item.id===id);
+  if(!entry){status('Окно '+id+' не входит в подтвержденные сценарии макета.');return;}
+  state.modalReturn=trigger||document.activeElement;
+  if(typeof state.modalDispose==='function')state.modalDispose();
+  const layer=$('modal-layer');
+  layer.innerHTML=`<div class="modal-wrapper" role="dialog" aria-modal="true" aria-label="${esc(entry.title)}"><div class="modal-caption"><strong>${esc(entry.title)}</strong><button type="button" data-dialog-close aria-label="Закрыть окно">Закрыть ×</button></div>${renderDialog(id)}</div>`;
+  const form=layer.querySelector('.sb-dialog');
+  form.setAttribute('aria-label',entry.title);
+  layer.hidden=false;
+  state.modalDispose=bindDialog(layer,id);
+  (form.querySelector('input,select,textarea,button')||layer.querySelector('button')).focus();
+}
+function status(message) { $('workbench-status').textContent=String(message||''); }
+function applyCSS() { $('design-overrides').textContent=$('css-source').value;requestAnimationFrame(fit);status('CSS применен к макету.'); }
+async function saveHTML() {
+  applyCSS();
+  remember();
+  const clone=document.documentElement.cloneNode(true);
+  const script=clone.querySelector('#prototype-script');
+  const liveScript=$('prototype-script');
+  if(liveScript.src){script.removeAttribute('src');script.textContent=await fetch(liveScript.src).then(response=>{if(!response.ok)throw new Error('Не загружен JS макета');return response.text();});}
+  for(const link of [...clone.querySelectorAll('link[rel="stylesheet"]')]) {
+    const style=document.createElement('style');
+    style.textContent=await fetch(link.href).then(response=>{if(!response.ok)throw new Error('Не загружены стили макета');return response.text();});
+    link.replaceWith(style);
+  }
+  clone.querySelector('#prototype-root').replaceChildren();
+  clone.querySelector('#modal-layer').replaceChildren();clone.querySelector('#modal-layer').hidden=true;
+  clone.querySelector('#css-source').textContent=$('css-source').value;
+  clone.querySelector('#prototype-edits').textContent=JSON.stringify(state.edits).replace(/</g,'\\u003c');
+  clone.querySelector('#workbench-status').textContent='';
+  for(const element of clone.querySelectorAll('script'))element.textContent=element.textContent.replace(/<\/script/gi,'<\\/script');
+  for(const element of clone.querySelectorAll('style'))element.textContent=element.textContent.replace(/<\/style/gi,'<\\/style');
+  const html='<!doctype html>\n'+clone.outerHTML;
+  const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
+  const anchor=document.createElement('a');anchor.href=url;anchor.download='SmartBase-HTML-mockup.html';anchor.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  status('Самостоятельный HTML сохранен с CSS-правками.');
+}
+function init() {
+  fillPicker();
+  try {state.edits=JSON.parse($('prototype-edits').textContent)||{};}catch{state.edits={};}
+  const initial=location.hash.replace(/^#\/?/,'');
+  state.key=initial||document.body.dataset.initialView||'screen/constructor';
+  $('css-source').value=$('design-overrides').textContent;
+  $('view-picker').addEventListener('change',event=>navigate(event.target.value));
+  $('scale-picker').addEventListener('change',event=>{state.scale=event.target.value;fit();});
+  $('toggle-editor').addEventListener('click',()=>{const show=$('css-editor').hidden;$('css-editor').hidden=!show;$('toggle-editor').setAttribute('aria-expanded',String(show));fit();});
+  $('apply-css').addEventListener('click',applyCSS);
+  $('reset-css').addEventListener('click',()=>{$('css-source').value='';applyCSS();});
+  $('export-prototype').addEventListener('click',()=>saveHTML().catch(error=>status(error.message)));
+  $('show-source').addEventListener('click',()=>{const show=$('source-info').hidden;$('source-info').hidden=!show;$('show-source').setAttribute('aria-expanded',String(show));});
+  document.addEventListener('click',event=>{
+    const target=event.target instanceof Element?event.target:null;if(!target)return;
+    const dialog=target.closest('button[data-dialog],a[data-dialog]');if(dialog){event.preventDefault();openDialog(dialog.dataset.dialog,dialog);return;}
+    const module=target.closest('button[data-module]');if(module){navigate('screen/'+module.dataset.module);return;}
+    const view=target.closest('button[data-view],a[data-view]');if(view){event.preventDefault();navigate(view.dataset.view.includes('/')?view.dataset.view:'screen/'+view.dataset.view);return;}
+    const action=target.closest('[data-action]');
+    if(action?.dataset.action==='toggle-sidebar'){state.sidebar=!state.sidebar;render();}
+    if(target.closest('[data-dialog-close]'))closeModal();
+    if(target===$('modal-layer'))closeModal();
+  });
+  document.addEventListener('dialog:close',()=>{if(!$('modal-layer').hidden)closeModal();else status('Действие выполнено только в макете.');});
+  document.addEventListener('dialog:submit',()=>{if(!$('modal-layer').hidden)closeModal();status('Изменения показаны только в макете.');});
+  document.addEventListener('dialog:operation',()=>status('Демонстрация действия в макете. Рабочие операции выполняются в приложении.'));
+  document.addEventListener('prototype:status',event=>status(event.detail?.message??event.detail));
+  let sidebarDrag=null;
+  document.addEventListener('pointerdown',event=>{
+    const grip=event.target instanceof Element&&event.target.closest('.sb-resize-grip');
+    if(!grip||event.button!==0)return;
+    const stage=grip.closest('.sb-stage');
+    sidebarDrag={stage,grip,x:event.clientX,width:stage.querySelector('.sb-sidebar').offsetWidth,scale:stage.getBoundingClientRect().width/stage.offsetWidth};
+    grip.setPointerCapture(event.pointerId);event.preventDefault();
+  });
+  document.addEventListener('pointermove',event=>{
+    if(!sidebarDrag)return;
+    const width=Math.round(Math.min(500,Math.max(180,sidebarDrag.width+(event.clientX-sidebarDrag.x)/sidebarDrag.scale)));
+    sidebarDrag.current=width;sidebarDrag.stage.style.setProperty('--prototype-sidebar-width',width+'px');
+  });
+  const finishSidebar=()=>{
+    if(!sidebarDrag)return;
+    const drag=sidebarDrag;sidebarDrag=null;
+    if(drag.current){$('css-source').value+='\n.sb-stage { --prototype-sidebar-width: '+drag.current+'px; }';applyCSS();}
+    drag.stage.style.removeProperty('--prototype-sidebar-width');
+  };
+  document.addEventListener('pointerup',finishSidebar);
+  document.addEventListener('pointercancel',finishSidebar);
+  document.addEventListener('keydown',event=>{
+    if($('modal-layer').hidden)return;
+    if(event.key==='Escape'){event.preventDefault();closeModal();}
+    if(event.key==='Tab'){
+      const focusable=[...$('modal-layer').querySelectorAll('button,input,select,textarea,a[href],[tabindex="0"]')].filter(element=>!element.disabled&&element.getClientRects().length);
+      const index=focusable.indexOf(document.activeElement);
+      if(event.shiftKey&&index<=0){focusable.at(-1)?.focus();event.preventDefault();}
+      else if(!event.shiftKey&&(index<0||index===focusable.length-1)){focusable[0]?.focus();event.preventDefault();}
     }
-    return `<span class="source-path"><code>${esc(path)}</code></span>`;
-  }
-
-  function validateManifest(manifest) {
-    if (!manifest || manifest.schemaVersion !== 1 || !Array.isArray(manifest.items) || !manifest.items.length) throw new Error('В манифесте нет подготовленных кадров.');
-    const ids = new Set();
-    return manifest.items.map(item => {
-      if (!item.id || ids.has(item.id) || !item.title || !Number.isFinite(item.width) || !Number.isFinite(item.height) || item.width <= 0 || item.height <= 0) throw new Error('Манифест содержит некорректное описание кадра.');
-      ids.add(item.id);
-      const image = String(item.image || '');
-      let url;
-      if (image.startsWith('data:image/png;base64,')) url = image;
-      else {
-        if (!image || /^[a-z][a-z\d+.-]*:/i.test(image) || image.startsWith('/') || image.includes('\\')) throw new Error('Кадры должны быть локальными файлами PNG.');
-        const manifestUrl = new URL('./native/manifest.json', document.baseURI);
-        const resolved = new URL(image, manifestUrl);
-        const nativeDirectory = new URL('./', manifestUrl);
-        if (resolved.origin !== nativeDirectory.origin || !resolved.pathname.startsWith(nativeDirectory.pathname) || !resolved.pathname.toLowerCase().endsWith('.png')) throw new Error('Путь к кадру выходит за пределы каталога native.');
-        url = resolved.href;
-      }
-      return { ...item, id: String(item.id), source: String(item.source || ''), group: groups.some(group => group.id === item.group && group.id !== 'all') ? item.group : 'components', url };
-    });
-  }
-
-  function renderContext() {
-    const manifest = state.manifest;
-    const platform = String(manifest.platform || 'Не указана');
-    const os = String(manifest.osDescription || platform);
-    const scale = Number.isFinite(manifest.scale) ? `${Math.round(manifest.scale * 100)}%` : String(manifest.scale || 'Не указан');
-    const clientArea = manifest.nonClientIncluded === false;
-    const platformText = /linux/i.test(`${platform} ${os}`)
-      ? 'Для получения кадров Windows выполните экспорт на компьютере с Windows.'
-      : 'Кадры показывают отрисовку на указанной платформе.';
-    $('capture-context').innerHTML = `<p><strong>Платформа снимков: ${esc(platform)}.</strong> ${esc(platformText)}</p><p>${clientArea ? 'Снята клиентская область. Системная рамка и заголовок операционной системы в PNG не включены.' : 'Состав области захвата указан в данных экспорта.'} При подгонке размера сохраняются цвета и пропорции исходного PNG.</p>`;
-    $('capture-context').hidden = false;
-    const rows = [
-      ['Коммит приложения', manifest.commit || 'Не указан'], ['Платформа', os], ['Среда', manifest.framework || 'Не указана'],
-      ['Масштаб экспорта', scale], ['Семейство шрифтов из ресурсов', Array.isArray(manifest.fontFamily) ? manifest.fontFamily.join(', ') : manifest.fontFamily || 'Не указано'],
-      ...(manifest.effectiveFont ? [['Шрифт отрисовки', manifest.effectiveFont]] : []), ['Область', clientArea ? 'Клиентская область окна' : 'См. параметры экспорта'],
-    ];
-    $('capture-metadata').innerHTML = rows.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('');
-    if (Array.isArray(manifest.sharedSources) && manifest.sharedSources.length) {
-      $('capture-metadata').insertAdjacentHTML('beforeend', `<dt>Общие ресурсы и стили</dt><dd><details class="shared-source-list"><summary>Источников: ${manifest.sharedSources.length}</summary><ul>${manifest.sharedSources.map(item => `<li><code>${esc(item.source)}</code><span>SHA-256: ${esc(item.sha256)}</span></li>`).join('')}</ul></details></dd>`);
-    }
-    $('capture-details').hidden = false;
-  }
-
-  function renderNavigation() {
-    $('category-nav').innerHTML = groups.map(group => {
-      const count = group.id === 'all' ? state.items.length : state.items.filter(item => item.group === group.id).length;
-      return `<a class="category-link" href="#/${group.id}" data-category="${group.id}" ${group.id === state.group ? 'aria-current="page"' : ''}><span>${group.title}</span><span class="category-count">${count}</span></a>`;
-    }).join('');
-  }
-
-  function matches(item) {
-    return (state.group === 'all' || item.group === state.group)
-      && normalize(`${item.title} ${item.id} ${item.source} ${item.note || ''} ${groupInfo(item.group).title}`).includes(normalize(state.query));
-  }
-
-  function renderGallery() {
-    const group = groupInfo(state.group);
-    const visible = state.items.filter(matches);
-    state.visible = visible;
-    $('page-title').textContent = group.title;
-    $('gallery-description').textContent = group.description;
-    $('result-count').textContent = state.query.trim() ? `Найдено: ${visible.length}` : `Кадров: ${visible.length}`;
-    elements.gallery.dataset.group = state.group;
-    elements.gallery.innerHTML = visible.map(item => `<article class="frame-card" data-frame-id="${esc(item.id)}"><header><h2>${esc(item.title)}</h2><span class="frame-group">${groupInfo(item.group).title}</span></header><button type="button" class="frame-open" data-open-frame="${esc(item.id)}" aria-label="Открыть кадр: ${esc(item.title)}"><span class="frame-viewport"><img src="${esc(item.url)}" alt="${esc(item.title)} — кадр приложения" loading="lazy" decoding="async" data-native-frame="${esc(item.id)}"></span></button><div class="image-error" role="alert"></div><div class="frame-card-footer"><span>${dimensions(item)}</span><details class="source-info"><summary>Исходник</summary>${sourceMarkup(item)}${item.sourceSha256 ? `<span class="source-hash">SHA-256: <code>${esc(item.sourceSha256)}</code></span>` : ''}</details></div>${item.note ? `<p class="frame-note">${esc(item.note)}</p>` : ''}</article>`).join('');
-    $('empty-result').hidden = visible.length > 0;
-    renderNavigation();
-    document.title = `${group.title} — кадры интерфейса SmartBase`;
-  }
-
-  function setZoom(mode) {
-    state.zoom = mode === 'actual' ? 'actual' : 'fit';
-    document.body.dataset.zoom = state.zoom;
-    document.querySelectorAll('[data-zoom-mode]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.zoomMode === state.zoom)));
-  }
-
-  function restoreFrameFocus(id) {
-    const button = [...document.querySelectorAll('[data-open-frame]')].find(element => element.dataset.openFrame === id);
-    (button || elements.search).focus({ preventScroll: true });
-  }
-
-  function closeImage() {
-    const id = state.returnId || state.openId;
-    state.pendingFocusId = id;
-    state.openId = null;
-    if (elements.dialog.open) elements.dialog.close();
-    if (location.hash.startsWith('#/item/')) location.hash = `#/${state.group}`;
-    else {
-      renderGallery();
-      state.pendingFocusId = null;
-      restoreFrameFocus(id);
-    }
-  }
-
-  function openImage(item) {
-    const first = !elements.dialog.open;
-    state.openId = item.id;
-    const list = state.items.filter(candidate => candidate.group === item.group);
-    const index = list.findIndex(candidate => candidate.id === item.id);
-    $('image-title').textContent = item.title;
-    $('image-description').textContent = `${dimensions(item)} · ${state.manifest.platform || ''} · ${groupInfo(item.group).title}`;
-    $('large-image').src = item.url;
-    $('large-image').alt = `${item.title} — исходный кадр приложения`;
-    $('large-image').dataset.nativeFrame = item.id;
-    $('image-source').innerHTML = sourceMarkup(item) + (item.className ? `<span class="native-type"><code>${esc(item.className)}</code></span>` : '') + (item.sourceSha256 ? `<span class="source-hash">SHA-256: <code>${esc(item.sourceSha256)}</code></span>` : '');
-    $('image-position').textContent = `${index + 1} / ${list.length}`;
-    $('previous-image').disabled = index <= 0;
-    $('next-image').disabled = index >= list.length - 1;
-    $('download-image').href = item.url;
-    $('download-image').download = `${item.id.replace(/[^a-z\d._-]/gi, '_')}.png`;
-    $('image-note').textContent = item.note || '';
-    $('image-note').hidden = !item.note;
-    $('large-image-viewport').scrollTo(0, 0);
-    if (first) {
-      elements.dialog.showModal();
-      $('close-image').focus();
-    }
-    document.title = `${item.title} — кадры интерфейса SmartBase`;
-  }
-
-  function moveImage(direction) {
-    const item = state.items.find(candidate => candidate.id === state.openId);
-    if (!item) return;
-    const list = state.items.filter(candidate => candidate.group === item.group);
-    const next = list[list.findIndex(candidate => candidate.id === item.id) + direction];
-    if (next) location.hash = `#/item/${encodeURIComponent(next.id)}`;
-  }
-
-  function renderRoute() {
-    let route;
-    try { route = decodeURIComponent(location.hash.replace(/^#\/?/, '')); }
-    catch { route = ''; }
-    const id = route.startsWith('item/') ? route.slice(5) : null;
-    const item = id && state.items.find(candidate => candidate.id === id);
-    if (item) {
-      if (state.group !== item.group || !elements.gallery.children.length) {
-        state.group = item.group;
-        state.query = '';
-        elements.search.value = '';
-        renderGallery();
-      }
-      openImage(item);
-      return;
-    }
-    const focusId = state.pendingFocusId || (elements.dialog.open ? state.returnId || state.openId : null);
-    if (elements.dialog.open) elements.dialog.close();
-    state.openId = null;
-    state.group = groups.some(group => group.id === route) ? route : 'screens';
-    if (location.hash !== `#/${state.group}`) history.replaceState(null, '', `#/${state.group}`);
-    renderGallery();
-    state.pendingFocusId = null;
-    if (focusId) restoreFrameFocus(focusId);
-  }
-
-  function showLoadError(error) {
-    $('page-title').textContent = 'Кадры не загружены';
-    $('result-count').textContent = '';
-    const fromFile = location.protocol === 'file:';
-    $('load-error').innerHTML = `<h2>${fromFile ? 'Откройте собранный HTML-файл' : 'Не удалось загрузить настоящие кадры'}</h2><p>${fromFile ? 'Исходный index.html читает отдельный манифест. Для открытия без сервера подготовьте автономный HTML с помощью упаковщика.' : 'Подготовьте native/manifest.json и PNG через экспортер интерфейса, затем обновите страницу.'}</p>${fromFile ? '<code>python3 mockup/scripts/package-preview.py --output /путь/к/SmartBase-UI.html</code>' : ''}<p>${esc(error.message || error)}</p>`;
-    $('load-error').hidden = false;
-    elements.gallery.innerHTML = '';
-    $('gallery-description').textContent = 'Просмотрщик показывает только подготовленные изображения настоящего приложения.';
-  }
-
-  function bind() {
-    elements.search.addEventListener('input', () => { state.query = elements.search.value; renderGallery(); });
-    elements.search.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && state.visible[0]) {
-        state.returnId = state.visible[0].id;
-        location.hash = `#/item/${encodeURIComponent(state.visible[0].id)}`;
-        event.preventDefault();
-      }
-      if (event.key === 'Escape') {
-        state.query = '';
-        elements.search.value = '';
-        renderGallery();
-        elements.search.blur();
-      }
-    });
-    $('clear-search').addEventListener('click', () => {
-      state.query = ''; elements.search.value = ''; renderGallery(); elements.search.focus();
-    });
-    document.addEventListener('click', event => {
-      const open = event.target.closest('[data-open-frame]');
-      if (open) { state.returnId = open.dataset.openFrame; location.hash = `#/item/${encodeURIComponent(open.dataset.openFrame)}`; }
-      const zoom = event.target.closest('[data-zoom-mode]');
-      if (zoom) setZoom(zoom.dataset.zoomMode);
-    });
-    document.addEventListener('keydown', event => {
-      if (elements.dialog.open) {
-        if (event.key === 'Tab') {
-          const controls = [...elements.dialog.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
-            .filter(element => !element.hidden && element.getClientRects().length > 0);
-          const first = controls[0];
-          const last = controls[controls.length - 1];
-          if (!first) { event.preventDefault(); elements.dialog.focus(); }
-          else if (event.shiftKey && (document.activeElement === first || !elements.dialog.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
-          else if (!event.shiftKey && (document.activeElement === last || !elements.dialog.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
-          return;
-        }
-        if (event.key === 'ArrowLeft' && !event.target.matches('input, textarea')) { moveImage(-1); event.preventDefault(); }
-        if (event.key === 'ArrowRight' && !event.target.matches('input, textarea')) { moveImage(1); event.preventDefault(); }
-        return;
-      }
-      if (((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') || (event.key === '/' && !event.target.matches('input, textarea, select'))) {
-        event.preventDefault(); elements.search.focus(); elements.search.select();
-      }
-    });
-    $('close-image').addEventListener('click', closeImage);
-    $('previous-image').addEventListener('click', () => moveImage(-1));
-    $('next-image').addEventListener('click', () => moveImage(1));
-    elements.dialog.addEventListener('cancel', event => { event.preventDefault(); closeImage(); });
-    elements.dialog.addEventListener('click', event => {
-      const rect = elements.dialog.getBoundingClientRect();
-      if (event.target === elements.dialog && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) closeImage();
-    });
-    document.addEventListener('error', event => {
-      if (!(event.target instanceof HTMLImageElement) || !event.target.dataset.nativeFrame) return;
-      const error = event.target.closest('.frame-card')?.querySelector('.image-error');
-      if (error) error.textContent = 'Файл PNG не удалось открыть. Пересоздайте экспорт кадров.';
-    }, true);
-    document.addEventListener('load', event => {
-      if (!(event.target instanceof HTMLImageElement) || !event.target.dataset.nativeFrame) return;
-      const item = state.items.find(candidate => candidate.id === event.target.dataset.nativeFrame);
-      if (item && (event.target.naturalWidth !== item.width || event.target.naturalHeight !== item.height)) {
-        const error = event.target.closest('.frame-card')?.querySelector('.image-error');
-        if (error) error.textContent = 'Размер PNG отличается от манифеста. Пересоздайте экспорт кадров.';
-      }
-    }, true);
-    window.addEventListener('hashchange', renderRoute);
-  }
-
-  async function init() {
-    elements = { gallery: $('gallery'), search: $('frame-search'), dialog: $('image-dialog') };
-    try {
-      const manifest = window.__SMARTBASE_NATIVE__ || await fetch('./native/manifest.json', { cache: 'no-store' }).then(response => {
-        if (!response.ok) throw new Error(`Манифест недоступен: HTTP ${response.status}.`);
-        return response.json();
-      });
-      state.manifest = manifest;
-      state.items = validateManifest(manifest);
-      renderContext();
-      elements.search.disabled = false;
-      document.querySelectorAll('[data-zoom-mode]').forEach(button => { button.disabled = false; });
-      bind();
-      renderRoute();
-    } catch (error) { showLoadError(error); }
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
-  else init();
-})();
+  });
+  document.addEventListener('change',event=>{
+    const key=event.target.dataset?.colorToken;if(!key)return;
+    const property='--'+key.replace(/([a-z0-9])([A-Z])/g,'$1-$2').toLowerCase();
+    $('css-source').value+='\n:root { '+property+': '+event.target.value+'; }';applyCSS();
+  });
+  document.addEventListener('input',event=>{if($('prototype-root').contains(event.target))remember();});
+  document.addEventListener('change',event=>{if($('prototype-root').contains(event.target))remember();});
+  window.addEventListener('hashchange',()=>{const key=location.hash.replace(/^#\/?/,'');if(key&&key!==state.key){remember();state.key=key;render();}});
+  const observer=new ResizeObserver(fit);
+  observer.observe($('stage-viewport'));
+  observer.observe($('prototype-root'));
+  render();
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
