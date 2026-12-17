@@ -517,8 +517,8 @@ public partial class AllDayBar : UserControl
 
     private static Border CreateGhost(CalendarRecord ev, double height)
     {
-        var color      = Color.Parse(EventColors.Display(ev.Color));
-        var colorBrush = new SolidColorBrush(color);
+        var paint      = EventPaint.For(ev.Color);
+        var colorBrush = paint.Line;
 
         var strip = new Border
         {
@@ -534,7 +534,7 @@ public partial class AllDayBar : UserControl
             Text              = ev.DisplayTitle,
             FontSize          = FontSizeBase,
             FontWeight        = WeightBold,
-            Foreground        = Brushes.White,
+            Foreground        = paint.OnLine,
             TextTrimming      = Avalonia.Media.TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
             Margin            = new Thickness(4, 0, 0, 0),

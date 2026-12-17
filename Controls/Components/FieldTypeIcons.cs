@@ -14,26 +14,38 @@ public static class FieldTypeIcons
 
     // Геометрия по коду типа поля (case-sensitive).
     // Неизвестный/системный тип → null (иконку не рисуем).
-    public static Geometry? ForType(string? fieldType) => fieldType switch
+    public static Geometry? ForType(string? fieldType) => KeyForType(fieldType) is { } key ? Icon(key) : null;
+
+    public static string? KeyForType(string? fieldType) => fieldType switch
     {
-        "text"     => Icon("IconFieldText"),
-        "number"   => Icon("IconFieldNumber"),
-        "date"     => Icon("IconCalendarDate"),
-        "select"   => Icon("IconFieldSelect"),
-        "status"   => Icon("IconFieldStatus"),
-        "multiselect" => Icon("IconFieldMultiSelect"),
-        "checkbox" => Icon("IconFieldCheckbox"),
-        "url"      => Icon("IconFieldUrl"),
-        "file"     => Icon("IconFieldFile"),
-        "relation" => Icon("IconFieldRelation"),
-        "lookup"   => Icon("IconFieldRelation"),
-        "rollup"   => Icon("IconFieldNumber"),
-        "user"     => Icon("IconUser"),
+        "text"     => "IconFieldText",
+        "number"   => "IconFieldNumber",
+        "date"     => "IconCalendarDate",
+        "select"   => "IconFieldSelect",
+        "status"   => "IconFieldStatus",
+        "multiselect" => "IconFieldMultiSelect",
+        "checkbox" => "IconFieldCheckbox",
+        "url"      => "IconFieldUrl",
+        "file"     => "IconFieldFile",
+        "relation" => "IconFieldRelation",
+        "lookup"   => "IconFieldRelation",
+        "rollup"   => "IconFieldNumber",
+        "user"     => "IconUser",
         // Вычисляемые типы: значение авто из метаданных записи. Иконку переиспользуем
         // (дата — календарь, пользователь — человек), различаются подписью.
-        "created_at" or "updated_at" => Icon("IconCalendarDate"),
-        "date_period" => Icon("IconClock"),
-        "created_by" or "updated_by" => Icon("IconUser"),
+        "created_at" or "updated_at" => "IconCalendarDate",
+        "date_period" => "IconClock",
+        "created_by" or "updated_by" => "IconUser",
         _          => null,
+    };
+
+    // Кисть значка в Colors.axaml: по цвету тип виден раньше, чем прочитан заголовок. Статус —
+    // зеленый, число и дата — желтый, файл и пользователь — фиолетовый, остальные — голубой.
+    public static string BrushKey(string? iconKey) => iconKey switch
+    {
+        "IconFieldStatus"                                      => "BrushGreen",
+        "IconFieldNumber" or "IconCalendarDate" or "IconClock" => "BrushOrange",
+        "IconFieldFile" or "IconUser"                          => "BrushViolet",
+        _                                                      => "BrushCyan",
     };
 }

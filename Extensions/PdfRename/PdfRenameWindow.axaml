@@ -93,7 +93,7 @@
                         Content="Проверить"
                         Click="OnPreviewClick" />
                 <Button Grid.Column="2" x:Name="RunBtn"
-                        Classes="dialog" Width="NaN" Height="36"
+                        Classes="dialog accent" Width="NaN" Height="36"
                         HorizontalAlignment="Stretch"
                         IsEnabled="False"
                         Content="Запустить"

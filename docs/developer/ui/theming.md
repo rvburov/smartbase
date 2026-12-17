@@ -7,6 +7,7 @@
 ## Где в коде
 
 - Ресурсы и стили: [Assets/Styles/](../../../Assets/Styles/) — `Colors.axaml`, `Typography.axaml`, `WindowMetrics.axaml`, `Controls.axaml`, `ComboBoxTheme.axaml`
+- Выбор темы: [Utils/AppTheme.cs](../../../Utils/AppTheme.cs); цвета событий — [Utils/EventPaint.cs](../../../Utils/EventPaint.cs)
 - Подключение: [App.axaml](../../../App.axaml)
 - Масштабирование интерфейса: [Utils/Scaling.cs](../../../Utils/Scaling.cs)
 
@@ -20,11 +21,11 @@
   `WindowMetrics.axaml`, `Controls.axaml` и стиль виджета `AppCheckBox`.
 - Там же — глобальный стиль `Window` с иконкой приложения (см. [../features/icons.md](../features/icons.md)).
 
-Тема приложения — светлая (`RequestedThemeVariant="Light"`).
+Тем две — светлая (стандарт) и темная, см. [ниже](#светлая-и-темная-тема).
 
 Значения ресурсов-токенов (цвета, кисти полос прокрутки, размеры шрифтов, высоты, радиусы)
 меняются через систему дизайна: `mockup/tokens/tokens.json` → `mockup/scripts/sync-tokens.py push`
-(цвета новой светлой темы — сначала `adopt`).
+(пробный цвет из `themes` — сначала `adopt`).
 Ресурс, измененный прямо в AXAML, забирается в макет командой `pull`; `check` показывает
 расхождения. Подробно — [design-system.md](design-system.md).
 
@@ -32,11 +33,9 @@
 
 - **Colors.axaml** — кисти приложения. Используются по имени как `StaticResource`,
   например `BrushBg` (фон окна), `BrushPrimaryText`, `BrushSecondaryText`.
-  В календаре часть цветов задана прямо в коде (например, акцент `#FF3B30`,
-  вторичный `#8E8E93`); единый «цвет по умолчанию» событий — в
-  [EventColors](../../../Core/Models/EventColors.cs).
+  Единый «цвет по умолчанию» событий — в [EventColors](../../../Core/Models/EventColors.cs).
   - `BrushCardBg` — фон карточки-блока внутри диалога (например, «Параметры ручного
-    импорта»): серый как у полей ввода. Контролы НА такой карточке помечаются классом
+    импорта»). Контролы НА такой карточке помечаются классом
     `onCard` — `TextBox.onCard` (белый фон во всех состояниях, Controls.axaml) и
     `CheckBox.onCard` (белый незакрашенный квадрат, тема AppCheckBox) — иначе они
     сливаются с фоном карточки.
@@ -65,6 +64,38 @@
     Многострочные редакторы (`notesEditor`) растут выше — токен задает лишь нижнюю
     границу; поле-значение карточки (`TextBox.propValue`) сбрасывает ее в 0 (высоту там
     диктует строка карточки). Новые поля/списки в формах — с этим токеном.
+
+## Светлая и темная тема
+
+Выбор — «Настройки → Оформление → Тема», ключ app.db `theme` (`dark`; у светлой ключа нет).
+Применяется сразу, без перезапуска.
+
+**Как устроено.** Цвета лежат в двух словарях `Colors.axaml`: `Default` — светлая, `Dark` —
+темная, набор ключей одинаковый. Кисти `Brush…` общие: каждая одна на приложение, а ее `Color` —
+`DynamicResource`. `AppTheme.Apply` ставит `RequestedThemeVariant`, у тех же кистей меняется цвет,
+и перекрашивается все, что на них ссылается, — в том числе через `StaticResource`.
+
+Правила:
+
+- в разметке и коде — `Brush…`, а не `Color…` и не hex;
+- **не копировать кисть** (`ToImmutable`, `new SolidColorBrush(brush.Color)`): копия останется в
+  прежней теме. Держать саму кисть в поле можно; в коде ее дает `AppTheme.Brush(key)`;
+- цвет, который считается в C# (пастель коллекции, текст на ней), брать из `EventPaint` и
+  `ColorTools`: они смешивают с фоном темы и сбрасывают кеш при ее смене. Вид, который кладет такой
+  цвет в контролы, подписан на `AppTheme.Changed` и пересобирается, как на `FontScale.Changed`;
+  скрытый вид сверяет `AppTheme.Stamp` при возвращении;
+- рисованные таблицы перечитывают токены по `ActualThemeVariantChanged`;
+- текст на цветной подложке: на `BrushAccentLight` — `BrushSelectedText` или `BrushLink`
+  (`BrushAccent` там в темной теме нечитаем), на `BrushRed` — `BrushOnDanger`, на `BrushAccentFill` —
+  `BrushOnAccentFill`;
+- новый цвет заводится сразу в обоих словарях, затем `sync-tokens.py pull`.
+
+**Заставка** показывается до открытия app.db. Ее тему подсказывает пустой файл `splash.dark` в папке
+данных: `App.MarkSplashTheme` пишет его при каждой смене темы. Окно установщика всегда светлое.
+
+**Проверки.** Unit `ThemeTests` — полнота двух словарей, связь каждой кисти с цветом темы, контраст
+текста не ниже 4,5. Стенд `Tests/Sections -- --only theme` — смена темы на лету в настоящем окне:
+кадр каждого экрана сверяется с окном, открытым уже в нужной теме.
 
 ## Палитра пометок (цвет коллекции, строки, ячейки, колонки)
 
@@ -121,16 +152,18 @@
 ## Стандарт состояний контролов (радиус, обводка, наведение)
 
 Повторяющиеся визуальные элементы полей/списков/кнопок — **только токенами**, не
-литералами. Единый набор (все — в `Assets/Styles/`):
+литералами. Единый набор (все — в `Assets/Styles/`, цвета указаны для светлой темы):
 
 | Элемент | Токен | Значение | Где применяется |
 |---|---|---|---|
 | Скругление углов | `RadiusXS`/`Small`/`Base`/`Medium`/`Large`/`Pill` | 4/5/6/8/12/15 | поля и списки — `RadiusBase`(6), плашки — `RadiusMedium`(8) |
-| Обычная (серая) обводка | `BrushSeparator` + толщина `BorderLine` | `#E5E5EA`, 1px | рамка `TextBox`/`ComboBox`/`Button.dialog` в покое |
-| Обводка фокуса/наведения (синяя) | `BrushAccent` | `#007AFF` | `TextBox`/`ComboBox` `:pointerover`/`:focus` → `BorderBrush` (толщина остается `BorderLine` 1px) |
+| Обводка контрола | `BrushControlLine` + толщина `BorderLine` | `#BFC5CE`, 1px | рамка `TextBox`/`ComboBox`/`Button.dialog` в покое; разделители и карточки — `BrushSeparator` |
+| Фон поля | `BrushField` | `#FFFFFF` | `TextBox`/`ComboBox` во всех состояниях; недоступный контрол — `BrushDisabledFace`/`Stroke`/`Text` |
+| Главная кнопка окна | `Button.dialog.accent` | `BrushAccentFill` | одна на окно («Сохранить», «Создать»); удаление — `danger` |
+| Обводка фокуса/наведения (синяя) | `BrushAccent` | `#005FB8` | `TextBox`/`ComboBox` `:pointerover`/`:focus` → `BorderBrush` (толщина остается `BorderLine` 1px) |
 | Толщина «жирной» акцентной обводки | `BorderLineFocus` | 2px | поле даты/времени (`Border.timeField:focus-within`). Обычным `TextBox`/`ComboBox` НЕ задаем: у безрамочных полей (поиск, редактор ячейки, `timeInput`) 2px рисует квадрат поверх скругленного поля |
-| Фон наведения | `BrushHover` | `#E5E5EA` | `Button:pointerover` |
-| Выделение/акцентная подложка | `BrushAccentLight` | `#E5F0FF` | выбранная строка, `:selected` |
+| Фон наведения | `BrushHover` | `#F2F2F2` | `Button:pointerover` |
+| Выделение/акцентная подложка | `BrushAccentLight` | `#DCEBFB` | выбранная строка, `:selected` |
 | Высота элемента формы | `ControlHeightStandard` | 30 | см. раздел выше |
 | Высота строки текста | `LineHeightBase`/`LineHeightLarge` | целая, считает `FontScale` | пары «показ + правка», см. [стандарт ниже](#текст-не-двигается-при-смене-состояния-стандарт) |
 

@@ -357,7 +357,8 @@ public partial class MainWindow : Window
         RecordPanel.AddPropertyRequested      += (_, _)          => ConstructorModule.CreatePropertyFromPanel();
         // Контекстное меню карточек свойств и Delete по ним — те же обработчики, что у
         // заголовков колонок таблицы (см. ConstructorControllerView.AttachRecordPanel).
-        ConstructorModule.AttachRecordPanel(RecordPanel);
+        ConstructorModule.AttachRecordPanel(RecordPanel, rid =>
+            _recordPanelLogicalOpen && _lastOpened?.RecordId == rid && RecordPanel.Shows(CurrentConstructorRepo));
         // «Добавить описание» из крошки нижнего блока — тем же путем: поле с ролью «Описание»
         // заводит контроллер, FieldsChanged ниже перестраивает панель и открывает блок на нем.
         RecordPanel.AddDescriptionRequested   += (_, _)          => ConstructorModule.CreateDescriptionFieldFromPanel();
@@ -1464,19 +1465,30 @@ public partial class MainWindow : Window
     }
 
     // Запоминаем последнюю ширину сайдбара, чтобы вернуть ее при повторном открытии
-    private double _lastSidebarWidth = 220;
+    private double _lastSidebarWidth = 252;
 
     private const double SidebarMin = 180;
     private const double SidebarMax = 500;
 
-    // Единая точка раскладки трех колонок (сайдбар | контент | правая панель) и обеих ручек
+    // Колонки RootGrid (см. MainWindow.axaml).
+    private const int ColRail    = 0;
+    private const int ColSidebar = 1;
+    private const int ColContent = 3;
+    private const int ColGap     = 4;
+    private const int ColRecord  = 5;
+
+    private const double PaneGap = 6;    // поле окна и зазор между панелями
+    private const double Rail    = 50;   // ширина ActivityBar
+
+    // Единая точка раскладки панелей (сайдбар | контент | правая панель) и обеих ручек
     // ресайза. Вызывается при любом изменении состояния панелей. Колонки Grid сами
     // учитывают ширину открытого сайдбара: контент/правая панель растягиваются на остаток.
     //
-    //   сайдбар (col2)   — пиксельная ширина при открытии, 0 при закрытии
-    //   контент  (col3)  — Star (растягивается), либо 0 когда коллекция скрыта
-    //   разделитель(col4)— виден только когда контент и правая панель открыты одновременно
-    //   панель   (col5)  — пиксельная при открытом контенте; Star когда коллекция скрыта; 0 когда закрыта
+    //   разделы  — поле, ActivityBar и линия до сайдбара; линии нет, когда сайдбар закрыт
+    //   сайдбар  — пиксельная ширина при открытии, 0 при закрытии
+    //   контент  — Star (растягивается), либо 0 когда коллекция скрыта
+    //   зазор    — есть только когда контент и правая панель открыты одновременно
+    //   запись   — пиксельная при открытом контенте; Star когда коллекция скрыта; 0 когда закрыта
     //
     // Правая колонка принадлежит странице записи конструктора.
     private void ApplyColumns()
@@ -1486,57 +1498,35 @@ public partial class MainWindow : Window
         var collection = !inConstructor || _collectionOpen;
         var record     = inConstructor && _recordPanelLogicalOpen;
 
-        // ── Сайдбар (col 2) ──
-        if (_sidebarOpen)
-        {
-            cols[2].MinWidth = SidebarMin;
-            cols[2].MaxWidth = SidebarMax;
-            cols[2].Width    = new GridLength(_lastSidebarWidth, GridUnitType.Pixel);
-        }
-        else
-        {
-            cols[2].MinWidth = 0;
-            cols[2].MaxWidth = 0;
-            cols[2].Width    = new GridLength(0);
-        }
+        cols[ColRail].Width          = new GridLength(PaneGap + Rail + (_sidebarOpen ? 1 : 0));
+        cols[ColSidebar].MinWidth    = _sidebarOpen ? SidebarMin : 0;
+        cols[ColSidebar].MaxWidth    = _sidebarOpen ? SidebarMax : 0;
+        cols[ColSidebar].Width       = new GridLength(_sidebarOpen ? _lastSidebarWidth : 0);
 
-        // ── Контент (col 3) | разделитель (col 4) | правая панель (col 5) ──
-        if (collection && record)             // обе панели открыты
-        {
-            cols[3].Width    = new GridLength(1, GridUnitType.Star);
-            cols[4].Width    = GridLength.Auto;
-            cols[5].MinWidth = AppSettings.RecordPanelWidthMin;
-            cols[5].MaxWidth = AppSettings.RecordPanelWidthMax;
-            cols[5].Width    = new GridLength(_recordPanelWidth, GridUnitType.Pixel);
-        }
-        else if (collection)                 // только коллекция → во всю ширину
-        {
-            cols[3].Width    = new GridLength(1, GridUnitType.Star);
-            cols[4].Width    = new GridLength(0);
-            cols[5].MinWidth = 0;
-            cols[5].MaxWidth = double.PositiveInfinity;
-            cols[5].Width    = new GridLength(0);
-        }
-        else                                 // только запись (коллекция скрыта) → во всю ширину
-        {
-            cols[3].Width    = new GridLength(0);
-            cols[4].Width    = new GridLength(0);
-            cols[5].MinWidth = 0;
-            cols[5].MaxWidth = double.PositiveInfinity;
-            cols[5].Width    = new GridLength(1, GridUnitType.Star);
-        }
+        var beside = collection && record;   // обе панели открыты
+        cols[ColContent].Width  = collection ? GridLength.Star : new GridLength(0);
+        cols[ColGap].Width      = new GridLength(beside ? PaneGap : 0);
+        cols[ColRecord].MinWidth = beside ? AppSettings.RecordPanelWidthMin : 0;
+        cols[ColRecord].MaxWidth = beside ? AppSettings.RecordPanelWidthMax : double.PositiveInfinity;
+        cols[ColRecord].Width    = beside     ? new GridLength(_recordPanelWidth)
+                                 : collection ? new GridLength(0)
+                                              : GridLength.Star;
 
         // ── Видимость блоков ──
-        Grid.SetColumnSpan(ModulesHost, 1);
-        ConstructorModule.IsVisible    = inConstructor && collection;
-        RecordPanel.IsVisible          = record;
-        RecordPanelSeparator.IsVisible = collection && record;
+        SidebarSeparator.IsVisible  = _sidebarOpen;
+        SidebarHost.IsVisible       = _sidebarOpen;
+        ModulesShade.IsVisible      = collection;
+        ModulesPane.IsVisible       = collection;
+        ConstructorModule.IsVisible = inConstructor && collection;
+        RecordShade.IsVisible       = record;
+        RecordPane.IsVisible        = record;
+        RecordPanel.IsVisible       = record;
 
         // ── Ручки ресайза ──
-        // Сайдбара — когда сайдбар открыт (висит на его правом крае поверх контента/панели).
         ResizeGrip.IsVisible       = _sidebarOpen;
         // Правой панели — только когда контент и панель открыты одновременно (граница между ними).
-        RecordResizeGrip.IsVisible = collection && record;
+        RecordResizeGrip.IsVisible = beside;
+        ConstructorModule.RedrawOpenRecord();
     }
 
     // ── Перетаскивание ручки-блока для изменения ширины сайдбара ─────────────────
@@ -1547,7 +1537,7 @@ public partial class MainWindow : Window
 
     private void OnGripPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
     {
-        var col = RootGrid.ColumnDefinitions[2];
+        var col = RootGrid.ColumnDefinitions[ColSidebar];
         _gripDragging   = true;
         _gripStartX     = e.GetPosition(RootGrid).X;
         _gripStartWidth = col.Width.IsAbsolute ? col.Width.Value : col.ActualWidth;
@@ -1562,7 +1552,7 @@ public partial class MainWindow : Window
         var dx       = e.GetPosition(RootGrid).X - _gripStartX;
         var newWidth = Math.Clamp(_gripStartWidth + dx, SidebarMin, SidebarMax);
 
-        var col = RootGrid.ColumnDefinitions[2];
+        var col = RootGrid.ColumnDefinitions[ColSidebar];
         col.Width = new Avalonia.Controls.GridLength(newWidth, Avalonia.Controls.GridUnitType.Pixel);
         _lastSidebarWidth = newWidth;
     }
@@ -1729,7 +1719,7 @@ public partial class MainWindow : Window
 
     private void OnRecordGripPressed(object? sender, Avalonia.Input.PointerPressedEventArgs e)
     {
-        var col = RootGrid.ColumnDefinitions[5];
+        var col = RootGrid.ColumnDefinitions[ColRecord];
         _recordGripDragging   = true;
         _recordGripStartX     = e.GetPosition(RootGrid).X;
         _recordGripStartWidth = col.Width.IsAbsolute ? col.Width.Value : col.ActualWidth;
@@ -1751,7 +1741,7 @@ public partial class MainWindow : Window
             AppSettings.RecordPanelWidthMin,
             AppSettings.RecordPanelWidthMax);
 
-        var col = RootGrid.ColumnDefinitions[5];
+        var col = RootGrid.ColumnDefinitions[ColRecord];
         col.Width = new Avalonia.Controls.GridLength(newWidth, Avalonia.Controls.GridUnitType.Pixel);
         _recordPanelWidth = (int)newWidth;
     }

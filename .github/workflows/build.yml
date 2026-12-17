@@ -369,6 +369,9 @@ jobs:
       - name: Главное окно и панель записи
         run: dotnet run --project Tests/Sections --configuration Release --no-build -- --only mainwindow
 
+      - name: Светлая и темная тема, смена на лету
+        run: dotnet run --project Tests/Sections --configuration Release --no-build -- --only theme
+
       - name: Фильтр баз в разделах
         run: dotnet run --project Tests/Sections --configuration Release --no-build -- --only sidebarfilter
 

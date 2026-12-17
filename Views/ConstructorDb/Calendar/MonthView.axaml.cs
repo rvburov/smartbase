@@ -302,7 +302,7 @@ public partial class MonthView : UserControl
         if (GridLines.Children.Count == 42 && lineT == _gridLinesT) return;
         _gridLinesT = lineT;
         GridLines.Children.Clear();
-        var lineBrush = new SolidColorBrush(Color.Parse("#E8E8E8"));
+        var lineBrush = AppTheme.Brush("BrushSeparator");
         for (var i = 0; i < 42; i++)
         {
             var col       = i % 7;
@@ -831,13 +831,13 @@ public partial class MonthView : UserControl
     }
 
     // Создает ghost-плашку (яркая красная, белый текст) при первом обращении.
-    private void _EnsureDragGhost(Color color)
+    private void _EnsureDragGhost(EventPaint paint)
     {
         if (_dragGhost is not null || _dragEv is null) return;
         _dragGhost = new Grid { Height = BarH, IsHitTestVisible = false };
         _dragGhost.Children.Add(new Border
         {
-            Background   = new SolidColorBrush(color),
+            Background   = paint.Line,
             CornerRadius = new CornerRadius(4),
         });
         _dragGhost.Children.Add(new TextBlock
@@ -845,7 +845,7 @@ public partial class MonthView : UserControl
             Text              = _dragEv.AllDay ? _dragEv.DisplayTitle : $"{_dragEv.StartDt:HH:mm} {_dragEv.DisplayTitle}",
             FontSize          = FontSizeBase,
             FontWeight        = WeightBold,
-            Foreground        = Brushes.White,
+            Foreground        = paint.OnLine,
             Margin            = new Thickness(8, 0, 4, 0),
             TextTrimming      = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
@@ -864,7 +864,7 @@ public partial class MonthView : UserControl
         var row = off / 7;
         var bx  = col * cw + 2;
         var bw  = cw - 4;
-        var color = Color.Parse(EventColors.Display(_dragEv.Color));
+        var paint = EventPaint.For(_dragEv.Color);
 
         // Возврат в исходный день: ставим ghost ровно на место оригинала (по его
         // фактическим координатам), не пересчитывая строку — так яркая плашка
@@ -873,7 +873,7 @@ public partial class MonthView : UserControl
         {
             if (_shiftedDay.HasValue) _RestoreShift(_shiftedDay.Value);
             // Поверхности лежат в начале сетки, как и холст призрака: координаты плашки — его.
-            _EnsureDragGhost(color);
+            _EnsureDragGhost(paint);
             _dragGhost!.Width = _dragSrc.Bounds.Width;
             Canvas.SetLeft(_dragGhost, _dragSrc.Bounds.X);
             Canvas.SetTop(_dragGhost, _dragSrc.Bounds.Y);
@@ -925,7 +925,7 @@ public partial class MonthView : UserControl
         }
         _shiftedDay = _dragTargetDay;
 
-        _EnsureDragGhost(color);
+        _EnsureDragGhost(paint);
 
         _dragGhost!.Width = bw;
         Canvas.SetLeft(_dragGhost, bx);

@@ -147,7 +147,7 @@ public partial class CalendarControllerView : UserControl
     // Размер шрифта меняется живьем: C#-виды строят ячейки с размером из ресурса, поэтому
     // активный вид пересобираем. Дельта последнего рендера — чтобы перерисовать при возврате
     // к календарю (изменение могло произойти, пока был открыт другой раздел).
-    private int _renderedFontDelta = FontScale.Delta;
+    private (int, bool) _renderedLook = AppTheme.Stamp;
     // То же для настроек календаря (дней в неделе, рабочие часы, прокрутка недели).
     private long _renderedCalendarStamp = CalendarSettings.Stamp;
 
@@ -155,8 +155,9 @@ public partial class CalendarControllerView : UserControl
     {
         base.OnAttachedToVisualTree(e);
         FontScale.Changed        += OnFontScaleChanged;
+        AppTheme.Changed         += OnFontScaleChanged;
         CalendarSettings.Changed += OnCalendarSettingsChanged;
-        if (_dbs.Count > 0 && (_renderedFontDelta != FontScale.Delta
+        if (_dbs.Count > 0 && (_renderedLook != AppTheme.Stamp
                                || _renderedCalendarStamp != CalendarSettings.Stamp))
             RefreshCurrent();
     }
@@ -164,6 +165,7 @@ public partial class CalendarControllerView : UserControl
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         FontScale.Changed        -= OnFontScaleChanged;
+        AppTheme.Changed         -= OnFontScaleChanged;
         CalendarSettings.Changed -= OnCalendarSettingsChanged;
         base.OnDetachedFromVisualTree(e);
     }
@@ -453,7 +455,7 @@ public partial class CalendarControllerView : UserControl
         _deferredScrollToNow = false;
 
         DataStamp               = ChangeBus.Now();
-        _renderedFontDelta      = FontScale.Delta;   // активный вид отрисован с текущим размером
+        _renderedLook      = AppTheme.Stamp;   // активный вид отрисован с текущим размером
         _renderedCalendarStamp  = CalendarSettings.Stamp;
 
         // 5-дневка: выходная дата в «Расписании»/«Дне»/«Неделе» невидима (пришла из
@@ -853,11 +855,11 @@ public partial class CalendarControllerView : UserControl
     private static DateTime StartOfWeek(DateTime d) => CalendarMath.StartOfWeek(d);
 
     private static readonly Avalonia.Media.IBrush BrushRed =
-        new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#FF3B30"));
+        AppTheme.Brush("BrushAccent");
     private static readonly Avalonia.Media.IBrush BrushSecondary =
-        new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#8E8E93"));
+        AppTheme.Brush("BrushSecondaryText");
     private static readonly Avalonia.Media.IBrush BrushPrimary =
-        new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#1C1C1E"));
+        AppTheme.Brush("BrushHeading");
 
     private void UpdateTitle()
     {

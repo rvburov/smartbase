@@ -187,7 +187,7 @@ internal static class MarkupTheme
     private static object? Resource(string key)
     {
         var app = Application.Current;
-        return app is not null && app.TryGetResource(key, ThemeVariant.Default, out var v) ? v : null;
+        return app is not null && app.TryGetResource(key, app.ActualThemeVariant, out var v) ? v : null;
     }
 
     private static double Size(string key, double fallback) =>

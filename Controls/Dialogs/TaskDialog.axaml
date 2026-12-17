@@ -23,7 +23,7 @@
                     Content="Удалить" IsVisible="False" />
             <Button Grid.Column="2" x:Name="CancelBtn" Classes="dialog"
                     Content="Отмена" />
-            <Button Grid.Column="4" x:Name="SaveBtn" Classes="dialog"
+            <Button Grid.Column="4" x:Name="SaveBtn" Classes="dialog accent"
                     Content="Сохранить" />
         </Grid>
 
@@ -60,7 +60,7 @@
                       HorizontalAlignment="Stretch"
                       Height="34"
                       Margin="0,0,0,12"
-                      Background="{StaticResource BrushSecondaryBg}"
+                      Background="{StaticResource BrushField}"
                       CornerRadius="{StaticResource RadiusBase}" />
 
             <!-- Исполнитель -->
@@ -72,7 +72,7 @@
                       HorizontalAlignment="Stretch"
                       Height="34"
                       Margin="0,0,0,12"
-                      Background="{StaticResource BrushSecondaryBg}"
+                      Background="{StaticResource BrushField}"
                       CornerRadius="{StaticResource RadiusBase}" />
 
             <!-- Назначил -->
@@ -84,7 +84,7 @@
                       HorizontalAlignment="Stretch"
                       Height="34"
                       Margin="0,0,0,12"
-                      Background="{StaticResource BrushSecondaryBg}"
+                      Background="{StaticResource BrushField}"
                       CornerRadius="{StaticResource RadiusBase}" />
 
             <!-- Срок: задача может быть без даты -->
@@ -129,7 +129,7 @@
                           HorizontalAlignment="Stretch"
                           Height="34"
                           Margin="0,0,0,12"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}" />
             </StackPanel>
 
@@ -142,7 +142,7 @@
                       HorizontalAlignment="Stretch"
                       Height="34"
                       Margin="0,0,0,6"
-                      Background="{StaticResource BrushSecondaryBg}"
+                      Background="{StaticResource BrushField}"
                       CornerRadius="{StaticResource RadiusBase}" />
 
             <!-- Видна, когда у существующей задачи снят срок: переноса не будет, и об этом

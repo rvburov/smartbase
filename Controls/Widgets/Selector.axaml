@@ -7,8 +7,8 @@
               ItemsSource="{Binding Items, RelativeSource={RelativeSource AncestorType=UserControl}}"
               SelectedIndex="{Binding SelectedIndex, RelativeSource={RelativeSource AncestorType=UserControl}, Mode=TwoWay}"
               DisplayMemberBinding="{Binding Label}"
-              Background="{StaticResource BrushSecondaryBg}"
-              BorderBrush="{StaticResource BrushSeparator}"
+              Background="{StaticResource BrushField}"
+              BorderBrush="{StaticResource BrushControlLine}"
               CornerRadius="{StaticResource RadiusBase}"
               Height="32"
               HorizontalAlignment="Stretch" />

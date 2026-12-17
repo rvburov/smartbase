@@ -74,7 +74,7 @@ public class AppMarkdown : StackPanel
     /// <summary>Размер шрифта, на котором собран текущий вид. Размеры запекаются в прогоны
     /// числами, поэтому смена «Размера шрифта» требует пересборки — как в таблице и в дереве
     /// боковой панели.</summary>
-    private int _renderedFontDelta = FontScale.Delta;
+    private (int, bool) _renderedLook = AppTheme.Stamp;
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
@@ -88,14 +88,16 @@ public class AppMarkdown : StackPanel
     {
         base.OnAttachedToVisualTree(e);
         FontScale.Changed += OnFontScaleChanged;
+        AppTheme.Changed  += OnFontScaleChanged;
 
         // Догоняющая пересборка: размер могли поменять, пока виджет был вне дерева.
-        if (_renderedFontDelta != FontScale.Delta) Render();
+        if (_renderedLook != AppTheme.Stamp) Render();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         FontScale.Changed -= OnFontScaleChanged;
+        AppTheme.Changed  -= OnFontScaleChanged;
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -103,7 +105,7 @@ public class AppMarkdown : StackPanel
 
     private void Render()
     {
-        _renderedFontDelta = FontScale.Delta;
+        _renderedLook = AppTheme.Stamp;
 
         var text = Markdown;
         if (string.IsNullOrEmpty(text))

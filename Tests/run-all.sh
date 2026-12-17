@@ -25,6 +25,10 @@ echo "== Главное окно и панель записи после уда�
 dotnet run --project Tests/Sections -f net10.0 -- --only mainwindow
 
 echo
+echo "== Светлая и темная тема: смена на лету =="
+dotnet run --project Tests/Sections -f net10.0 -- --only theme
+
+echo
 echo "== Фильтр баз в календаре и задачах =="
 dotnet run --project Tests/Sections -f net10.0 -- --only sidebarfilter
 

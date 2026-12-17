@@ -71,7 +71,7 @@
         <!-- Действия (2 равные кнопки с зазором 10) -->
         <Grid ColumnDefinitions="*,10,*">
             <Button Grid.Column="0" x:Name="ExecuteBtn"
-                    Classes="dialog"
+                    Classes="dialog accent"
                     Width="NaN" Height="36"
                     HorizontalAlignment="Stretch"
                     IsEnabled="False"

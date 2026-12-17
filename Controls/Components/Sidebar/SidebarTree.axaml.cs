@@ -240,7 +240,7 @@ public partial class SidebarTree : UserControl
         DataStamp = ChangeBus.Now();
         if (_dbs.Count == 0 && _pending.Count == 0) return;
 
-        _renderedFontDelta = FontScale.Delta;   // дерево отрисовано с текущим размером
+        _renderedLook = AppTheme.Stamp;   // дерево отрисовано с текущим размером
         _renderedOnlyInSection = OnlyInSection;
 
         var expandedIds = GetExpandedGroupIds();
@@ -924,7 +924,7 @@ public partial class SidebarTree : UserControl
 
     // Дельта последнего рендера дерева — чтобы перерисовать при возврате, если размер
     // меняли, пока сайдбар был не виден.
-    private int _renderedFontDelta = FontScale.Delta;
+    private (int, bool) _renderedLook = AppTheme.Stamp;
     private void OnFontScaleChanged() => Refresh();
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -936,7 +936,9 @@ public partial class SidebarTree : UserControl
         _keyHookTopLevel?.AddHandler(PointerPressedEvent, OnTopLevelPointerPressed, RoutingStrategies.Tunnel);
 
         FontScale.Changed += OnFontScaleChanged;
-        if (_dbs.Count > 0 && _renderedFontDelta != FontScale.Delta) Refresh();
+
+        AppTheme.Changed  += OnFontScaleChanged;
+        if (_dbs.Count > 0 && _renderedLook != AppTheme.Stamp) Refresh();
 
         // Плотность строк таблицы двигает и строки дерева (они выровнены построчно):
         // высота сидит в уже построенных строках, поэтому дерево пересобираем.
@@ -955,6 +957,7 @@ public partial class SidebarTree : UserControl
         _keyHookTopLevel?.RemoveHandler(PointerPressedEvent, OnTopLevelPointerPressed);
         _keyHookTopLevel = null;
         FontScale.Changed -= OnFontScaleChanged;
+        AppTheme.Changed  -= OnFontScaleChanged;
         Utils.ConstructorSettings.Changed -= OnConstructorSettingsChanged;
         CalendarSettings.Changed -= OnSectionSettingsChanged;
         TaskSettings.Changed     -= OnSectionSettingsChanged;
@@ -972,7 +975,7 @@ public partial class SidebarTree : UserControl
     }
 
     // Высота строки последнего рендера — чтобы догнать смену плотности, случившуюся, пока
-    // сайдбар был не виден (как _renderedFontDelta у размера шрифта).
+    // сайдбар был не виден (как _renderedLook у размера шрифта).
     private int _renderedRowHeight = Utils.ConstructorSettings.RowHeight;
 
     private void OnConstructorSettingsChanged()
@@ -1427,7 +1430,7 @@ public partial class SidebarTree : UserControl
         {
             Watermark = "Поиск свойств...",
             Height = 30, CornerRadius = radius,
-            Background = Brushes.White,
+            Background = AppTheme.Brush("BrushBg"),
             VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
         };
         panel.Children.Add(search);
@@ -1506,7 +1509,7 @@ public partial class SidebarTree : UserControl
 
         var listBox = new Border
         {
-            Background       = Brushes.White,
+            Background       = AppTheme.Brush("BrushBg"),
             BorderBrush     = (IBrush)this.FindResource("BrushSeparator")!,
             CornerRadius    = radius,
             // Padding НУЛЕВОЙ: полоса прокрутки прилегает ко всем краям карточки без белого
@@ -1566,7 +1569,7 @@ public partial class SidebarTree : UserControl
         {
             Watermark = "Поиск свойств...",
             Height = 30, CornerRadius = radius,
-            Background = Brushes.White,
+            Background = AppTheme.Brush("BrushBg"),
             VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
         };
         panel.Children.Add(search);
@@ -1645,7 +1648,7 @@ public partial class SidebarTree : UserControl
 
         var listBox = new Border
         {
-            Background       = Brushes.White,
+            Background       = AppTheme.Brush("BrushBg"),
             BorderBrush     = (IBrush)this.FindResource("BrushSeparator")!,
             CornerRadius    = radius,
             // Padding НУЛЕВОЙ: полоса прокрутки прилегает ко всем краям карточки без белого
@@ -2707,12 +2710,18 @@ public class SidebarNode
 // ── Плоская строка для отрисовки ──────────────────────────────────────────────
 public partial class SidebarRow : ObservableObject
 {
-    private const double IndentStep = 22;
+    // Шаг уровня; место шеврона (и галочки) чуть шире. У коллекции шеврона нет, но место под
+    // него в отступе остается — значок каждого уровня стоит правее значка родителя.
+    private const double IndentStep = 18;
+    private const double SlotWidth  = 22;
 
     // Кисти из общей палитры Colors.axaml (запасной hex — на случай отсутствия ресурса).
-    private static readonly IBrush Accent      = Brush("BrushAccent",        "#007AFF");
+    private static readonly IBrush SelectedText = Brush("BrushSelectedText", "#000000");
+    private static readonly IBrush DatabaseIcon = Brush("BrushViolet",       "#8244A8");
+    private static readonly IBrush GroupIcon    = Brush("BrushOrange",       "#895503");
+    private static readonly IBrush CollIcon     = Brush("BrushLink",         "#005FB8");
     private static readonly IBrush AccentLight = Brush("BrushAccentLight",   "#E5F0FF");
-    private static readonly IBrush Hover       = Brush("BrushSecondaryBg",   "#F2F2F7");
+    private static readonly IBrush Hover       = Brush("BrushHover",         "#F2F2F2");
     private static readonly IBrush Secondary   = Brush("BrushSecondaryText", "#8E8E93");
     private static readonly IBrush Primary     = Brush("BrushPrimaryText",   "#1C1C1E");
     private static readonly IBrush Red         = Brush("BrushRed",           "#FF3B30");
@@ -2828,30 +2837,32 @@ public partial class SidebarRow : ObservableObject
     // Раскрываемые узлы — группы и корни-БД (запертая и немонтированная не раскрываются).
     private bool Expandable => Node.IsGroup || (Node.IsDatabase && !Node.IsLocked && !Node.IsPending);
 
-    public Thickness IndentMargin => new(Depth * IndentStep, 0, 0, 0);
-    public double    ChevronSlot  => Expandable ? IndentStep : 0;
+    public Thickness IndentMargin => new(Depth * IndentStep + (Expandable ? 0 : SlotWidth), 0, 0, 0);
+    public double    ChevronSlot  => Expandable ? SlotWidth : 0;
 
     // Чекбокс есть только в разделах-агрегатах (SidebarModes.HasChecks) и только у коллекций:
     // ни у группы, ни у корня-БД его нет — они не «показываются», а раскрываются.
     private bool Checkable => Mode.HasChecks() && !Node.IsGroup && !Node.IsDatabase;
 
-    public double CheckboxSlot => Checkable ? IndentStep : 0;
+    public double CheckboxSlot => Checkable ? SlotWidth : 0;
     public bool   ShowCheckbox => Checkable;
 
     public bool      ShowChevron     => Expandable;
     public Geometry? ChevronGeometry => Node.IsExpanded ? Icon("IconChevronDown") : Icon("IconChevronRight");
     public Geometry? IconGeometry    => Node.IsLocked ? Icon("IconLock") : Node.IsDatabase ? Icon(Node.IsPostgres ? "IconServer" : "IconDatabase") : Node.IsGroup ? Icon("IconFolder") : Icon("IconCollection");
 
-    // «Без цвета» → серый: единое правило EventColors, кисти кешируются в ColorTools
+    // Цвет коллекции — тот же, что у полоски ее событий (EventPaint), краски кешируются
     // (свойство читается на каждой перерисовке строки дерева).
-    private IBrush ColorBrush => ColorTools.Solid(EventColors.Display(Node.Color)) ?? Brushes.Transparent;
+    private IBrush ColorBrush => EventPaint.For(Node.Color).Line;
 
     public IBrush CheckFill   => Checked ? ColorBrush : Brushes.Transparent;
     public IBrush CheckBorder => ColorBrush;
+    public IBrush CheckMark   => EventPaint.For(Node.Color).OnLine;
 
-    public IBrush IconBrush => Selected ? Accent : Secondary;
+    // Уровни дерева различаются цветом значка; у немонтированной базы он приглушен, как и имя.
+    public IBrush IconBrush => Node.IsPending ? Secondary : Node.IsDatabase ? DatabaseIcon : Node.IsGroup ? GroupIcon : CollIcon;
     // Имя немонтированной базы приглушено — узел «неживой», пока очередь ее не догрузит.
-    public IBrush NameBrush => Node.IsPending ? Secondary : Selected ? Accent : Primary;
+    public IBrush NameBrush => Node.IsPending ? Secondary : Selected ? SelectedText : Primary;
 
     public IBrush RowBackground =>
         Selected ? AccentLight :

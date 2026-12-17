@@ -32,7 +32,7 @@
             <Setter Property="Background" Value="Transparent" />
         </Style>
         <Style Selector="Button.link:pointerover">
-            <Setter Property="Foreground" Value="#0062CC" />
+            <Setter Property="Foreground" Value="{StaticResource BrushLink}" />
         </Style>
     </Window.Styles>
 
@@ -133,7 +133,7 @@
                     Content="Проверить соединение" />
             <Button Grid.Column="2" x:Name="CancelBtn" Classes="dialog"
                     Content="Отмена" />
-            <Button Grid.Column="4" x:Name="ConfirmBtn" Classes="dialog"
+            <Button Grid.Column="4" x:Name="ConfirmBtn" Classes="dialog accent"
                     Content="Подключить" />
         </Grid>
 

@@ -69,6 +69,8 @@ function tokenSandbox(run) {
     run(temporary, path.join(temporary, 'mockup/scripts/sync-tokens.py'));
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
+// Действующий цвет темы: проба themes, а без нее — значение программы.
+const colorOf = (theme, key) => tokens.palette.find(item => item.key === key)[theme];
 const failureOf = (...args) => { try { runPython(...args); } catch (error) { return error; } return null; };
 
 test('check отклоняет AXAML, измененный мимо tokens.json, pull забирает правку', () => {
@@ -81,11 +83,12 @@ test('check отклоняет AXAML, измененный мимо tokens.json,
     writeFileSync(source, after);
     const failure = failureOf(generator, 'check');
     expect(failure?.status).toBe(1);
-    expect(String(failure?.stderr)).toContain('ColorAccent: tokens.json #007AFF | AXAML #123456');
+    expect(String(failure?.stderr)).toContain(`ColorAccent: tokens.json ${tokens.values.ColorAccent} | AXAML #123456`);
     runPython(generator, 'pull');
     const json = JSON.parse(readFileSync(path.join(temporary, 'mockup/tokens/tokens.json'), 'utf8'));
     expect(json.resources.ColorAccent.value).toBe('#123456');
-    expect(json.themes.dark.ColorAccent).toBe(tokens.themes.dark.ColorAccent);
+    // Первая запись цвета — светлый словарь: темное значение осталось прежним.
+    expect(json.resources.ColorAccent.dark).toBe(colorOf('dark', 'ColorAccent'));
     expect(readFileSync(path.join(temporary, 'mockup/styles/tokens.css'), 'utf8')).toContain('--color-accent: #123456;');
     expect(runPython(generator, 'check')).toContain('актуальны');
   });
@@ -96,16 +99,17 @@ test('push переносит значения tokens.json в AXAML точечн
     const tokensFile = path.join(temporary, 'mockup/tokens/tokens.json');
     const json = JSON.parse(readFileSync(tokensFile, 'utf8'));
     json.resources.ColorSeparator.value = '#DDDDE2';
-    json.resources.BrushScrollbarThumb.value = '#909096';
+    json.resources.ColorScrollbarThumb.dark = '#70809A';
     json.resources.FontSizeBase.value = '13';
     writeFileSync(tokensFile, JSON.stringify(json, null, 2) + '\n');
     expect(failureOf(generator, 'check')?.status).toBe(1);
-    const colors = path.join(temporary, 'Assets/Styles/Colors.axaml'), controls = path.join(temporary, 'Assets/Styles/Controls.axaml');
-    const colorsBefore = readFileSync(colors, 'utf8'), controlsBefore = readFileSync(controls, 'utf8');
+    const colors = path.join(temporary, 'Assets/Styles/Colors.axaml'), colorsBefore = readFileSync(colors, 'utf8');
     expect(runPython(generator, 'push')).toContain('записано значений: 3');
-    const colorsAfter = readFileSync(colors, 'utf8'), controlsAfter = readFileSync(controls, 'utf8');
-    expect(colorsAfter).toBe(colorsBefore.replace('<Color x:Key="ColorSeparator">#E5E5EA</Color>', '<Color x:Key="ColorSeparator">#DDDDE2</Color>'));
-    expect(controlsAfter).toBe(controlsBefore.replace('Color="#A0A0A6"', 'Color="#909096"'));
+    const colorsAfter = readFileSync(colors, 'utf8'), line = (key, value) => `<Color x:Key="${key}">${value}</Color>`;
+    // Каждая тема правится в своем словаре, вторая не тронута.
+    expect(colorsAfter).toBe(colorsBefore
+      .replace(line('ColorSeparator', tokens.values.ColorSeparator), line('ColorSeparator', '#DDDDE2'))
+      .replace(line('ColorScrollbarThumb', colorOf('dark', 'ColorScrollbarThumb')), line('ColorScrollbarThumb', '#70809A')));
     expect(readFileSync(path.join(temporary, 'Assets/Styles/Typography.axaml'), 'utf8')).toContain('<x:Double x:Key="FontSizeBase">13</x:Double>');
     expect(runPython(generator, 'check')).toContain('актуальны');
     // Неверное значение не пишется никуда.
@@ -126,19 +130,25 @@ test('стили используют только объявленные пер
   }
 });
 
-test('adopt принимает светлую тему макета в значения программы, AXAML меняет только push', () => {
+test('adopt принимает пробные цвета обеих тем в значения программы, AXAML меняет только push', () => {
   tokenSandbox((temporary, generator) => {
     const colors = path.join(temporary, 'Assets/Styles/Colors.axaml'), before = readFileSync(colors, 'utf8');
     const read = () => JSON.parse(readFileSync(path.join(temporary, 'mockup/tokens/tokens.json'), 'utf8'));
     const initial = read();
-    expect(initial.themes.light.ColorAccent).not.toBe(initial.resources.ColorAccent.value);
+    initial.themes = { light: { ColorAccent: '#0A5FA8', ColorRed: '#A01010' }, dark: { ColorAccent: '#88AAFF' } };
+    writeFileSync(path.join(temporary, 'mockup/tokens/tokens.json'), JSON.stringify(initial, null, 2) + '\n');
+    runPython(generator, 'build');
+    expect(readFileSync(path.join(temporary, 'mockup/styles/tokens.css'), 'utf8')).toContain('#0A5FA8');
     runPython(generator, 'adopt', 'ColorAccent');
     const adopted = read();
-    expect(adopted.resources.ColorAccent.value).toBe(initial.themes.light.ColorAccent);
-    expect(adopted.resources.ColorSecondaryText.value).toBe(initial.resources.ColorSecondaryText.value);
+    expect([adopted.resources.ColorAccent.value, adopted.resources.ColorAccent.dark]).toEqual(['#0A5FA8', '#88AAFF']);
+    // Не названный цвет остается пробой.
+    expect(adopted.resources.ColorRed.value).toBe(initial.resources.ColorRed.value);
+    expect(adopted.themes.light).toEqual({ ColorRed: '#A01010' });
     expect(readFileSync(colors, 'utf8')).toBe(before);
-    expect(runPython(generator, 'push')).toContain('записано значений: 1');
-    expect(readFileSync(colors, 'utf8')).toBe(before.replace(/(<Color x:Key="ColorAccent">)[^<]+/, '$1' + initial.themes.light.ColorAccent));
+    expect(runPython(generator, 'push')).toContain('записано значений: 2');
+    const accents = ['#0A5FA8', '#88AAFF'];
+    expect(readFileSync(colors, 'utf8')).toBe(before.replace(/(<Color x:Key="ColorAccent">)[^<]+/g, (_, open) => open + accents.shift()));
     expect(failureOf(generator, 'adopt', 'НетТакого')?.status).toBeGreaterThan(0);
   });
 });
@@ -151,9 +161,7 @@ test('тема переключается кнопкой, цвета сцены 
     const color = (selector, name) => getComputedStyle(element.querySelector(selector))[name];
     return [color('.sb-collection-pane', 'backgroundColor'), color('.sb-activity', 'backgroundColor'), color('.sb-screen-heading', 'color')];
   });
-  // Принятый программой цвет (adopt) из темы уходит: тогда он равен значению программы.
-  const value = (theme, key) => rgb(tokens.themes[theme][key] ?? tokens.values[key]);
-  const expected = theme => [value(theme, 'ColorBg'), value(theme, 'ColorActivityBar'), rgb(tokens.mockupOnly[theme].heading)];
+  const expected = theme => ['ColorBg', 'ColorActivityBar', 'ColorHeading'].map(key => rgb(colorOf(theme, key)));
   expect(await colorsOf()).toEqual(expected('light'));
   await page.locator('#theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -166,6 +174,17 @@ test('тема переключается кнопкой, цвета сцены 
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     expect(await colorsOf()).toEqual(expected(theme));
   }
+});
+
+test('«Настройки → Оформление → Тема» и кнопка над окном показывают одну тему', async ({ page }) => {
+  await go(page, 'screen/settings-appearance');
+  const combo = stage(page).locator('[data-setting="ThemeCombo"]'), html = page.locator('html');
+  await expect(combo).toHaveValue('Светлая');
+  await combo.selectOption('Темная');
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  await page.locator('#theme-toggle').click();
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  await expect(combo).toHaveValue('Светлая');
 });
 
 test('текст читается в обеих темах: контраст не ниже 4,5', async ({ page }) => {
@@ -199,7 +218,7 @@ test('компоненты главного окна: список, недост
   const pager = stage(page).locator('.sb-pager .sb-nav-button').first();
   await expect(pager).toBeDisabled();
   expect(await pager.evaluate(element => { const style = getComputedStyle(element); return [style.opacity, style.backgroundColor, style.color]; }))
-    .toEqual(['1', rgb(tokens.mockupOnly.light['disabled-face']), rgb(tokens.mockupOnly.light['disabled-label'])]);
+    .toEqual(['1', rgb(colorOf('light', 'ColorDisabledFace')), rgb(colorOf('light', 'ColorDisabledText'))]);
   // Каждый уровень дерева — на 18 правее: значок коллекции правее значка группы.
   const lefts = await stage(page).evaluate(element => ['.sb-tree-db', '.sb-tree-group', '.sb-tree-collection'].map(selector =>
     element.querySelector(selector + ' > svg').getBoundingClientRect().left));

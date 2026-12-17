@@ -1,5 +1,6 @@
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
+using SmartBase.Utils;
 
 namespace SmartBase.Controls.Components;
 
@@ -8,12 +9,13 @@ namespace SmartBase.Controls.Components;
 /// ячеек и полос месяца. После правки (дубль, перенос, удаление) вид строит свои поверхности
 /// заново, и без общего кеша каждый видимый блок раскладывал бы свой текст повторно — на неделе
 /// с днями-гигантами сотни раскладок, 0,15–0,3 с на UI-потоке после каждой операции. Ключ — все,
-/// что задает раскладку (кисть — по цвету: раскладка запекает ее в себя); вытеснение — по
+/// что задает раскладку (кисть — по цвету и теме: раскладка запекает ее в себя, а кисть палитры
+/// с новой темой перекрашивается, и прежний цвет ей уже не соответствует); вытеснение — по
 /// давности обращения. Раскладки из кеша общие — владельцы их не освобождают. Только UI-поток.
 /// </summary>
 internal static class SharedTextLayouts
 {
-    private readonly record struct Key(string Text, Typeface Face, double Size, Color Color, TextAlignment Align,
+    private readonly record struct Key(string Text, Typeface Face, double Size, Color Color, bool Dark, TextAlignment Align,
                                        TextWrapping Wrap, bool Trim, double MaxWidth, double MaxHeight, int MaxLines);
 
     private const int Capacity = 6000;
@@ -28,7 +30,7 @@ internal static class SharedTextLayouts
                                  maxWidth, maxHeight, double.NaN, 0, maxLines);
         if (brush is not ISolidColorBrush solid) return Make();
 
-        var key = new Key(text, face, fontSize, solid.Color, align, wrap, trim, maxWidth, maxHeight, maxLines);
+        var key = new Key(text, face, fontSize, solid.Color, AppTheme.IsDark, align, wrap, trim, maxWidth, maxHeight, maxLines);
         if (Map.TryGetValue(key, out var node))
         {
             if (!ReferenceEquals(node, Lru.First))

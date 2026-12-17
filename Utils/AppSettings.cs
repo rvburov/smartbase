@@ -53,6 +53,8 @@ public static class AppSettings
     public static string SystemDbPath { get; } = Path.Combine(AppDataDir, "app.db");
     // Диагностический лог (Serilog → SQLite): единый файл на приложение, не per-database.
     public static string LogsDbPath { get; } = Path.Combine(AppDataDir, "logs.db");
+    // Пустой файл-метка: прошлый запуск закончился в темной теме (см. App.MarkSplashTheme).
+    public static string DarkSplashPath { get; } = Path.Combine(AppDataDir, "splash.dark");
     public static void EnsureCreated() =>
         Directory.CreateDirectory(AppDataDir);
 
@@ -189,6 +191,19 @@ public static class AppSettings
     public static void ForgetDialogSize(string window) => _store?.Remove(DialogSizeKey(window));
 
     private static string DialogSizeKey(string window) => $"dialog.{window}.size";
+
+    // ── Тема ───────────────────────────────────────────────────────────────────
+    //
+    // Стандарт — светлая: ее ключа в app.db нет. Незнакомое значение читается как светлая.
+    private const string ThemeDark = "dark";
+
+    public static bool LoadThemeDark() => _store?.Get(KeyTheme) == ThemeDark;
+
+    public static void SaveThemeDark(bool dark)
+    {
+        if (dark) _store?.Set(KeyTheme, ThemeDark);
+        else      _store?.Remove(KeyTheme);
+    }
 
     // ── Размер шрифта ──────────────────────────────────────────────────────────
     //
@@ -1267,6 +1282,7 @@ public static class AppSettings
     private const string KeyRecordPanelOpen  = "recordPanelOpen";
     private const string KeyRecordPanelWidth = "recordPanelWidth";
     private const string KeyGuideTocWidth    = "guideTocWidth";
+    private const string KeyTheme            = "theme";
     private const string KeyFontDelta        = "fontDelta";
     private const string KeyStartupModule    = "startupModule";
     private const string KeyTasksView        = "tasksView";

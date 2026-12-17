@@ -13,6 +13,7 @@
                    Text="Задачи"
                    VerticalAlignment="Center"
                    FontSize="{DynamicResource FontSizeLarge}"
+                   Foreground="{StaticResource BrushHeading}"
                    FontWeight="{StaticResource FontWeightBold}" />
 
         <!-- Поиск (однострочный): без фиксированной высоты (MinHeight + рост под шрифт) и
@@ -23,7 +24,7 @@
                  VerticalContentAlignment="Center"
                  Watermark="Поиск..."
                  CornerRadius="{StaticResource RadiusPill}"
-                 Background="{StaticResource BrushSecondaryBg}"
+                 Background="{StaticResource BrushField}"
                  ScrollViewer.VerticalScrollBarVisibility="Disabled" />
 
         <!-- Быстрый фильтр: пункт + сколько задач ему отвечает («Просрочено 2»).
@@ -41,7 +42,7 @@
                   Width="210" Height="30" Margin="0,0,8,0"
                   Padding="10,0,-4,0"
                   VerticalContentAlignment="Center"
-                  Background="{StaticResource BrushSecondaryBg}"
+                  Background="{StaticResource BrushField}"
                   CornerRadius="{StaticResource RadiusBase}">
             <ComboBox.ItemTemplate>
                 <DataTemplate>
@@ -124,7 +125,7 @@
         <ComboBox Grid.Column="4" x:Name="ViewSelector"
                   VerticalAlignment="Center"
                   Width="140" Height="30"
-                  Background="{StaticResource BrushSecondaryBg}"
+                  Background="{StaticResource BrushField}"
                   CornerRadius="{StaticResource RadiusBase}" />
     </Grid>
 

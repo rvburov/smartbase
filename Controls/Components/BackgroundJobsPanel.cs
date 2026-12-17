@@ -4,6 +4,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using SmartBase.Core;
 using SmartBase.Controls.Behaviors;
+using SmartBase.Utils;
 
 namespace SmartBase.Controls.Components;
 
@@ -36,7 +37,7 @@ public static partial class BackgroundJobsPanel
         var card = new Border
         {
             Width           = 330,
-            Background      = Brushes.White,
+            Background      = AppTheme.Brush("BrushBg"),
             BorderBrush     = Res<IBrush>(owner, "BrushSeparator", Brushes.Gray),
             BorderThickness = new Thickness(1),
             CornerRadius    = Res(owner, "RadiusBase", new CornerRadius(6)),

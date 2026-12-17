@@ -15,6 +15,7 @@
 
         <TextBlock x:Name="TitleLabel"
                    FontSize="{DynamicResource FontSizeLarge}"
+                   Foreground="{StaticResource BrushHeading}"
                    FontWeight="{StaticResource FontWeightBold}"
                    TextWrapping="Wrap" />
 
@@ -31,7 +32,7 @@
                    IsVisible="False" />
 
         <Grid ColumnDefinitions="*,Auto">
-            <Button Grid.Column="1" x:Name="AcceptBtn" Classes="dialog"
+            <Button Grid.Column="1" x:Name="AcceptBtn" Classes="dialog accent"
                     Content="Принято" />
         </Grid>
 

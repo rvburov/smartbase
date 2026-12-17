@@ -219,8 +219,7 @@
 .sb-dialog .sb-time-popup button { display:block; width:100%; padding:6px 10px; text-align:left; border:0; background:transparent; cursor:pointer; }
 .sb-dialog .sb-time-popup button:hover,.sb-dialog .sb-time-popup button[aria-selected='true'] { background:var(--accent-soft); }
 
-/* Главное действие окна: одна заметная кнопка. В программе все кнопки окна одинаковы —
-   расхождение записано в docs/ROADMAP.md. */
+/* Главное действие окна: одна заметная кнопка (Button.accent в Controls.axaml). */
 .sb-dialog .sb-actions > .sb-button[type=submit]:not(:disabled,.danger) {
   background:var(--accent-fill);
   border-color:var(--accent-fill);

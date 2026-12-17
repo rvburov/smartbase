@@ -168,11 +168,11 @@ internal static class RemovedLibraryMainWindowChecks
 
             activity.SetSidebarOpen(false);
             Pump(window);
-            Expect(root.ColumnDefinitions[2].ActualWidth < 1 && panel.IsVisible,
+            Expect(root.ColumnDefinitions[1].ActualWidth < 1 && panel.IsVisible,
                 "скрытие боковой панели сохраняет открытую запись");
             activity.SetSidebarOpen(true);
             Pump(window);
-            Expect(root.ColumnDefinitions[2].ActualWidth > 1 && panel.IsVisible
+            Expect(root.ColumnDefinitions[1].ActualWidth > 1 && panel.IsVisible
                 && Math.Abs(root.ColumnDefinitions[5].ActualWidth - recordWidth) < 1,
                 "возврат боковой панели сохраняет ширину страницы записи");
 

@@ -70,7 +70,7 @@
             <!-- Кнопки внизу -->
             <Grid Grid.Row="2" ColumnDefinitions="*,Auto,8,Auto" Margin="0,12,0,0">
                 <Button Grid.Column="1" x:Name="CancelBtn" Classes="dialog" Content="Отмена" />
-                <Button Grid.Column="3" x:Name="SaveBtn" Classes="dialog" Content="Сохранить" />
+                <Button Grid.Column="3" x:Name="SaveBtn" Classes="dialog accent" Content="Сохранить" />
             </Grid>
 
         </Grid>

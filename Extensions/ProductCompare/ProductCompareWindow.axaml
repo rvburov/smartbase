@@ -128,7 +128,7 @@
 
         <!-- Запуск -->
         <Button x:Name="ExecuteBtn"
-                Classes="dialog"
+                Classes="dialog accent"
                 Width="NaN" Height="36"
                 HorizontalAlignment="Stretch"
                 IsEnabled="False"

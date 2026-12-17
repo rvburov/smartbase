@@ -53,8 +53,7 @@
 }
 
 /* Недоступная navbtn (листание таблицы на первой и последней строке) — как остальные
-   недоступные кнопки. В программе ее рисует тема Fluent серой плашкой без рамки:
-   расхождение записано в docs/ROADMAP.md. */
+   недоступные кнопки. */
 .sb-stage button.sb-nav-button:disabled {
   border-color:var(--disabled-stroke);
   background:var(--disabled-face);

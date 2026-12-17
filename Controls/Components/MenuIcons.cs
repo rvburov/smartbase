@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using SmartBase.Utils;
 using Path = Avalonia.Controls.Shapes.Path;
 
 namespace SmartBase.Controls.Components;
@@ -44,7 +45,7 @@ public static class MenuIcons
     private static Geometry Eraser         => Icon("IconEraser");
     private static Geometry BookOpen       => Icon("IconBookOpen");
 
-    private static SolidColorBrush Red => new(Color.Parse("#FF3B30"));
+    private static IBrush Red => AppTheme.Brush("BrushRed");
 
     // Стандартный цвет текста/иконки меню (BrushPrimaryText, fallback — черный).
     private static IBrush PrimaryText =>

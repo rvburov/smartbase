@@ -42,7 +42,7 @@ public partial class NoticeBanner : UserControl
         {
             _kind = value;
             var (light, strong) = value == BannerKind.Info
-                ? (Brush("BrushAccentLight", "#E5F0FF"), Brush("BrushAccent", "#007AFF"))
+                ? (Brush("BrushAccentLight", "#E5F0FF"), Brush("BrushLink", "#005FB8"))
                 : (Brush("BrushRedLight",    "#FFE5E3"), Brush("BrushRed",    "#FF3B30"));
             Frame.Background       = light;
             Frame.BorderBrush      = strong;

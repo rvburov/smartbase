@@ -12,6 +12,7 @@ using Markdig.Extensions.TaskLists;
 using Markdig.Helpers;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
+using SmartBase.Utils;
 using Image = Avalonia.Controls.Image;
 using Path = Avalonia.Controls.Shapes.Path;
 
@@ -579,7 +580,7 @@ internal sealed class MarkupBlocks
             box.Child = new Path
             {
                 Data            = Glyph("CheckBoxGlyphGeometry"),
-                Stroke          = Brushes.White,
+                Stroke          = AppTheme.Brush("BrushOnDanger"),
                 StrokeThickness = MarkupTheme.CheckTickWidth,
                 StrokeLineCap   = PenLineCap.Round,
                 StrokeJoin      = PenLineJoin.Round,

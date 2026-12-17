@@ -44,7 +44,7 @@
                 VerticalContentAlignment="Center"
                 CornerRadius="{StaticResource RadiusMedium}"
                 Background="{StaticResource BrushSecondaryBg}"
-                BorderBrush="{StaticResource BrushSeparator}"
+                BorderBrush="{StaticResource BrushControlLine}"
                 BorderThickness="{DynamicResource BorderLine}" />
 
         <!-- Назад -->
@@ -89,6 +89,7 @@
         <TextBlock Grid.Column="4" x:Name="TitleLabel"
                    VerticalAlignment="Center"
                    FontSize="{DynamicResource FontSizeLarge}"
+                   Foreground="{StaticResource BrushHeading}"
                    FontWeight="{StaticResource FontWeightBold}"
  />
 
@@ -101,14 +102,14 @@
                  VerticalContentAlignment="Center"
                  Watermark="Поиск..."
                  CornerRadius="{StaticResource RadiusPill}"
-                 Background="{StaticResource BrushSecondaryBg}"
+                 Background="{StaticResource BrushField}"
                  ScrollViewer.VerticalScrollBarVisibility="Disabled" />
 
         <!-- Вид (Месяц/Неделя/День…) -->
         <ComboBox Grid.Column="6" x:Name="ViewSelector"
                   VerticalAlignment="Center"
                   Width="140" Height="30"
-                  Background="{StaticResource BrushSecondaryBg}"
+                  Background="{StaticResource BrushField}"
                   CornerRadius="{StaticResource RadiusBase}" />
     </Grid>
 

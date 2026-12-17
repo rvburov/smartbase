@@ -597,14 +597,14 @@ public partial class JournalRow : ObservableObject
     private bool _isHovered;
 
     public IBrush BackgroundBrush => IsSelected
-        ? new SolidColorBrush(Color.FromArgb(50, 128, 128, 128))
+        ? AppTheme.Brush("BrushAccentLight")
         : IsHovered
-            ? new SolidColorBrush(Color.FromArgb(25, 128, 128, 128))
+            ? AppTheme.Brush("BrushHover")
             : Brushes.Transparent;
 
     private JournalRow() { }
 
-    /// <summary>Заголовок дня: «среда – 1 июля 2026» (сегодня красным, прошлое серым).
+    /// <summary>Заголовок дня: «среда – 1 июля 2026» (сегодня акцентом, прошлое серым).
     /// Год обязателен: лента охватывает ~2 года, без него не понять, где находишься.</summary>
     public static JournalRow Header(DateTime date)
     {
@@ -615,10 +615,10 @@ public partial class JournalRow : ObservableObject
             HeaderDate = date.Date,
             DateHeader = $"{WeekDays[(int)date.DayOfWeek]} – {date.Day} {Months[date.Month - 1]} {date.Year}",
             HeaderBrush = date.Date == today
-                ? new SolidColorBrush(Color.Parse("#FF3B30"))
+                ? AppTheme.Brush("BrushAccent")
                 : date.Date < today
-                    ? new SolidColorBrush(Color.Parse("#8E8E93"))
-                    : new SolidColorBrush(Color.Parse("#1C1C1E")),
+                    ? AppTheme.Brush("BrushSecondaryText")
+                    : AppTheme.Brush("BrushPrimaryText"),
         };
     }
 
@@ -636,10 +636,10 @@ public partial class JournalRow : ObservableObject
         OriginalEvent = ev;
         Title         = ev.DisplayTitle;
         TimeText      = ev.AllDay ? "Весь день" : $"{ev.StartDt:HH:mm} – {ev.EndDt:HH:mm}";
-        ColorBrush    = new SolidColorBrush(Color.Parse(EventColors.Display(ev.Color)));
+        ColorBrush    = EventPaint.For(ev.Color).Line;
         TitleBrush    = isPast
-            ? new SolidColorBrush(Color.Parse("#8E8E93"))
-            : new SolidColorBrush(Color.Parse("#1C1C1E"));
+            ? AppTheme.Brush("BrushSecondaryText")
+            : AppTheme.Brush("BrushPrimaryText");
         IsLoadingPlaceholder = false;
     }
 }

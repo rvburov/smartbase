@@ -72,7 +72,7 @@
                                      Width="240" Height="{StaticResource ControlHeightStandard}"
                                      VerticalAlignment="Center"
                                      VerticalContentAlignment="Center"
-                                     Background="{StaticResource BrushSecondaryBg}"
+                                     Background="{StaticResource BrushField}"
                                      CornerRadius="{StaticResource RadiusBase}"
                                      Watermark="Не указана"
                                      LostFocus="OnProfileFieldChanged" />
@@ -91,7 +91,7 @@
                                      Width="240" Height="{StaticResource ControlHeightStandard}"
                                      VerticalAlignment="Center"
                                      VerticalContentAlignment="Center"
-                                     Background="{StaticResource BrushSecondaryBg}"
+                                     Background="{StaticResource BrushField}"
                                      CornerRadius="{StaticResource RadiusBase}"
                                      Watermark="Не указано"
                                      LostFocus="OnProfileFieldChanged" />
@@ -110,7 +110,7 @@
                                      Width="240" Height="{StaticResource ControlHeightStandard}"
                                      VerticalAlignment="Center"
                                      VerticalContentAlignment="Center"
-                                     Background="{StaticResource BrushSecondaryBg}"
+                                     Background="{StaticResource BrushField}"
                                      CornerRadius="{StaticResource RadiusBase}"
                                      Watermark="Не указано"
                                      LostFocus="OnProfileFieldChanged" />
@@ -146,7 +146,7 @@
                                      Width="240" Height="{StaticResource ControlHeightStandard}"
                                      VerticalAlignment="Center"
                                      VerticalContentAlignment="Center"
-                                     Background="{StaticResource BrushSecondaryBg}"
+                                     Background="{StaticResource BrushField}"
                                      CornerRadius="{StaticResource RadiusBase}"
                                      Watermark="Не указано"
                                      LostFocus="OnProfileFieldChanged" />
@@ -167,7 +167,7 @@
                                      Width="240" Height="{StaticResource ControlHeightStandard}"
                                      VerticalAlignment="Center"
                                      VerticalContentAlignment="Center"
-                                     Background="{StaticResource BrushSecondaryBg}"
+                                     Background="{StaticResource BrushField}"
                                      CornerRadius="{StaticResource RadiusBase}"
                                      Watermark="Не указана"
                                      LostFocus="OnProfileFieldChanged" />
@@ -227,7 +227,7 @@
                             <ComboBox Grid.Column="1" x:Name="AccessModeCombo"
                                       MaxWidth="250" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnAccessModeChanged">
                                 <ComboBoxItem Tag="admin"    Content="Подтверждение администратора" />
@@ -306,7 +306,7 @@
                                       Width="180" Height="{StaticResource ControlHeightStandard}"
                                       SelectedIndex="0"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnRetentionPeriodChanged">
                                 <ComboBoxItem Tag="0"  Content="Бессрочно" />
@@ -336,7 +336,7 @@
                                           Width="190" Height="{StaticResource ControlHeightStandard}"
                                           SelectedIndex="3"
                                           VerticalAlignment="Center"
-                                          Background="{StaticResource BrushSecondaryBg}"
+                                          Background="{StaticResource BrushField}"
                                           CornerRadius="{StaticResource RadiusBase}">
                                     <ComboBoxItem Tag="1"   Content="Старше 1 месяца" />
                                     <ComboBoxItem Tag="3"   Content="Старше 3 месяцев" />
@@ -401,6 +401,7 @@
                     <TextBlock Grid.Column="0" Text="Пользователи"
                                VerticalAlignment="Center"
                                FontSize="{DynamicResource FontSizeLarge}"
+                               Foreground="{StaticResource BrushHeading}"
                                FontWeight="{StaticResource FontWeightBold}"
                                TextTrimming="CharacterEllipsis"
                                Margin="0,0,12,0" />
@@ -418,7 +419,7 @@
                         <ComboBox x:Name="UsersDbCombo"
                                   Width="220" Height="{StaticResource ControlHeightStandard}"
                                   VerticalAlignment="Center"
-                                  Background="{StaticResource BrushSecondaryBg}"
+                                  Background="{StaticResource BrushField}"
                                   CornerRadius="{StaticResource RadiusBase}"
                                   ItemTemplate="{StaticResource NavbarDbTemplate}"
                                   SelectionChanged="OnUsersDbChanged" />
@@ -434,7 +435,7 @@
                         <ComboBox x:Name="ScopeCombo"
                                   Width="200" Height="{StaticResource ControlHeightStandard}"
                                   VerticalAlignment="Center"
-                                  Background="{StaticResource BrushSecondaryBg}"
+                                  Background="{StaticResource BrushField}"
                                   CornerRadius="{StaticResource RadiusBase}"
                                   SelectionChanged="OnScopeChanged" />
 
@@ -493,6 +494,7 @@
                 <TextBlock Grid.Column="0" Text="Детали"
                            VerticalAlignment="Center"
                            FontSize="{DynamicResource FontSizeLarge}"
+                           Foreground="{StaticResource BrushHeading}"
                            FontWeight="{StaticResource FontWeightBold}"
                            TextTrimming="CharacterEllipsis"
                            Margin="0,0,12,0" />
@@ -531,22 +533,18 @@
 
             <!-- Ручка-пилюля: плавает поверх линии, тянет высоту блока карточек. -->
             <Border Grid.Row="1"
-                    x:Name="HistoryPropsResizeGrip"
+                    x:Name="HistoryPropsResizeGrip" Classes="paneGrip onLine"
                     Width="34" Height="11"
                     Margin="0,0,0,-5"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
-                    CornerRadius="4"
-                    Background="{StaticResource BrushBg}"
-                    BorderBrush="{StaticResource BrushSeparator}"
-                    BorderThickness="{DynamicResource BorderLine}"
                     Cursor="SizeNorthSouth">
                 <StackPanel Orientation="Horizontal" Spacing="3"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Center">
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
+                    <Ellipse />
+                    <Ellipse />
+                    <Ellipse />
                 </StackPanel>
             </Border>
 
@@ -599,23 +597,19 @@
 
     <!-- Ручка перетягивания ширины панели «Детали» — вертикальная пилюля у ее левого
          края, плавает поверх разделителя (Margin -5). Видна вместе с панелью. -->
-    <Border Grid.Column="2" x:Name="HistoryDetailResizeGrip"
+    <Border Grid.Column="2" x:Name="HistoryDetailResizeGrip" Classes="paneGrip onLine"
             Width="11" Height="34"
             HorizontalAlignment="Left"
             VerticalAlignment="Center"
             Margin="-5,0,0,0"
-            CornerRadius="4"
-            Background="{StaticResource BrushBg}"
-            BorderBrush="{StaticResource BrushSeparator}"
-            BorderThickness="{DynamicResource BorderLine}"
             Cursor="SizeWestEast"
             IsVisible="False">
         <StackPanel Orientation="Vertical" Spacing="3"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center">
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
+            <Ellipse />
+            <Ellipse />
+            <Ellipse />
         </StackPanel>
     </Border>
 

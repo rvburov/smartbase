@@ -29,18 +29,20 @@ public partial class SidebarList : UserControl
     // Размер шрифта меняется живьем: строки строятся в C# с размером из ресурса, поэтому
     // перерисовываем список (с сохранением выбранного пункта). Дельта последнего рендера —
     // чтобы перерисовать при возврате, если размер меняли в другом разделе.
-    private int _renderedFontDelta = FontScale.Delta;
+    private (int, bool) _renderedLook = AppTheme.Stamp;
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
         FontScale.Changed += OnFontScaleChanged;
-        if (_items.Count > 0 && _renderedFontDelta != FontScale.Delta) Render();
+        AppTheme.Changed  += OnFontScaleChanged;
+        if (_items.Count > 0 && _renderedLook != AppTheme.Stamp) Render();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         FontScale.Changed -= OnFontScaleChanged;
+        AppTheme.Changed  -= OnFontScaleChanged;
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -63,7 +65,7 @@ public partial class SidebarList : UserControl
     // Перестроить строки из _items под текущий размер шрифта; выбранный пункт сохраняется.
     private void Render()
     {
-        _renderedFontDelta = FontScale.Delta;
+        _renderedLook = AppTheme.Stamp;
 
         RowsHost.Children.Clear();
         _rows.Clear();
@@ -79,7 +81,7 @@ public partial class SidebarList : UserControl
             {
                 Tag     = item.Id,
                 Height  = rowHeight,
-                Padding = new Thickness(10, 0, 0, 0),
+                Padding = new Thickness(8, 0, 0, 0),   // с полоской выбора 2 — те же 10, что у дерева
             };
             row.Classes.Add("navrow");
             if (item.Id == SelectedKey) row.Classes.Add("selected");

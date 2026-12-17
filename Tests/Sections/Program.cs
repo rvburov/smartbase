@@ -31,6 +31,8 @@
 //   --only sidebarops — раскладка строк боковой панели после сворачивания баз, подключения базы,
 //   переноса коллекции в группу и обратно, удаления коллекции.
 //   --only sidebarfilter — самостоятельная проверка фильтра баз календаря и задач на малых БД.
+//   --only theme — самостоятельная проверка смены темы на лету: кадры экранов против окна,
+//   открытого уже в нужной теме.
 
 using System.Diagnostics;
 using System.Reflection;
@@ -69,6 +71,7 @@ Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 if (only == "sidebarfilter") return SidebarFilterChecks.Run();
 if (only == "mainwindow") return RemovedLibraryMainWindowChecks.Run();
+if (only == "theme") return ThemeSwitchChecks.Run();
 
 // Настоящий старт App (сплэш, фоновая подготовка, окно) без экрана — --only app. Папку данных
 // отладочная сборка берет рядом с ближайшей меткой SmartBase.csproj вверх от программы

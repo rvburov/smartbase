@@ -13,6 +13,7 @@
                    Text="Оформление"
                    VerticalAlignment="Center"
                    FontSize="{DynamicResource FontSizeLarge}"
+                   Foreground="{StaticResource BrushHeading}"
                    FontWeight="{StaticResource FontWeightBold}"
  />
 

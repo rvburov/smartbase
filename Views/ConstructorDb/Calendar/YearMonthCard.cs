@@ -46,13 +46,8 @@ internal sealed class YearMonthCard : Control
 
     // Подсветка дня по числу событий: 1, 2–5, 6–8, 9 и больше.
     private static readonly (IBrush Bg, IBrush Text)[] Steps =
-    [
-        (Solid(Color.FromArgb(40, 255, 204,   0)), Solid(Color.FromArgb(255, 140, 100,   0))),
-        (Solid(Color.FromArgb(40, 255, 149,   0)), Solid(Color.FromArgb(255, 160,  70,   0))),
-        (Solid(Color.FromArgb(40, 255,  90, 140)), Solid(Color.FromArgb(255, 180,  30,  80))),
-        (Solid(Color.FromArgb(40, 255,  59,  48)), Solid(Color.FromArgb(255, 160,  20,  10))),
-    ];
-    private static readonly IBrush OtherMonth = Solid(Color.Parse("#E5E5EA"));
+        [.. Enumerable.Range(1, 4).Select(n => (AppTheme.Brush($"BrushHeat{n}Bg"), AppTheme.Brush($"BrushHeat{n}Text")))];
+    private static readonly IBrush OtherMonth = AppTheme.Brush("BrushLineStrong");
     private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
 
     private static IBrush Solid(Color c) => new SolidColorBrush(c).ToImmutable();
@@ -176,7 +171,8 @@ internal sealed class YearMonthCard : Control
         // Прозрачный фон — карточка ловит нажатия всей площадью (двойное — переход в месяц).
         context.FillRectangle(Brushes.Transparent, new Rect(size));
 
-        var red       = Brush("BrushRed", "#FF3B30");
+        var todayFill = AppTheme.Brush("BrushAccentFill");
+        var weekend   = AppTheme.Brush("BrushWeekend");
         var primary   = Brush("BrushPrimaryText", "#1C1C1E");
         var secondary = Brush("BrushSecondaryText", "#8E8E93");
         var bold      = Weight("FontWeightBold");
@@ -184,7 +180,7 @@ internal sealed class YearMonthCard : Control
 
         // Название: TextBlock высотой 32 с отступами (6, 6, 0, 2), текст с левого края.
         var isTitleMonth = _year == DateTime.Today.Year && _month == DateTime.Today.Month;
-        var title = Layout(MonthNames[_month - 1], bold, isTitleMonth ? red : primary, TextAlignment.Left,
+        var title = Layout(MonthNames[_month - 1], bold, isTitleMonth ? AppTheme.Brush("BrushAccent") : primary, TextAlignment.Left,
                            CardW - 6, TitleH - 8);
         title.Draw(context, new Point(6 + title.OverhangLeading, 6));
 
@@ -193,7 +189,7 @@ internal sealed class YearMonthCard : Control
         // Дни недели: надпись на всю ширину ячейки, по центру по вертикали.
         for (var c = 0; c < 7; c++)
         {
-            var brush   = c >= 5 ? red : secondary;
+            var brush   = c >= 5 ? weekend : secondary;
             var measure = Layout(DayNames[c], normal, brush, TextAlignment.Center, CellW, Dch);
             var h       = Desired(measure).Height;
             var label   = Layout(DayNames[c], normal, brush, TextAlignment.Center, CellW, h);
@@ -223,8 +219,8 @@ internal sealed class YearMonthCard : Control
             if (isToday && isCurrentMonth)
             {
                 box  = new Rect(Center(slot.X, CellW, Box), Center(slot.Y, Dch, Box), Box, Box);
-                fore = Brushes.White;
-                context.DrawRectangle(red, null, new Rect(cell.X + box.X, cell.Y + box.Y, box.Width, box.Height), Box / 2, Box / 2);
+                fore = AppTheme.Brush("BrushOnAccentFill");
+                context.DrawRectangle(todayFill, null, new Rect(cell.X + box.X, cell.Y + box.Y, box.Width, box.Height), Box / 2, Box / 2);
             }
             else if (count >= 1 && isCurrentMonth)
             {
@@ -236,7 +232,7 @@ internal sealed class YearMonthCard : Control
             else
             {
                 box  = new Rect(Center(slot.X, CellW, Box), Center(slot.Y, Dch, Box), Box, Box);
-                fore = !isCurrentMonth ? OtherMonth : i % 7 >= 5 ? secondary : primary;
+                fore = !isCurrentMonth ? OtherMonth : i % 7 >= 5 ? weekend : primary;
             }
 
             // Число: надпись по содержимому, по центру рамки.

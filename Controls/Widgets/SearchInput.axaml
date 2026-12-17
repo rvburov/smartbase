@@ -9,8 +9,8 @@
              Text="{Binding Text, RelativeSource={RelativeSource AncestorType=UserControl}, Mode=TwoWay}"
              Watermark="Поиск..."
              CornerRadius="{StaticResource RadiusPill}"
-             Background="{StaticResource BrushSecondaryBg}"
-             BorderBrush="{StaticResource BrushSeparator}"
+             Background="{StaticResource BrushField}"
+             BorderBrush="{StaticResource BrushControlLine}"
              Padding="12,6"
              MinHeight="32"
              ScrollViewer.VerticalScrollBarVisibility="Disabled" />

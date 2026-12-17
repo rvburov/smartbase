@@ -579,7 +579,7 @@ public partial class TaskListView : UserControl
             Width               = fraction <= 0 ? 0 : Math.Max(height, Math.Round(width * fraction)),
             Height              = height,
             CornerRadius        = new CornerRadius(99),
-            Background          = new SolidColorBrush(Color.Parse(color)),
+            Background          = EventPaint.Stripe(color),
             HorizontalAlignment = HorizontalAlignment.Left,
         };
 
@@ -642,12 +642,12 @@ public partial class TaskListView : UserControl
             return c;
         }
 
-        // Левая колонка: название + «Исполнитель X · Назначил Y». Название обычным начертанием:
-        // жирным оно спорило с заголовком коллекции и именами людей, а выделяет карточку и так
-        // ее рамка; жирными остаются исполнитель и «Назначил» — то, что в строке ищут глазами.
+        // Левая колонка: название + «Исполнитель X · Назначил Y». Жирным — только название: оно
+        // главное в карточке, строка людей под ним обычная и серая (система дизайна, mockup).
         var title = (TextBlock)Bound(new TextBlock
         {
             TextTrimming = TextTrimming.CharacterEllipsis,
+            FontWeight   = bold,
         },
         (TextBlock.TextProperty,             nameof(TaskCardVm.TitleValue)),
         (TextBlock.ForegroundProperty,       nameof(TaskCardVm.TitleColor)),
@@ -659,11 +659,11 @@ public partial class TaskListView : UserControl
         // невидимым — а «—» прямо говорит, чего не хватает.
         var people = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         people.Children.Add(new TextBlock { Text = "Исполнитель", Foreground = secondary });
-        people.Children.Add(Bound(new TextBlock { Foreground = secondary, FontWeight = bold },
+        people.Children.Add(Bound(new TextBlock { Foreground = secondary },
                                   (TextBlock.TextProperty, nameof(TaskCardVm.ExecutorText))));
         people.Children.Add(new TextBlock { Text = "·", Foreground = secondary, Margin = new Thickness(4, 0) });
         people.Children.Add(new TextBlock { Text = "Назначил", Foreground = secondary });
-        people.Children.Add(Bound(new TextBlock { Foreground = secondary, FontWeight = bold },
+        people.Children.Add(Bound(new TextBlock { Foreground = secondary },
                                   (TextBlock.TextProperty, nameof(TaskCardVm.AssignerText))));
 
         var left = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
@@ -832,7 +832,7 @@ public partial class TaskCardVm : ObservableObject
     /// <summary>Фон карточки: выделение заметнее наведения (та же серая полупрозрачная
     /// заливка, что у выделенных строк календаря).</summary>
     public IBrush BackgroundBrush => IsSelected
-        ? new SolidColorBrush(Color.FromArgb(50, 128, 128, 128))
+        ? Brush("BrushAccentLight", "#E5F0FF")
         : IsHovered ? Brush("BrushInactiveBg", "#FAFAFA") : Brush("BrushBg", "#FFFFFF");
 
     /// <summary>Рамка: у выделенной карточки — акцентная (одной заливки мало, карточки и так
@@ -944,7 +944,7 @@ public partial class TaskCardVm : ObservableObject
         StatusText = task.Status.Length > 0 ? task.Status : ConstructorRepository.TaskStatusPlanned;
         (StatusBg, StatusFg) = StatusText switch
         {
-            ConstructorRepository.TaskStatusActive => (Brush("BrushAccentLight", "#E5F0FF"), Brush("BrushAccent", "#007AFF")),
+            ConstructorRepository.TaskStatusActive => (Brush("BrushAccentLight", "#E5F0FF"), Brush("BrushLink", "#005FB8")),
             ConstructorRepository.TaskStatusDone   => (Brush("BrushGreenLight", "#E3F7E9"), Brush("BrushGreen", "#34C759")),
             _ => (Brush("BrushSecondaryBg", "#F2F2F7"), Brush("BrushSecondaryText", "#8E8E93")),
         };
@@ -962,7 +962,7 @@ public partial class TaskCardVm : ObservableObject
 
         // Цветовая полоска коллекции — как в списке календаря; правило «дефолтный синий =
         // без цвета → серый» живет в EventColors, кисти кешируются (карточек на экране много).
-        StripeBrush = ColorTools.Solid(EventColors.Display(task.Color)) ?? Brushes.Transparent;
+        StripeBrush = EventPaint.Stripe(task.Color);
     }
 
     private static string FormatDay(DateTime d) => $"{d.Day} {Months[d.Month - 1]}";

@@ -147,7 +147,7 @@
             </Border>
             <components:ProgressIndicator x:Name="Progress" />
             <Grid ColumnDefinitions="*,10,*">
-                <Button Grid.Column="0" x:Name="ExecuteBtn" Classes="dialog" Width="NaN" Height="36"
+                <Button Grid.Column="0" x:Name="ExecuteBtn" Classes="dialog accent" Width="NaN" Height="36"
                         HorizontalAlignment="Stretch" IsEnabled="False" Content="Запустить" Click="OnExecuteClick" />
                 <Button Grid.Column="2" x:Name="StopBtn" Classes="dialog" Width="NaN" Height="36"
                         HorizontalAlignment="Stretch" IsEnabled="False" Content="Остановить" Click="OnStopClick" />

@@ -58,6 +58,10 @@ internal sealed class SurfaceStyle
     public IBrush Accent      { get; private set; } = Brushes.RoyalBlue;
     public IBrush AccentLight { get; private set; } = Brushes.LightBlue;    // BrushAccentLight — выделенная запись и колонка
     public IBrush SelectTint  { get; private set; } = new SolidColorBrush(Colors.RoyalBlue, 0.08);   // тонировка диапазона
+    public IBrush OnAccent    { get; private set; } = Brushes.White;        // BrushOnDanger — знак на яркой заливке
+    public IBrush Link        { get; private set; } = Brushes.RoyalBlue;
+    public IBrush Field       { get; private set; } = Brushes.White;
+    public IBrush ControlLine { get; private set; } = Brushes.LightGray;    // рамка карточки-поля
     public IBrush Red         { get; private set; } = Brushes.Red;
     public IBrush Green       { get; private set; } = Brushes.Green;
     public IBrush SeparatorBrush { get; private set; } = Brushes.LightGray;
@@ -123,20 +127,24 @@ internal sealed class SurfaceStyle
         s.AccentLight = s.Brush("BrushAccentLight",   Brushes.LightBlue);
         // Тонировка диапазона — акцент с прозрачностью 0,08, как Background рамки прежнего слоя.
         s.SelectTint  = new SolidColorBrush(s.Accent is ISolidColorBrush sc ? sc.Color : Colors.RoyalBlue, 0.08);
+        s.OnAccent    = s.Brush("BrushOnDanger",      Brushes.White);
+        s.Link        = s.Brush("BrushLink",          s.Accent);
+        s.Field       = s.Brush("BrushField",         s.Bg);
+        s.ControlLine = s.Brush("BrushControlLine",   Brushes.LightGray);
         s.Red         = s.Brush("BrushRed",           Brushes.Red);
         s.Green       = s.Brush("BrushGreen",         Brushes.Green);
         s.SeparatorBrush       = s.Brush("BrushSeparator", Brushes.LightGray);
-        s.ChoiceBg             = s.Brush("BrushSecondaryBg", Brushes.WhiteSmoke);
-        s.ChoiceBorder         = s.Brush("BrushSeparator",   Brushes.LightGray);
-        s.ChoiceBgDisabled     = s.Brush("ComboBoxBackgroundDisabled",              Brushes.LightGray);
-        s.ChoiceBorderDisabled = s.Brush("ComboBoxBorderBrushDisabled",             Brushes.Gray);
-        s.ChoiceGlyphBrush     = s.Brush("ComboBoxDropDownGlyphForeground", s.Secondary);
-        s.ChoiceGlyphDisabled  = s.Brush("ComboBoxDropDownGlyphForegroundDisabled", s.ChoiceGlyphBrush);
+        s.ChoiceBg             = s.Field;
+        s.ChoiceBorder         = s.ControlLine;
+        s.ChoiceBgDisabled     = s.Brush("BrushDisabledFace",   Brushes.LightGray);
+        s.ChoiceBorderDisabled = s.Brush("BrushDisabledStroke", Brushes.Gray);
+        s.ChoiceGlyphBrush     = s.Secondary;
+        s.ChoiceGlyphDisabled  = s.Brush("BrushDisabledText", s.ChoiceGlyphBrush);
         s.RadiusMedium         = s._res("RadiusMedium") is CornerRadius radius ? radius.TopLeft : 8;
         s.ChoiceRadius         = s.RadiusMedium;
         s.LineWidth   = s.Dbl("SeparatorThickness", 1);
         s.AccentHalf      = new SolidColorBrush(s.Accent is ISolidColorBrush ac ? ac.Color : Colors.RoyalBlue, 0.5);
-        s.WhiteHalf       = new SolidColorBrush(Colors.White, 0.5);
+        s.WhiteHalf       = new SolidColorBrush(s.OnAccent is ISolidColorBrush wc ? wc.Color : Colors.White, 0.5);
         s.CheckBorderHalf = new Pen(new SolidColorBrush(s.Primary is ISolidColorBrush pc ? pc.Color : Colors.Black, 0.5), s.LineWidth);
         s.Separator   = new Pen(s.SeparatorBrush, s.LineWidth);
         s.CheckBorder = new Pen(s.Primary, s.LineWidth);
@@ -186,6 +194,9 @@ internal sealed class SurfaceStyle
         }
         return geo;
     }
+
+    /// <summary>Цвет значка типа поля по ключу иконки (<see cref="FieldTypeIcons.BrushKey"/>).</summary>
+    public IBrush TypeBrush(string? iconKey) => Brush(FieldTypeIcons.BrushKey(iconKey), Secondary);
 
     /// <summary>Координата на физическом пикселе кадра.</summary>
     public static double Snap(double v, double scale) => Math.Round(v * scale) / scale;
@@ -257,7 +268,7 @@ internal sealed class SurfaceStyle
 
     /// <summary>Галочка — как единый CheckBox приложения (AppCheckBox) в квадрате
     /// <paramref name="square"/> 16×16 (уже на целом пикселе): радиус 2, рамка в толщину линии цветом
-    /// текста; отмеченная — заливка и рамка акцентом, белый глиф 12×12 внутри. Недоступная
+    /// текста; отмеченная — заливка и рамка акцентом, глиф 12×12 цветом текста на заливке внутри. Недоступная
     /// (CheckBox:disabled, Opacity 0,5) — заливка и рамка полупрозрачные каждая, как рисует их Border.</summary>
     public void DrawCheckbox(DrawingContext ctx, Rect square, bool isChecked, bool enabled = true)
     {
@@ -272,7 +283,7 @@ internal sealed class SurfaceStyle
             else         ctx.DrawRectangle(AccentHalf, new Pen(AccentHalf, LineWidth), ring);
             if (Check is not null)
                 DrawIcon(ctx, Check, x + (CheckSize - CheckGlyph) / 2, y + (CheckSize - CheckGlyph) / 2,
-                         enabled ? Brushes.White : WhiteHalf, CheckGlyph, 2.5);
+                         enabled ? OnAccent : WhiteHalf, CheckGlyph, 2.5);
         }
         else
         {

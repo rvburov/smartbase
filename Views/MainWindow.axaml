@@ -14,130 +14,108 @@
     <!-- Хост масштабирования: LayoutTransform на корне → весь интерфейс перекомпоновывается
          в логических пикселях и заполняет окно (см. Utils/Scaling + MainWindow.ApplyScale). -->
     <LayoutTransformControl x:Name="ScaleHost">
-    <Grid x:Name="RootGrid">
+    <!-- Три панели на подложке: навигация (разделы и сайдбар), рабочая область, запись.
+         Между ними и по краям окна — зазор 6, в зазорах ручки ширины. Линия под шапкой (56)
+         у каждой панели своя: сплошная полоса пересекала бы зазоры. -->
+    <Grid x:Name="RootGrid"
+          Background="{StaticResource BrushPaneBed}">
         <Grid.ColumnDefinitions>
-            <!-- ActivityBar | разделитель | сайдбар | контент | разделитель | панель записи -->
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="220" MinWidth="180" MaxWidth="500" />
+            <!-- поле 6 + разделы 50 + линия 1 | сайдбар | зазор | контент | зазор | запись | поле.
+                 Ширины ведет MainWindow.ApplyColumns. -->
+            <ColumnDefinition Width="57" />
+            <ColumnDefinition Width="252" MinWidth="180" MaxWidth="500" />
+            <ColumnDefinition Width="6" />
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="6" />
             <ColumnDefinition Width="0" />
+            <ColumnDefinition Width="6" />
         </Grid.ColumnDefinitions>
 
-        <!-- Подложка под ActivityBar и разделитель ЕДИНОЙ заливкой (Aliased): заливка
-             панели и защелкнутая в целый пиксель линия — разные элементы, на дробных
-             позициях (зум ≠ 1) их края расходились и между ними оставалась белая щель.
-             Подложка снапится к тому же пикселю, что и линия, — стык закрыт. -->
-        <Rectangle Grid.Column="0" Grid.ColumnSpan="2"
-                   RenderOptions.EdgeMode="Aliased"
-                   Fill="{StaticResource BrushSecondaryBg}" />
+        <!-- ── Навигация ── -->
+        <Border Grid.ColumnSpan="2" Classes="paneShade" Margin="6,6,0,6" />
+        <Border Grid.ColumnSpan="2" Classes="pane" Margin="6,6,0,6"
+                Background="{StaticResource BrushActivityBar}">
+            <Grid ColumnDefinitions="Auto,Auto,*">
+                <comp:ActivityBar Grid.Column="0"
+                                  x:Name="ActivityBarControl" />
 
-        <!-- Левая панель активности (48px) -->
-        <comp:ActivityBar Grid.Column="0"
-                          x:Name="ActivityBarControl" />
+                <!-- Линия между разделами и сайдбаром: при закрытом сайдбаре не нужна -->
+                <Border Grid.Column="1"
+                        x:Name="SidebarSeparator"
+                        Classes="separator v" />
 
-        <!-- Вертикальный разделитель справа от ActivityBar -->
-        <Border Grid.Column="1"
-                Classes="separator v" />
+                <!-- Боковые панели (скрываются/показываются по модулю) -->
+                <Grid Grid.Column="2" x:Name="SidebarHost">
+                    <comp:SidebarTree x:Name="CalendarSidebar" />
+                    <comp:SidebarTree x:Name="TasksSidebar" IsVisible="False" />
+                    <comp:SidebarTree x:Name="ConstructorSidebar" IsVisible="False" />
+                    <comp:SidebarList x:Name="SettingsSidebar" IsVisible="False" />
+                    <comp:SidebarList x:Name="ExtensionsSidebar" IsVisible="False" />
+                    <comp:SidebarList x:Name="ProfileSidebar" IsVisible="False" />
+                    <Border Classes="separator h"
+                            VerticalAlignment="Top"
+                            Margin="0,56,0,0" />
+                </Grid>
+            </Grid>
+        </Border>
 
-        <!-- Боковые панели (скрываются/показываются по модулю).
-             Разделительная линия — отдельный separator v у правого края (не бордер
-             контейнера: контейнер с контентом алиасить нельзя, а отдельная линия
-             защелкивается в целый пиксель — четкая при любом зуме).
-             Ручка вынесена в колонку 3 (как у панели записи). -->
-        <Grid Grid.Column="2">
-            <comp:SidebarTree x:Name="CalendarSidebar" />
-            <comp:SidebarTree x:Name="TasksSidebar" IsVisible="False" />
-            <comp:SidebarTree x:Name="ConstructorSidebar" IsVisible="False" />
-            <comp:SidebarList x:Name="SettingsSidebar" IsVisible="False" />
-            <comp:SidebarList x:Name="ExtensionsSidebar" IsVisible="False" />
-            <comp:SidebarList x:Name="ProfileSidebar" IsVisible="False" />
-        </Grid>
-        <Border Grid.Column="2"
-                Classes="separator v"
-                HorizontalAlignment="Right" />
-
-        <!-- Основная область контента -->
+        <!-- ── Рабочая область ── -->
         <!-- Остальные разделы (календарь, задачи, профиль, расширения,
-             настройки) добавляет сюда первый показ (MainWindow.Sections.cs). -->
-        <Grid Grid.Column="3" x:Name="ModulesHost">
-            <con:ConstructorControllerView x:Name="ConstructorModule" IsVisible="False" />
-        </Grid>
+             настройки) добавляет в ModulesHost первый показ (MainWindow.Sections.cs). -->
+        <Border Grid.Column="3" x:Name="ModulesShade" Classes="paneShade" Margin="0,6" />
+        <Border Grid.Column="3" x:Name="ModulesPane" Classes="pane" Margin="0,6">
+            <Grid>
+                <Grid x:Name="ModulesHost">
+                    <con:ConstructorControllerView x:Name="ConstructorModule" IsVisible="False" />
+                </Grid>
+                <Border Classes="separator h"
+                        VerticalAlignment="Top"
+                        Margin="0,56,0,0" />
+            </Grid>
+        </Border>
 
-        <!-- Вертикальный разделитель слева от панели записи -->
-        <Border Grid.Column="4"
-                x:Name="RecordPanelSeparator"
-                Classes="separator v"
-                IsVisible="False" />
+        <!-- ── Запись конструктора ── -->
+        <Border Grid.Column="5" x:Name="RecordShade" Classes="paneShade" Margin="0,6" IsVisible="False" />
+        <Border Grid.Column="5" x:Name="RecordPane" Classes="pane" Margin="0,6" IsVisible="False">
+            <Grid>
+                <con:RecordPageView x:Name="RecordPanel" IsVisible="False" />
+                <Border Classes="separator h"
+                        VerticalAlignment="Top"
+                        Margin="0,56,0,0" />
+            </Grid>
+        </Border>
 
-        <!-- Правая панель записи конструктора. -->
-        <Grid Grid.Column="5">
-            <con:RecordPageView x:Name="RecordPanel" IsVisible="False" />
-
-            <!-- Ручка ширины панели записи у ее левого края. -->
-            <Border x:Name="RecordResizeGrip"
-                    Width="11" Height="34"
-                    HorizontalAlignment="Left"
-                    VerticalAlignment="Center"
-                    Margin="-5,0,0,0"
-                    CornerRadius="4"
-                    Background="{StaticResource BrushBg}"
-                    BorderBrush="{StaticResource BrushSeparator}"
-                    BorderThickness="{DynamicResource BorderLine}"
-                    Cursor="SizeWestEast"
-                    IsVisible="False"
-                    PointerPressed="OnRecordGripPressed"
-                    PointerMoved="OnRecordGripMoved"
-                    PointerReleased="OnRecordGripReleased">
-                <StackPanel Orientation="Vertical" Spacing="3"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center">
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                </StackPanel>
-            </Border>
-        </Grid>
-
-        <!-- Линия под титульной зоной (на высоте навбара = 56px) через сайдбар,
-             контент и панель записи. ActivityBar имеет собственный короткий разделитель. -->
-        <Border Grid.Column="1" Grid.ColumnSpan="5"
-                Classes="separator h"
-                VerticalAlignment="Top"
-                Margin="0,56,0,0" />
-
-        <!-- Самая верхняя линия окна — единой полосой над всеми колонками.
-             На macOS скрыта: системная рамка уже рисует кромку под тайтлбаром,
-             своя линия давала бы двойную. На остальных платформах — как была. -->
-        <Border Grid.Column="0" Grid.ColumnSpan="6"
-                Classes="separator h"
-                VerticalAlignment="Top"
-                IsVisible="{OnPlatform True, macOS=False}" />
-
-        <!-- Ручка ресайза сайдбара. Закреплена у правого края колонки сайдбара и висит
-             поверх соседнего блока (коллекции или записи) за счет отрицательного отступа —
-             поэтому видна при любом из них. Объявлена последней → рисуется над панелями. -->
+        <!-- Ручки ширины. Объявлены последними: захват на 4 шире зазора с каждой стороны
+             и лежит поверх панелей. -->
         <Border x:Name="ResizeGrip"
                 Grid.Column="2"
-                Width="11" Height="34"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Center"
-                Margin="0,0,-5,0"
-                CornerRadius="4"
-                Background="{StaticResource BrushBg}"
-                BorderBrush="{StaticResource BrushSeparator}"
-                BorderThickness="{DynamicResource BorderLine}"
+                Width="14" Height="56"
+                Margin="-4,0"
+                Classes="paneGrip"
                 Cursor="SizeWestEast"
                 PointerPressed="OnGripPressed"
                 PointerMoved="OnGripMoved"
                 PointerReleased="OnGripReleased">
-            <StackPanel Orientation="Vertical" Spacing="3"
+            <StackPanel Spacing="3"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center">
-                <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
+                <Ellipse /><Ellipse /><Ellipse />
+            </StackPanel>
+        </Border>
+        <Border x:Name="RecordResizeGrip"
+                Grid.Column="4"
+                Width="14" Height="56"
+                Margin="-4,0"
+                IsVisible="False"
+                Classes="paneGrip"
+                Cursor="SizeWestEast"
+                PointerPressed="OnRecordGripPressed"
+                PointerMoved="OnRecordGripMoved"
+                PointerReleased="OnRecordGripReleased">
+            <StackPanel Spacing="3"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center">
+                <Ellipse /><Ellipse /><Ellipse />
             </StackPanel>
         </Border>
 

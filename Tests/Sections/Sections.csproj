@@ -22,6 +22,8 @@
     <ProjectReference Include="..\..\SmartBase.csproj" />
     <!-- Кадры, сравнение и карта различий — общие со стендом служебных таблиц. -->
     <Compile Include="..\ServiceGrids\Frames.cs" Link="Frames.cs" />
+    <!-- Вымышленная малая база — общая со стендом снимков интерфейса. -->
+    <Compile Include="..\UiCatalog\DemoWorkspace.cs" Link="DemoWorkspace.cs" />
   </ItemGroup>
 
 </Project>

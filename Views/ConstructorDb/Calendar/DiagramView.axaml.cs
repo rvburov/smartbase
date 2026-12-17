@@ -715,7 +715,7 @@ public partial class DiagramView : UserControl
         LeftRowsCanvas.Children.Add(_hoverBandLeft);
 
         var lineT     = LineMetrics.ThicknessFor(this);
-        var lineBrush = new SolidColorBrush(Color.Parse("#E8E8E8"));
+        var lineBrush = AppTheme.Brush("BrushSeparator");
         _lineT     = lineT;
         _lineBrush = lineBrush;
         // Разделитель левой панели в теле (продолжение separator'а шапки) — до
@@ -770,7 +770,7 @@ public partial class DiagramView : UserControl
 
         if (r.Ev is null && r.Note is null)
         {
-            var tint = new SolidColorBrush(ColorTools.BlendWithWhite(DisplayColor(r.Group.Color), 14));
+            var tint = new SolidColorBrush(ColorTools.Blend(LineColor(r.Group.Color), 14));
             var band = new Border { Width = timelineW, Height = RowH, Background = tint };
             Canvas.SetTop(band, y);
             _bandLayer.Children.Add(band);
@@ -810,7 +810,7 @@ public partial class DiagramView : UserControl
 
     private void BuildGroupRow(GroupRow g, double y, double dayW, double timelineW)
     {
-        var color = DisplayColor(g.Color);
+        var paint = EventPaint.For(g.Color);
 
         // Левая панель: шеврон + имя + счетчик. Клик — свернуть/развернуть.
         // Цвет коллекции показывает сам бар справа, цветной точки в строке нет.
@@ -920,7 +920,7 @@ public partial class DiagramView : UserControl
         else return;   // счетчик есть, а строк и агрегатов нет — бар нарисует фаза 2
 
         RenderEventVisual(BarsCanvas, [], y, spanStart, spanEnd, allDayGroup,
-                          color, dayW, timelineW);
+                          paint, dayW, timelineW);
     }
 
     private void BuildRecordRow(BarEntry entry, double y, double dayW, double timelineW)
@@ -958,7 +958,7 @@ public partial class DiagramView : UserControl
         // Таймлайн: бар или круг; геометрия записи уже посчитана (EntryFor), здесь — визуалы.
         entry.Vis = RenderEventVisual(
             BarsCanvas, entry.Visuals, y, ev.StartDt, ev.EndDt, ev.AllDay,
-            DisplayColor(ev.Color), dayW, timelineW);
+            EventPaint.For(ev.Color), dayW, timelineW);
         if (_selection.Contains(entry)) ApplySelectedVisual(entry, on: true);
 
         // Клик по строке слева — как по блоку: одиночный выделяет (Shift/Ctrl+Shift —
@@ -1027,18 +1027,17 @@ public partial class DiagramView : UserControl
     // для эффектов. Используется для записей, диапазона группы и ghost при drag.
     private EventVisual RenderEventVisual(
         Canvas canvas, List<Control> visuals, double y,
-        DateTime start, DateTime end, bool allDay, Color color,
+        DateTime start, DateTime end, bool allDay, EventPaint paint,
         double dayW, double timelineW)
     {
         var (x1, x2, i1, i2, clipL, clipR, isDot, cx) = EventGeometry(start, end, allDay, dayW);
 
-        var dark  = new SolidColorBrush(ColorTools.Darken(color));
         var label = new TextBlock
         {
             Text       = RuDuration(start, end, allDay),
             FontSize   = FontSizeBase,
             FontWeight = WeightBold,   // как заголовок события в Месяце
-            Foreground = dark,
+            Foreground = paint.Text,
         };
         label.Measure(Size.Infinity);
         var tw = label.DesiredSize.Width;
@@ -1067,7 +1066,7 @@ public partial class DiagramView : UserControl
             var dot = new Avalonia.Controls.Shapes.Ellipse
             {
                 Width = BarH, Height = BarH,
-                Fill  = new SolidColorBrush(color),
+                Fill  = paint.Line,
             };
             Canvas.SetLeft(dot, cx - BarH / 2);
             Canvas.SetTop(dot, y + (RowH - BarH) / 2);
@@ -1087,7 +1086,7 @@ public partial class DiagramView : UserControl
 
         var w    = x2 - x1;
         var barY = y + (RowH - BarH) / 2;
-        var bar  = MakeBlock(w, color, clipL, clipR, out var blockBg, out var circle);
+        var bar  = MakeBlock(w, paint, clipL, clipR, out var blockBg, out var circle);
         Canvas.SetLeft(bar, x1);
         Canvas.SetTop(bar, barY);
         canvas.Children.Add(bar);
@@ -1117,21 +1116,20 @@ public partial class DiagramView : UserControl
         };
     }
 
-    // Блок-«пилюля»: белая подложка глушит линии сетки и заливку выходных под
-    // баром, поверх — полупрозрачный цвет; скругление в половину высоты — силуэт
+    // Блок-«пилюля»: непрозрачная заливка глушит линии сетки и заливку выходных под
+    // баром; скругление в половину высоты — силуэт
     // совпадает с кругом у начала. Скругление и круг — только на реальных краях
     // события. Вызывается лишь для блока ШИРЕ круга (что уже — рисуется кругом),
     // поэтому круг не помещается только у обрезанного левым краем периода события.
-    private static Grid MakeBlock(double w, Color color, bool clipL, bool clipR,
+    private static Grid MakeBlock(double w, EventPaint paint, bool clipL, bool clipR,
                                   out Border bg, out Border? circle)
     {
         var r   = BarH / 2;
         var cr  = new CornerRadius(clipL ? 0 : r, clipR ? 0 : r, clipR ? 0 : r, clipL ? 0 : r);
         var bar = new Grid { Width = w, Height = BarH };
-        bar.Children.Add(new Border { Background = Brushes.White, CornerRadius = cr });
         bg = new Border
         {
-            Background   = new SolidColorBrush(Color.FromArgb(50, color.R, color.G, color.B)),
+            Background   = paint.Fill,
             CornerRadius = cr,
         };
         bar.Children.Add(bg);
@@ -1141,7 +1139,7 @@ public partial class DiagramView : UserControl
             circle = new Border
             {
                 Width               = BarH,
-                Background          = new SolidColorBrush(color),
+                Background          = paint.Line,
                 CornerRadius        = new CornerRadius(r),
                 HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
             };
@@ -1304,7 +1302,7 @@ public partial class DiagramView : UserControl
         var ghostVisuals = new List<Control>();
         RenderEventVisual(DragOverlay, ghostVisuals, _pressEntry.Y,
                           _newStart, _newEnd, _pressEntry.Ev.AllDay,
-                          DisplayColor(_pressEntry.Ev.Color), dayW, _lastTimelineW);
+                          EventPaint.For(_pressEntry.Ev.Color), dayW, _lastTimelineW);
     }
 
     private void OnPaneReleased(object? sender, PointerReleasedEventArgs e)
@@ -1397,12 +1395,11 @@ public partial class DiagramView : UserControl
     private void ApplyHover(BarEntry e, bool on)
     {
         if (_selection.Contains(e) || e.Vis is null) return;
-        var color = DisplayColor(e.Ev.Color);
+        var paint = EventPaint.For(e.Ev.Color);
         if (e.Vis.Dot is not null)
-            e.Vis.Dot.Fill = new SolidColorBrush(on ? ColorTools.Darken(color, 0.85) : color);
+            e.Vis.Dot.Fill = on ? paint.Text : paint.Line;
         else if (e.Vis.BlockBg is not null)
-            e.Vis.BlockBg.Background =
-                new SolidColorBrush(Color.FromArgb(on ? (byte)90 : (byte)50, color.R, color.G, color.B));
+            e.Vis.BlockBg.Background = on ? paint.Hover : paint.Fill;
     }
 
     // Визуал выделения одной записи: блок заливается цветом (круг у начала сливается
@@ -1410,18 +1407,16 @@ public partial class DiagramView : UserControl
     private void ApplySelectedVisual(BarEntry e, bool on)
     {
         if (e.Vis is null) return;
-        var color = DisplayColor(e.Ev.Color);
+        var paint = EventPaint.For(e.Ev.Color);
         if (e.Vis.Dot is not null)
         {
-            e.Vis.Dot.Fill = new SolidColorBrush(on ? ColorTools.Darken(color) : color);
+            e.Vis.Dot.Fill = on ? paint.Text : paint.Line;
         }
         else if (e.Vis.BlockBg is not null)
         {
-            e.Vis.BlockBg.Background = on
-                ? new SolidColorBrush(color)
-                : new SolidColorBrush(Color.FromArgb(50, color.R, color.G, color.B));
-            // Белый текст — только внутри залитого блока, подпись снаружи остается темной.
-            if (e.Vis.LabelInside) e.Vis.Label.Foreground = on ? Brushes.White : new SolidColorBrush(ColorTools.Darken(color));
+            e.Vis.BlockBg.Background = on ? paint.Line : paint.Fill;
+            // Текст на сплошном цвете — только внутри залитого блока, подпись снаружи остается темной.
+            if (e.Vis.LabelInside) e.Vis.Label.Foreground = on ? paint.OnLine : paint.Text;
         }
     }
 
@@ -1554,5 +1549,5 @@ public partial class DiagramView : UserControl
 
     // ── цвета ───────────────────────────────────────────────────────────────────
 
-    private static Color DisplayColor(string? hex) => Color.Parse(EventColors.Display(hex));
+    private static Color LineColor(string? hex) => ((ISolidColorBrush)EventPaint.For(hex).Line).Color;
 }

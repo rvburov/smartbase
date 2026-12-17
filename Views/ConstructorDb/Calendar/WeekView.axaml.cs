@@ -240,7 +240,7 @@ public partial class WeekView : UserControl
 
         WeekColumns.Children.Clear();
         _todayTimeOverlay = null;
-        var gridLineBrush = new SolidColorBrush(Color.Parse("#E8E8E8"));
+        var gridLineBrush = AppTheme.Brush("BrushSeparator");
 
         // Слой вертикальных линий колонок (ColumnLines): пустые Border без контента,
         // поэтому Aliased безопасен — линия защелкивается в целый пиксель при любом
@@ -339,7 +339,8 @@ public partial class WeekView : UserControl
             // Затенение выходных — по дню недели, не по индексу колонки: в режиме
             // «по дню» окно не выровнено на понедельник и Сб/Вс бывают в середине.
             if (CalendarMath.IsWeekend(day))
-                dayGrid.Background = new SolidColorBrush(Color.FromArgb(7, 0, 0, 0));
+                // Полупрозрачное: линии часов лежат под колонкой и должны быть видны.
+                dayGrid.Background = new SolidColorBrush(Colors.Black, AppTheme.IsDark ? 0.14 : 0.027);
             dayGrid.Children.Add(canvas);
 
             if (day.Date == DateTime.Today)
@@ -1789,7 +1790,7 @@ public partial class WeekView : UserControl
                 {
                     Text       = timeText,
                     FontSize   = FontSizeBase,
-                    Foreground = Brushes.White,
+                    Foreground = _dragGhostTitleBlock!.Foreground,
                     Margin     = new Thickness(0, 1, 0, 0),
                 };
                 _dragGhostContentStack.Children.Add(_dragGhostTimeBlock);
@@ -1832,7 +1833,7 @@ public partial class WeekView : UserControl
                 {
                     Text       = timeText,
                     FontSize   = FontSizeBase,
-                    Foreground = Brushes.White,
+                    Foreground = _resizeGhostTitleBlock!.Foreground,
                     Margin     = new Thickness(0, 1, 0, 0),
                 };
                 _resizeGhostContentStack.Children.Add(_resizeGhostTimeBlock);
@@ -1855,8 +1856,8 @@ public partial class WeekView : UserControl
     private static Border CreateGhostButton(CalendarRecord ev, double height, double width,
         out TextBlock outTitleBlock, out TextBlock? outTimeBlock, out StackPanel outContentStack)
     {
-        var color      = Color.Parse(EventColors.Display(ev.Color));
-        var colorBrush = new SolidColorBrush(color);
+        var paint      = EventPaint.For(ev.Color);
+        var colorBrush = paint.Line;
 
         const double lineH   = 16.0;
         const double margins = 4.0;
@@ -1873,7 +1874,7 @@ public partial class WeekView : UserControl
             Text         = ev.DisplayTitle,
             FontSize     = FontSizeBase,
             FontWeight   = WeightBold,
-            Foreground   = Brushes.White,
+            Foreground   = paint.OnLine,
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis,
             TextWrapping = TextWrapping.Wrap,
             MaxLines     = titleMaxLines,
@@ -1894,7 +1895,7 @@ public partial class WeekView : UserControl
             {
                 Text       = $"{ev.StartDt:HH:mm}–{ev.EndDt:HH:mm}",
                 FontSize   = FontSizeBase,
-                Foreground = Brushes.White,
+                Foreground = paint.OnLine,
                 Margin     = new Thickness(0, 1, 0, 0),
             };
             contentStack.Children.Add(timeBlock);
@@ -1927,7 +1928,7 @@ public partial class WeekView : UserControl
         _todayTimeOverlay.Children.Clear();
 
         var y   = DateTime.Now.Hour * 60 + DateTime.Now.Minute;
-        var red = new SolidColorBrush(Color.Parse("#FF3B30"));
+        var red = AppTheme.Brush("BrushRed");
 
         var line = new Border { Height = 2, Width = 10000, Background = red };
         Canvas.SetLeft(line, 0);
@@ -2045,9 +2046,9 @@ public partial class WeekView : UserControl
             // не выровнено на понедельник, а при 5-дневке выходных колонок нет.
             var isWeekend = CalendarMath.IsWeekend(d);
 
-            var fg = isToday   ? new SolidColorBrush(Color.Parse("#007AFF"))
-                   : isWeekend ? new SolidColorBrush(Color.Parse("#FF3B30"))
-                               : new SolidColorBrush(Color.Parse("#8E8E93"));
+            var fg = isToday   ? AppTheme.Brush("BrushAccent")
+                   : isWeekend ? AppTheme.Brush("BrushWeekend")
+                               : AppTheme.Brush("BrushSecondaryText");
 
             WeekHeaderDays.Children.Add(new TextBlock
             {

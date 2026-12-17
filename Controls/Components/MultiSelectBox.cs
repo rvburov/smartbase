@@ -271,7 +271,7 @@ public sealed class MultiSelectBox : Panel
             BorderThickness = new Thickness(1),
             CornerRadius    = Radius("RadiusMedium", 8),
             Padding         = new Thickness(12),
-            BoxShadow       = BoxShadows.Parse("0 4 16 0 #22000000"),
+            BoxShadow       = AppTheme.Shadow("ShadowPopup"),
             Child           = content,
         };
     }

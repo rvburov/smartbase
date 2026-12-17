@@ -28,7 +28,7 @@
                     BorderBrush="{StaticResource BrushSeparator}"
                     BorderThickness="{DynamicResource BorderLine}"
                     CornerRadius="{StaticResource RadiusMedium}"
-                    BoxShadow="0 4 16 0 #1A000000"
+                    BoxShadow="{DynamicResource ShadowPopup}"
                     Padding="12">
                 <!-- Ширина фиксированная (общий стандарт всплывающих списков): блок не
                      скачет от длины названий, длинные читаются горизонтальной полосой. -->

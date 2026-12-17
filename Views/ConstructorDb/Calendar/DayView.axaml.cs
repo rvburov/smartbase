@@ -1135,7 +1135,7 @@ public partial class DayView : UserControl
         {
             if (_dragGhostTimeBlock is null && _dragGhostContentStack is not null)
             {
-                _dragGhostTimeBlock = new TextBlock { Text = timeText, FontSize = FontSizeBase, Foreground = Brushes.White, Margin = new Thickness(0, 1, 0, 0) };
+                _dragGhostTimeBlock = new TextBlock { Text = timeText, FontSize = FontSizeBase, Foreground = _dragGhostTitleBlock!.Foreground, Margin = new Thickness(0, 1, 0, 0) };
                 _dragGhostContentStack.Children.Add(_dragGhostTimeBlock);
             }
             else if (_dragGhostTimeBlock is not null)
@@ -1168,7 +1168,7 @@ public partial class DayView : UserControl
         {
             if (_resizeGhostTimeBlock is null && _resizeGhostContentStack is not null)
             {
-                _resizeGhostTimeBlock = new TextBlock { Text = timeText, FontSize = FontSizeBase, Foreground = Brushes.White, Margin = new Thickness(0, 1, 0, 0) };
+                _resizeGhostTimeBlock = new TextBlock { Text = timeText, FontSize = FontSizeBase, Foreground = _resizeGhostTitleBlock!.Foreground, Margin = new Thickness(0, 1, 0, 0) };
                 _resizeGhostContentStack.Children.Add(_resizeGhostTimeBlock);
             }
             else if (_resizeGhostTimeBlock is not null)
@@ -1187,8 +1187,8 @@ public partial class DayView : UserControl
     private static Border CreateGhostButton(CalendarRecord ev, double height, double width,
         out TextBlock outTitleBlock, out TextBlock? outTimeBlock, out StackPanel outContentStack)
     {
-        var color      = Color.Parse(EventColors.Display(ev.Color));
-        var colorBrush = new SolidColorBrush(color);
+        var paint      = EventPaint.For(ev.Color);
+        var colorBrush = paint.Line;
 
         const double lineH   = 16.0;
         const double margins = 4.0;
@@ -1203,7 +1203,7 @@ public partial class DayView : UserControl
             Text         = ev.DisplayTitle,
             FontSize     = FontSizeBase,
             FontWeight   = WeightBold,
-            Foreground   = Brushes.White,
+            Foreground   = paint.OnLine,
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis,
             TextWrapping = TextWrapping.Wrap,
             MaxLines     = titleMaxLines,
@@ -1221,7 +1221,7 @@ public partial class DayView : UserControl
             {
                 Text       = $"{ev.StartDt:HH:mm}–{ev.EndDt:HH:mm}",
                 FontSize   = FontSizeBase,
-                Foreground = Brushes.White,
+                Foreground = paint.OnLine,
                 Margin     = new Thickness(0, 1, 0, 0),
             };
             contentStack.Children.Add(timeBlock);
@@ -1261,7 +1261,7 @@ public partial class DayView : UserControl
         _todayTimeOverlay.Children.Clear();
 
         var y   = DateTime.Now.Hour * 60 + DateTime.Now.Minute;
-        var red = new SolidColorBrush(Color.Parse("#FF3B30"));
+        var red = AppTheme.Brush("BrushRed");
 
         var line = new Border { Height = 2, Width = 10000, Background = red };
         Canvas.SetLeft(line, 0);

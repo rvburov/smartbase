@@ -9,6 +9,7 @@ using Avalonia.Media;
 using CommunityToolkit.Mvvm.Input;
 using SmartBase.Controls.Components;
 using SmartBase.Controls.Widgets;
+using SmartBase.Utils;
 
 namespace SmartBase.Tests.UiCatalog;
 
@@ -59,7 +60,10 @@ public static class Components
         var root = FindRoot();
         var document = XDocument.Load(Path.Combine(root, "Assets/Styles/Colors.axaml"));
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var colors = document.Descendants().Where(element => element.Name.LocalName == "Color" && (string?)element.Attribute(x + "Key") is string name && name.StartsWith("Color", StringComparison.Ordinal)).ToList();
+        // Цвета лежат в двух словарях: показываем тот, в чьей теме снимается каталог.
+        var theme = document.Descendants().Single(element => element.Name.LocalName == "ResourceDictionary"
+            && (string?)element.Attribute(x + "Key") == (AppTheme.IsDark ? "Dark" : "Default"));
+        var colors = theme.Descendants().Where(element => element.Name.LocalName == "Color" && (string?)element.Attribute(x + "Key") is string name && name.StartsWith("Color", StringComparison.Ordinal)).ToList();
         var grid = new Grid { Width = 900, ColumnDefinitions = new ColumnDefinitions("*,*") };
         for (var index = 0; index < colors.Count; index++)
         {

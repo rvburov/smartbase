@@ -254,7 +254,8 @@ public partial class TableView : UserControl
         // Размер шрифта и стандартная ширина столбцов меняются живьем: сетка перечитывает токены
         // сама, а раскладку колонок (ширины от стандартной) просит фасад.
         FontScale.Changed += OnFontScaleChanged;
-        if (_repository is not null && _renderedFontDelta != FontScale.Delta) Reload();
+        AppTheme.Changed  += OnFontScaleChanged;
+        if (_repository is not null && _renderedLook != AppTheme.Stamp) Reload();
         ConstructorSettings.Changed += OnConstructorSettingsChanged;
         OnConstructorSettingsChanged();
     }
@@ -265,6 +266,7 @@ public partial class TableView : UserControl
         _keyHookTopLevel?.RemoveHandler(KeyUpEvent,   OnTopLevelKeyUp);
         _keyHookTopLevel = null;
         FontScale.Changed -= OnFontScaleChanged;
+        AppTheme.Changed  -= OnFontScaleChanged;
         ConstructorSettings.Changed -= OnConstructorSettingsChanged;
         base.OnDetachedFromVisualTree(e);
     }
@@ -284,7 +286,7 @@ public partial class TableView : UserControl
 
     // Дельта последнего рендера — чтобы перерисовать таблицу при возврате, если размер
     // меняли, пока был открыт другой раздел.
-    private int _renderedFontDelta = FontScale.Delta;
+    private (int, bool) _renderedLook = AppTheme.Stamp;
     private void OnFontScaleChanged() { if (_repository is not null) Reload(); }
 
     private void OnTopLevelKeyDown(object? sender, KeyEventArgs e)
@@ -642,7 +644,7 @@ public partial class TableView : UserControl
     private void Reload()
     {
         if (_repository is null) return;
-        _renderedFontDelta = FontScale.Delta;   // таблица отрисована с текущим размером
+        _renderedLook = AppTheme.Stamp;   // таблица отрисована с текущим размером
         RecordsGrid.RefreshLayout();
     }
 
@@ -2082,7 +2084,7 @@ public partial class TableView : UserControl
             Watermark    = "Поиск значений...",
             Height       = 30,
             CornerRadius = radius,
-            Background    = Brushes.White,   // белая карточка на серой подложке (как в сайдбаре)
+            Background    = AppTheme.Brush("BrushBg"),   // карточка фона окна на серой подложке (как в сайдбаре)
             Margin       = new Thickness(0, 0, 0, 4),
             VerticalContentAlignment = VerticalAlignment.Center,
         };
@@ -2170,7 +2172,7 @@ public partial class TableView : UserControl
         };
         var valuesHost = new Border
         {
-            Background       = Brushes.White,   // белая карточка списка на серой подложке (как в сайдбаре)
+            Background       = AppTheme.Brush("BrushBg"),   // карточка фона окна списка на серой подложке (как в сайдбаре)
             BorderBrush     = (IBrush)this.FindResource("BrushSeparator")!,
             CornerRadius    = radius,
             // Padding НУЛЕВОЙ: полосы прокрутки списка прилегают ко всем краям карточки без
@@ -2746,7 +2748,7 @@ public partial class TableView : UserControl
                      new Binding(nameof(FilterValueMetrics.Pin)) { Source = metrics });
             var cntHost = new Border
             {
-                Background          = Brushes.White,
+                Background          = AppTheme.Brush("BrushBg"),
                 Padding             = new Thickness(FilterValueMetrics.Gap, 0, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Child               = cnt,

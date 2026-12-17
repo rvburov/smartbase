@@ -42,6 +42,7 @@ internal static class Program
             TaskSettings.Init();
             ShortcutSettings.Init();
             Scaling.SetScale(1);
+            AppTheme.Apply(args.Contains("--dark"));
             using var demo = new DemoWorkspace();
             var capture = new CatalogCapture(root, output);
             Screens.Capture(demo, capture);

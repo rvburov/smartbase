@@ -555,10 +555,10 @@ public sealed class PropertySurface : Control, IEditorSurface
         var hovered  = _hover == i;
 
         // Плашка: как Border с равномерной рамкой — заливка и обводка одним прямоугольником по краю,
-        // сдвинутому внутрь на полтолщины; hover — притемненный белый, выделение — голубой фон и
+        // сдвинутому внутрь на полтолщины; hover — подложка наведения, выделение — голубой фон и
         // синяя рамка (Border.proprow:pointerover / .selected).
-        var bg     = selected ? _s.AccentLight : hovered ? _s.InactiveBg : _s.Bg;
-        var border = selected ? _s.Accent : _s.SeparatorBrush;
+        var bg     = selected ? _s.AccentLight : hovered ? _s.HoverStrong : _s.Field;
+        var border = selected ? _s.Accent : _s.ControlLine;
         ctx.DrawRectangle(bg, new Pen(border, BorderWidth), new RoundedRect(rect.Deflate(BorderWidth / 2), Radius));
 
         // Название: иконка типа и подпись в полосе высотой иконки по центру содержимого; подпись
@@ -567,7 +567,7 @@ public sealed class PropertySurface : Control, IEditorSurface
         var nameId    = selected ? "a" : "s";
         var rowY      = content.Y + SurfaceStyle.Snap((content.Height - IconSize) / 2, scale);
         if (_s.CachedIcon(card.IconKey) is { } icon)
-            _s.DrawIcon(ctx, icon, content.X, rowY, nameBrush);
+            _s.DrawIcon(ctx, icon, content.X, rowY, card.Kind == PropertyCardKind.Add ? _s.Secondary : _s.TypeBrush(card.IconKey));
         var nameArea = new Rect(content.X + IconSize + NameGap, rowY, Math.Max(1, NameWidth - IconSize - NameGap - NameGapRight), IconSize);
         DrawLabel(ctx, card.Name, nameArea, nameBrush, nameId, scale, TextTrimming.CharacterEllipsis);
 

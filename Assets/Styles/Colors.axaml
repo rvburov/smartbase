@@ -1,130 +1,330 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- Палитра приложения -->
+    <!--
+        ПАСПОРТ ФАЙЛА. Палитра приложения в двух темах.
 
-    <!-- Фоны -->
-    <Color x:Key="ColorBg">#FFFFFF</Color>
-    <Color x:Key="ColorSecondaryBg">#F2F2F7</Color>
-    <Color x:Key="ColorInactiveBg">#FAFAFA</Color>
-    <Color x:Key="ColorActivityBar">#EBEBEB</Color>
-    <!-- Фон карточки-блока внутри диалога (например, «Параметры ручного импорта»):
-         серый как у полей ввода; сами поля НА карточке — белые (TextBox.onCard),
-         иначе инпуты сливаются с фоном карточки. -->
-    <Color x:Key="ColorCardBg">#F2F2F7</Color>
+        Цвета живут в двух словарях: Default — светлая тема, Dark — темная. Кисти ниже общие:
+        каждая одна на все приложение, а ее Color — DynamicResource. При смене темы меняется
+        Color той же самой кисти, поэтому перекрашивается все, что на нее ссылается, — и
+        StaticResource в разметке, и кисть, взятая в коде через FindResource. Отсюда два правила:
+        в разметке и коде ссылаться на Brush…, а не на Color…, и не делать с кисти копию
+        (ToImmutable, new SolidColorBrush(brush.Color)) — копия останется в прежней теме.
 
-    <!-- Разделители. Единый цвет всех линий в приложении. -->
-    <Color x:Key="ColorSeparator">#E5E5EA</Color>
-    <!-- Линия темнее разделителя: полоса цитаты и рамка пустого флажка в markdown.
-         Разделителя им не хватает — он читается как случайная царапина, а эти две линии
-         несут смысл (граница цитаты, «сюда можно нажать»). -->
-    <Color x:Key="ColorLineStrong">#C7C7CC</Color>
+        Значения меняет mockup/scripts/sync-tokens.py push, источник — mockup/tokens/tokens.json.
+        Выбор темы — Utils/AppTheme.cs.
+    -->
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+            <!-- Фоны -->
+            <Color x:Key="ColorBg">#FFFFFF</Color>
+            <Color x:Key="ColorSecondaryBg">#F8F8F8</Color>
+            <Color x:Key="ColorInactiveBg">#F8F8F8</Color>
+            <Color x:Key="ColorActivityBar">#F8F8F8</Color>
+            <!-- Фон карточки-блока внутри диалога (например, «Параметры ручного импорта»).
+                 Карточку и поля на ней отделяет рамка, а не заливка. -->
+            <Color x:Key="ColorCardBg">#FFFFFF</Color>
 
-    <!-- Текст -->
-    <Color x:Key="ColorPrimaryText">#1C1C1E</Color>
-    <Color x:Key="ColorSecondaryText">#8E8E93</Color>
-    <Color x:Key="ColorWeekend">#8E8E93</Color>
-    <Color x:Key="ColorTodayText">#FFFFFF</Color>
+            <!-- Разделители. Единый цвет всех линий в приложении. -->
+            <Color x:Key="ColorSeparator">#E5E5E5</Color>
+            <!-- Линия темнее разделителя: полоса цитаты и рамка пустого флажка в markdown.
+                 Разделителя им не хватает — он читается как случайная царапина, а эти две линии
+                 несут смысл (граница цитаты, «сюда можно нажать»). -->
+            <Color x:Key="ColorLineStrong">#CECECE</Color>
 
-    <!-- Акценты -->
-    <Color x:Key="ColorAccent">#007AFF</Color>
-    <Color x:Key="ColorAccentLight">#E5F0FF</Color>
-    <Color x:Key="ColorRed">#FF3B30</Color>
-    <Color x:Key="ColorGreen">#34C759</Color>
-    <!-- Светлые подложки чипов (статусы задач): по образцу ColorAccentLight. -->
-    <Color x:Key="ColorRedLight">#FFE9E7</Color>
-    <Color x:Key="ColorGreenLight">#E3F7E9</Color>
-    <!-- Оранжевый заведен под выносной блок «предупреждение» в markdown: у выносных
-         блоков четыре вида, и три из них уже покрыты синим, зеленым и красным. -->
-    <Color x:Key="ColorOrange">#FF9500</Color>
-    <!-- Подложка найденного слова в тексте (сниппет карточки библиотеки документов). Желтый,
-         а не акцентный синий: синим набраны ссылки и действия, и подсвеченное слово читалось
-         бы как то, на что можно нажать. Светлее подложек чипов — поверх нее идет обычный
-         текст, а не короткая надпись на своем фоне. -->
-    <Color x:Key="ColorHighlight">#FFF0B3</Color>
+            <!-- Текст -->
+            <Color x:Key="ColorPrimaryText">#3B3B3B</Color>
+            <Color x:Key="ColorSecondaryText">#616161</Color>
+            <Color x:Key="ColorWeekend">#B42318</Color>
+            <Color x:Key="ColorTodayText">#FFFFFF</Color>
 
-    <!-- Код внутри строки. Отдельный цвет, а не вторичный серый: серым набраны
-         служебные знаки разметки, и код с ними слился бы. Приглушенный зеленый
-         отделяет код от текста, не споря с синим у ссылок. -->
-    <Color x:Key="ColorCode">#4E9A8C</Color>
+            <!-- Акценты -->
+            <Color x:Key="ColorAccent">#005FB8</Color>
+            <Color x:Key="ColorAccentLight">#DCEBFB</Color>
+            <Color x:Key="ColorRed">#B42318</Color>
+            <Color x:Key="ColorGreen">#207245</Color>
+            <!-- Светлые подложки чипов (статусы задач): по образцу ColorAccentLight. -->
+            <Color x:Key="ColorRedLight">#FCEBE9</Color>
+            <Color x:Key="ColorGreenLight">#E5F4E9</Color>
+            <!-- Оранжевый заведен под выносной блок «предупреждение» в markdown: у выносных
+                 блоков четыре вида, и три из них уже покрыты синим, зеленым и красным. -->
+            <Color x:Key="ColorOrange">#895503</Color>
+            <!-- Подложка найденного слова в тексте (сниппет карточки библиотеки документов). Желтый,
+                 а не акцентный синий: синим набраны ссылки и действия, и подсвеченное слово читалось
+                 бы как то, на что можно нажать. Светлее подложек чипов — поверх нее идет обычный
+                 текст, а не короткая надпись на своем фоне. -->
+            <Color x:Key="ColorHighlight">#FFF0C5</Color>
 
-    <!-- Форматы документов (лента на плитке карточки в библиотеке документов).
-         Эти цвета НЕ смысловые: они не значат «хорошо» или «плохо», они опознают вид файла,
-         как обложка. Поэтому вынесены отдельной группой, а не взяты из красного/зеленого выше.
+            <!-- Код внутри строки. Отдельный цвет, а не вторичный серый: серым набраны
+                 служебные знаки разметки, и код с ними слился бы. Приглушенный зеленый
+                 отделяет код от текста, не споря с синим у ссылок. -->
+            <Color x:Key="ColorCode">#167459</Color>
 
-         Красный формата ТЕМНЕЕ тревожного #FF3B30, синий ТЕМНЕЕ акцентного #007AFF: иначе
-         лента на каждом втором документе читалась бы как ошибка или как то, на что можно
-         нажать. Пара «насыщенный + светлый» — тот же прием, что у ColorRed/ColorRedLight:
-         цветом набраны обводка и надпись, заливка светлая. Сплошной насыщенной заливки в
-         приложении нет нигде, и лента формата ее не заводит. -->
-    <Color x:Key="ColorFormatPdf">#D0342C</Color>
-    <Color x:Key="ColorFormatPdfLight">#F9E8E6</Color>
-    <Color x:Key="ColorFormatWord">#2B579A</Color>
-    <Color x:Key="ColorFormatWordLight">#E8EDF5</Color>
-    <Color x:Key="ColorFormatExcel">#1E6F42</Color>
-    <Color x:Key="ColorFormatExcelLight">#E8F0EB</Color>
-    <Color x:Key="ColorFormatText">#6E7278</Color>
-    <Color x:Key="ColorFormatTextLight">#F0F0F1</Color>
-    <Color x:Key="ColorFormatOther">#8E8E93</Color>
-    <Color x:Key="ColorFormatOtherLight">#F3F3F4</Color>
+            <!-- Форматы документов (лента на плитке карточки в библиотеке документов).
+                 Эти цвета НЕ смысловые: они не значат «хорошо» или «плохо», они опознают вид файла,
+                 как обложка. Поэтому вынесены отдельной группой, а не взяты из красного/зеленого выше.
 
-    <!-- Прочее -->
-    <Color x:Key="ColorHover">#E5E5EA</Color>
-    <Color x:Key="ColorDragHandle">#AEAEB2</Color>
-    <Color x:Key="ColorScrollbar">#C7C7CC</Color>
-    <!-- Подсветка выделенного мышью текста: серая вместо системной синей. Одна на все
-         приложение — поля ввода (TextBox) и markdown-текст инструкции. -->
-    <Color x:Key="ColorTextSelection">#C7C7CC</Color>
+                 Красный формата ТЕМНЕЕ тревожного #FF3B30, синий ТЕМНЕЕ акцентного #007AFF: иначе
+                 лента на каждом втором документе читалась бы как ошибка или как то, на что можно
+                 нажать. Пара «насыщенный + светлый» — тот же прием, что у ColorRed/ColorRedLight:
+                 цветом набраны обводка и надпись, заливка светлая. Сплошной насыщенной заливки в
+                 приложении нет нигде, и лента формата ее не заводит. -->
+            <Color x:Key="ColorFormatPdf">#B42318</Color>
+            <Color x:Key="ColorFormatPdfLight">#FCEBE9</Color>
+            <Color x:Key="ColorFormatWord">#005FB8</Color>
+            <Color x:Key="ColorFormatWordLight">#E5F1FF</Color>
+            <Color x:Key="ColorFormatExcel">#207245</Color>
+            <Color x:Key="ColorFormatExcelLight">#E5F4E9</Color>
+            <Color x:Key="ColorFormatText">#3B3B3B</Color>
+            <Color x:Key="ColorFormatTextLight">#F2F2F2</Color>
+            <Color x:Key="ColorFormatOther">#8244A8</Color>
+            <Color x:Key="ColorFormatOtherLight">#F4EBFA</Color>
+
+            <!-- Прочее -->
+            <Color x:Key="ColorHover">#F2F2F2</Color>
+            <Color x:Key="ColorDragHandle">#878787</Color>
+            <Color x:Key="ColorScrollbar">#C1C1C1</Color>
+            <!-- Подсветка выделенного мышью текста: серая вместо системной синей. Одна на все
+                 приложение — поля ввода (TextBox) и markdown-текст инструкции. -->
+            <Color x:Key="ColorTextSelection">#ADD6FF</Color>
+
+            <!-- Поля и кнопки: фон поля белее фона кнопки, рамка контрастнее разделителя. -->
+            <Color x:Key="ColorField">#FFFFFF</Color>
+            <Color x:Key="ColorControlLine">#BFC5CE</Color>
+            <Color x:Key="ColorDisabledFace">#F3F3F3</Color>
+            <Color x:Key="ColorDisabledStroke">#E0E0E0</Color>
+            <Color x:Key="ColorDisabledText">#777777</Color>
+
+            <!-- Заливка акцентом и текст на ней. Отдельно от ColorAccent: в темной теме акцент светлый
+                 (им набраны ссылки и рамки), и белый текст на нем не читается. -->
+            <Color x:Key="ColorAccentFill">#005FB8</Color>
+            <Color x:Key="ColorAccentFillHover">#0258A8</Color>
+            <Color x:Key="ColorOnAccentFill">#FFFFFF</Color>
+            <Color x:Key="ColorOnDanger">#FFFFFF</Color>
+
+            <!-- Текст: заголовок раздела, выбранная строка, ссылка. -->
+            <Color x:Key="ColorHeading">#1F1F1F</Color>
+            <Color x:Key="ColorSelectedText">#000000</Color>
+            <Color x:Key="ColorLink">#005FB8</Color>
+
+            <!-- Значки разделов, дерева и типов столбцов (вместе с ColorLink, ColorOrange, ColorGreen). -->
+            <Color x:Key="ColorViolet">#8244A8</Color>
+            <Color x:Key="ColorCyan">#117388</Color>
+
+            <!-- Событие календаря без своего цвета. -->
+            <Color x:Key="ColorEventBg">#E1EDFA</Color>
+            <Color x:Key="ColorEventLine">#005FB8</Color>
+            <Color x:Key="ColorEventText">#1F1F1F</Color>
+            <Color x:Key="ColorEventHover">#D6E8FB</Color>
+
+            <!-- Загрузка дня в «Годе»: ступени от спокойной к полной. -->
+            <Color x:Key="ColorHeat1Bg">#FFF6D8</Color>
+            <Color x:Key="ColorHeat1Text">#8C6400</Color>
+            <Color x:Key="ColorHeat2Bg">#FFEED8</Color>
+            <Color x:Key="ColorHeat2Text">#A04600</Color>
+            <Color x:Key="ColorHeat3Bg">#FFE5EE</Color>
+            <Color x:Key="ColorHeat3Text">#B41E50</Color>
+            <Color x:Key="ColorHeat4Bg">#FFE1DF</Color>
+            <Color x:Key="ColorHeat4Text">#A0140A</Color>
+
+            <!-- Панели главного окна: подложка, кромка, тень, точки разделителя. -->
+            <Color x:Key="ColorPaneBed">#E2E8EF</Color>
+            <Color x:Key="ColorPaneEdge">#13243957</Color>
+            <Color x:Key="ColorPaneShadow">#101F3346</Color>
+            <Color x:Key="ColorPaneGrip">#64768D</Color>
+
+            <!-- Полоса прокрутки. -->
+            <Color x:Key="ColorScrollbarTrack">#F8F8F8</Color>
+            <Color x:Key="ColorScrollbarThumb">#C1C1C1</Color>
+            <Color x:Key="ColorScrollbarThumbHover">#A0A0A0</Color>
+            <Color x:Key="ColorScrollbarThumbPressed">#878787</Color>
+            <Color x:Key="ColorScrollbarArrow">#878787</Color>
+
+            <!-- Системный акцент Fluent. -->
+            <Color x:Key="SystemAccentColor">#005FB8</Color>
+            <Color x:Key="SystemAccentColorLight1">#3380C6</Color>
+            <Color x:Key="SystemAccentColorLight2">#66A0D5</Color>
+            <Color x:Key="SystemAccentColorLight3">#99BFE3</Color>
+            <Color x:Key="SystemAccentColorDark1">#0258A8</Color>
+            <Color x:Key="SystemAccentColorDark2">#024A8D</Color>
+            <Color x:Key="SystemAccentColorDark3">#013B71</Color>
+            <!-- Цвета теней и сами тени: цвет внутрь BoxShadows ссылкой не подставить, поэтому
+                 строки ниже собирает sync-tokens.py push из этих же цветов. -->
+            <Color x:Key="ColorShadow">#1C1F2633</Color>
+            <Color x:Key="ColorPopupShadow">#1A1F2633</Color>
+            <BoxShadows x:Key="ShadowPane">0 0 0 1 #13243957, 0 2 5 0 #101F3346</BoxShadows>
+            <BoxShadows x:Key="ShadowPopup">0 4 16 0 #1A1F2633</BoxShadows>
+            <BoxShadows x:Key="ShadowSmall">0 1 3 0 #1C1F2633</BoxShadows>
+        </ResourceDictionary>
+
+        <!-- Темная тема: те же ключи, назначение — в светлой. -->
+        <ResourceDictionary x:Key="Dark">
+            <Color x:Key="ColorBg">#3B4250</Color>
+            <Color x:Key="ColorSecondaryBg">#313844</Color>
+            <Color x:Key="ColorInactiveBg">#313844</Color>
+            <Color x:Key="ColorActivityBar">#313844</Color>
+            <Color x:Key="ColorCardBg">#3B4250</Color>
+            <Color x:Key="ColorSeparator">#4C5667</Color>
+            <Color x:Key="ColorLineStrong">#6C7A92</Color>
+            <Color x:Key="ColorPrimaryText">#E6EBF3</Color>
+            <Color x:Key="ColorSecondaryText">#AEB9CA</Color>
+            <Color x:Key="ColorWeekend">#F59CA5</Color>
+            <Color x:Key="ColorTodayText">#FFFFFF</Color>
+            <Color x:Key="ColorAccent">#81B0FF</Color>
+            <Color x:Key="ColorAccentLight">#3B547B</Color>
+            <Color x:Key="ColorRed">#F59CA5</Color>
+            <Color x:Key="ColorGreen">#B3D990</Color>
+            <Color x:Key="ColorRedLight">#543943</Color>
+            <Color x:Key="ColorGreenLight">#344B42</Color>
+            <Color x:Key="ColorOrange">#EECB8A</Color>
+            <Color x:Key="ColorHighlight">#51483A</Color>
+            <Color x:Key="ColorCode">#B3D990</Color>
+            <Color x:Key="ColorFormatPdf">#F59CA5</Color>
+            <Color x:Key="ColorFormatPdfLight">#543943</Color>
+            <Color x:Key="ColorFormatWord">#92CFFF</Color>
+            <Color x:Key="ColorFormatWordLight">#344A61</Color>
+            <Color x:Key="ColorFormatExcel">#B3D990</Color>
+            <Color x:Key="ColorFormatExcelLight">#344B42</Color>
+            <Color x:Key="ColorFormatText">#E6EBF3</Color>
+            <Color x:Key="ColorFormatTextLight">#444F60</Color>
+            <Color x:Key="ColorFormatOther">#DCA9F4</Color>
+            <Color x:Key="ColorFormatOtherLight">#493E57</Color>
+            <Color x:Key="ColorHover">#444F60</Color>
+            <Color x:Key="ColorDragHandle">#8997AC</Color>
+            <Color x:Key="ColorScrollbar">#637187</Color>
+            <Color x:Key="ColorTextSelection">#4C658F</Color>
+            <Color x:Key="ColorField">#2D3440</Color>
+            <Color x:Key="ColorControlLine">#65728A</Color>
+            <Color x:Key="ColorDisabledFace">#363D4A</Color>
+            <Color x:Key="ColorDisabledStroke">#4C5667</Color>
+            <Color x:Key="ColorDisabledText">#8F9BAE</Color>
+            <Color x:Key="ColorAccentFill">#3866B7</Color>
+            <Color x:Key="ColorAccentFillHover">#3D6DC4</Color>
+            <Color x:Key="ColorOnAccentFill">#F4F7FC</Color>
+            <Color x:Key="ColorOnDanger">#242B34</Color>
+            <Color x:Key="ColorHeading">#EEF3FA</Color>
+            <Color x:Key="ColorSelectedText">#EEF3FA</Color>
+            <Color x:Key="ColorLink">#92CFFF</Color>
+            <Color x:Key="ColorViolet">#DCA9F4</Color>
+            <Color x:Key="ColorCyan">#77D5DE</Color>
+            <Color x:Key="ColorEventBg">#435A7C</Color>
+            <Color x:Key="ColorEventLine">#92CFFF</Color>
+            <Color x:Key="ColorEventText">#EEF3FA</Color>
+            <Color x:Key="ColorEventHover">#4C668D</Color>
+            <Color x:Key="ColorHeat1Bg">#54503F</Color>
+            <Color x:Key="ColorHeat1Text">#F2CE6B</Color>
+            <Color x:Key="ColorHeat2Bg">#5A4A3C</Color>
+            <Color x:Key="ColorHeat2Text">#FFC08A</Color>
+            <Color x:Key="ColorHeat3Bg">#59414F</Color>
+            <Color x:Key="ColorHeat3Text">#FFB0CB</Color>
+            <Color x:Key="ColorHeat4Bg">#5C3F43</Color>
+            <Color x:Key="ColorHeat4Text">#FFB3AE</Color>
+            <Color x:Key="ColorPaneBed">#2A303A</Color>
+            <Color x:Key="ColorPaneEdge">#16EDF4FF</Color>
+            <Color x:Key="ColorPaneShadow">#26101826</Color>
+            <Color x:Key="ColorPaneGrip">#A2B0C5</Color>
+            <Color x:Key="ColorScrollbarTrack">#313844</Color>
+            <Color x:Key="ColorScrollbarThumb">#637187</Color>
+            <Color x:Key="ColorScrollbarThumbHover">#7A89A1</Color>
+            <Color x:Key="ColorScrollbarThumbPressed">#93A1B7</Color>
+            <Color x:Key="ColorScrollbarArrow">#8997AC</Color>
+            <Color x:Key="SystemAccentColor">#81B0FF</Color>
+            <Color x:Key="SystemAccentColorLight1">#9AC0FF</Color>
+            <Color x:Key="SystemAccentColorLight2">#B3D0FF</Color>
+            <Color x:Key="SystemAccentColorLight3">#CCE0FF</Color>
+            <Color x:Key="SystemAccentColorDark1">#92CFFF</Color>
+            <Color x:Key="SystemAccentColorDark2">#A9DAFF</Color>
+            <Color x:Key="SystemAccentColorDark3">#C0E4FF</Color>
+            <Color x:Key="ColorShadow">#5917202E</Color>
+            <Color x:Key="ColorPopupShadow">#48152033</Color>
+            <BoxShadows x:Key="ShadowPane">0 0 0 1 #16EDF4FF, 0 2 5 0 #26101826</BoxShadows>
+            <BoxShadows x:Key="ShadowPopup">0 4 16 0 #48152033</BoxShadows>
+            <BoxShadows x:Key="ShadowSmall">0 1 3 0 #5917202E</BoxShadows>
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
 
     <!-- SolidColorBrush для привязок -->
-    <SolidColorBrush x:Key="BrushBg"           Color="{StaticResource ColorBg}" />
-    <SolidColorBrush x:Key="BrushInactiveBg"   Color="{StaticResource ColorInactiveBg}" />
-    <SolidColorBrush x:Key="BrushSecondaryBg"  Color="{StaticResource ColorSecondaryBg}" />
-    <SolidColorBrush x:Key="BrushCardBg"       Color="{StaticResource ColorCardBg}" />
-    <SolidColorBrush x:Key="BrushSeparator"    Color="{StaticResource ColorSeparator}" />
-    <SolidColorBrush x:Key="BrushLineStrong"   Color="{StaticResource ColorLineStrong}" />
-    <SolidColorBrush x:Key="BrushPrimaryText"  Color="{StaticResource ColorPrimaryText}" />
-    <SolidColorBrush x:Key="BrushSecondaryText" Color="{StaticResource ColorSecondaryText}" />
-    <SolidColorBrush x:Key="BrushAccent"       Color="{StaticResource ColorAccent}" />
-    <SolidColorBrush x:Key="BrushAccentLight"  Color="{StaticResource ColorAccentLight}" />
-    <SolidColorBrush x:Key="BrushRed"          Color="{StaticResource ColorRed}" />
-    <SolidColorBrush x:Key="BrushRedLight"     Color="{StaticResource ColorRedLight}" />
-    <SolidColorBrush x:Key="BrushGreen"        Color="{StaticResource ColorGreen}" />
-    <SolidColorBrush x:Key="BrushGreenLight"   Color="{StaticResource ColorGreenLight}" />
-    <SolidColorBrush x:Key="BrushOrange"       Color="{StaticResource ColorOrange}" />
-    <SolidColorBrush x:Key="BrushHighlight"    Color="{StaticResource ColorHighlight}" />
-    <SolidColorBrush x:Key="BrushCode"         Color="{StaticResource ColorCode}" />
+    <SolidColorBrush x:Key="BrushBg"           Color="{DynamicResource ColorBg}" />
+    <SolidColorBrush x:Key="BrushInactiveBg"   Color="{DynamicResource ColorInactiveBg}" />
+    <SolidColorBrush x:Key="BrushSecondaryBg"  Color="{DynamicResource ColorSecondaryBg}" />
+    <SolidColorBrush x:Key="BrushCardBg"       Color="{DynamicResource ColorCardBg}" />
+    <SolidColorBrush x:Key="BrushSeparator"    Color="{DynamicResource ColorSeparator}" />
+    <SolidColorBrush x:Key="BrushWeekend"      Color="{DynamicResource ColorWeekend}" />
+    <SolidColorBrush x:Key="BrushLineStrong"   Color="{DynamicResource ColorLineStrong}" />
+    <SolidColorBrush x:Key="BrushPrimaryText"  Color="{DynamicResource ColorPrimaryText}" />
+    <SolidColorBrush x:Key="BrushSecondaryText" Color="{DynamicResource ColorSecondaryText}" />
+    <SolidColorBrush x:Key="BrushAccent"       Color="{DynamicResource ColorAccent}" />
+    <SolidColorBrush x:Key="BrushAccentLight"  Color="{DynamicResource ColorAccentLight}" />
+    <SolidColorBrush x:Key="BrushRed"          Color="{DynamicResource ColorRed}" />
+    <SolidColorBrush x:Key="BrushRedLight"     Color="{DynamicResource ColorRedLight}" />
+    <SolidColorBrush x:Key="BrushGreen"        Color="{DynamicResource ColorGreen}" />
+    <SolidColorBrush x:Key="BrushGreenLight"   Color="{DynamicResource ColorGreenLight}" />
+    <SolidColorBrush x:Key="BrushOrange"       Color="{DynamicResource ColorOrange}" />
+    <SolidColorBrush x:Key="BrushHighlight"    Color="{DynamicResource ColorHighlight}" />
+    <SolidColorBrush x:Key="BrushCode"         Color="{DynamicResource ColorCode}" />
 
-    <SolidColorBrush x:Key="BrushFormatPdf"        Color="{StaticResource ColorFormatPdf}" />
-    <SolidColorBrush x:Key="BrushFormatPdfLight"   Color="{StaticResource ColorFormatPdfLight}" />
-    <SolidColorBrush x:Key="BrushFormatWord"       Color="{StaticResource ColorFormatWord}" />
-    <SolidColorBrush x:Key="BrushFormatWordLight"  Color="{StaticResource ColorFormatWordLight}" />
-    <SolidColorBrush x:Key="BrushFormatExcel"      Color="{StaticResource ColorFormatExcel}" />
-    <SolidColorBrush x:Key="BrushFormatExcelLight" Color="{StaticResource ColorFormatExcelLight}" />
-    <SolidColorBrush x:Key="BrushFormatText"       Color="{StaticResource ColorFormatText}" />
-    <SolidColorBrush x:Key="BrushFormatTextLight"  Color="{StaticResource ColorFormatTextLight}" />
-    <SolidColorBrush x:Key="BrushFormatOther"      Color="{StaticResource ColorFormatOther}" />
-    <SolidColorBrush x:Key="BrushFormatOtherLight" Color="{StaticResource ColorFormatOtherLight}" />
-    <SolidColorBrush x:Key="BrushHover"        Color="{StaticResource ColorHover}" />
-    <SolidColorBrush x:Key="BrushTextSelection" Color="{StaticResource ColorTextSelection}" />
+    <SolidColorBrush x:Key="BrushFormatPdf"        Color="{DynamicResource ColorFormatPdf}" />
+    <SolidColorBrush x:Key="BrushFormatPdfLight"   Color="{DynamicResource ColorFormatPdfLight}" />
+    <SolidColorBrush x:Key="BrushFormatWord"       Color="{DynamicResource ColorFormatWord}" />
+    <SolidColorBrush x:Key="BrushFormatWordLight"  Color="{DynamicResource ColorFormatWordLight}" />
+    <SolidColorBrush x:Key="BrushFormatExcel"      Color="{DynamicResource ColorFormatExcel}" />
+    <SolidColorBrush x:Key="BrushFormatExcelLight" Color="{DynamicResource ColorFormatExcelLight}" />
+    <SolidColorBrush x:Key="BrushFormatText"       Color="{DynamicResource ColorFormatText}" />
+    <SolidColorBrush x:Key="BrushFormatTextLight"  Color="{DynamicResource ColorFormatTextLight}" />
+    <SolidColorBrush x:Key="BrushFormatOther"      Color="{DynamicResource ColorFormatOther}" />
+    <SolidColorBrush x:Key="BrushFormatOtherLight" Color="{DynamicResource ColorFormatOtherLight}" />
+    <SolidColorBrush x:Key="BrushHover"        Color="{DynamicResource ColorHover}" />
+    <SolidColorBrush x:Key="BrushTextSelection" Color="{DynamicResource ColorTextSelection}" />
 
     <!-- Фон вложенного меню (Popup у MenuItem с сабпунктами): Fluent по умолчанию
          использует белый из FlyoutBackground/MenuFlyoutPresenterBackground.
          Переопределяем на тот же серый, что и у основного ContextMenu. -->
-    <SolidColorBrush x:Key="FlyoutBackground"               Color="{StaticResource ColorSecondaryBg}" />
-    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground"  Color="{StaticResource ColorSecondaryBg}" />
-    <SolidColorBrush x:Key="MenuFlyoutSubItemBackground"    Color="{StaticResource ColorSecondaryBg}" />
+    <SolidColorBrush x:Key="FlyoutBackground"               Color="{DynamicResource ColorSecondaryBg}" />
+    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground"  Color="{DynamicResource ColorSecondaryBg}" />
+    <SolidColorBrush x:Key="MenuFlyoutSubItemBackground"    Color="{DynamicResource ColorSecondaryBg}" />
 
     <!-- Фон выпадающего списка ComboBox — тот же серый, что и у контекстного меню. -->
-    <SolidColorBrush x:Key="ComboBoxDropDownBackground"     Color="{StaticResource ColorSecondaryBg}" />
+    <SolidColorBrush x:Key="ComboBoxDropDownBackground"     Color="{DynamicResource ColorSecondaryBg}" />
 
-    <!-- Переопределение системного акцентного цвета Fluent -->
-    <Color x:Key="SystemAccentColor">#007AFF</Color>
-    <Color x:Key="SystemAccentColorLight1">#3395FF</Color>
-    <Color x:Key="SystemAccentColorLight2">#66B0FF</Color>
-    <Color x:Key="SystemAccentColorLight3">#99CAFF</Color>
-    <Color x:Key="SystemAccentColorDark1">#0062CC</Color>
-    <Color x:Key="SystemAccentColorDark2">#004999</Color>
-    <Color x:Key="SystemAccentColorDark3">#003166</Color>
+    <!-- Кисти полей, заливок, значков, событий, панелей и полосы прокрутки -->
+    <SolidColorBrush x:Key="BrushActivityBar"              Color="{DynamicResource ColorActivityBar}" />
+    <SolidColorBrush x:Key="BrushField"                    Color="{DynamicResource ColorField}" />
+    <SolidColorBrush x:Key="BrushControlLine"              Color="{DynamicResource ColorControlLine}" />
+    <SolidColorBrush x:Key="BrushDisabledFace"             Color="{DynamicResource ColorDisabledFace}" />
+    <SolidColorBrush x:Key="BrushDisabledStroke"           Color="{DynamicResource ColorDisabledStroke}" />
+    <SolidColorBrush x:Key="BrushDisabledText"             Color="{DynamicResource ColorDisabledText}" />
+    <SolidColorBrush x:Key="BrushAccentFill"               Color="{DynamicResource ColorAccentFill}" />
+    <SolidColorBrush x:Key="BrushAccentFillHover"          Color="{DynamicResource ColorAccentFillHover}" />
+    <SolidColorBrush x:Key="BrushOnAccentFill"             Color="{DynamicResource ColorOnAccentFill}" />
+    <SolidColorBrush x:Key="BrushOnDanger"                 Color="{DynamicResource ColorOnDanger}" />
+    <SolidColorBrush x:Key="BrushHeading"                  Color="{DynamicResource ColorHeading}" />
+    <SolidColorBrush x:Key="BrushSelectedText"             Color="{DynamicResource ColorSelectedText}" />
+    <SolidColorBrush x:Key="BrushLink"                     Color="{DynamicResource ColorLink}" />
+    <SolidColorBrush x:Key="BrushViolet"                   Color="{DynamicResource ColorViolet}" />
+    <SolidColorBrush x:Key="BrushCyan"                     Color="{DynamicResource ColorCyan}" />
+    <SolidColorBrush x:Key="BrushEventBg"                  Color="{DynamicResource ColorEventBg}" />
+    <SolidColorBrush x:Key="BrushEventLine"                Color="{DynamicResource ColorEventLine}" />
+    <SolidColorBrush x:Key="BrushEventText"                Color="{DynamicResource ColorEventText}" />
+    <SolidColorBrush x:Key="BrushEventHover"               Color="{DynamicResource ColorEventHover}" />
+    <SolidColorBrush x:Key="BrushHeat1Bg"                  Color="{DynamicResource ColorHeat1Bg}" />
+    <SolidColorBrush x:Key="BrushHeat1Text"                Color="{DynamicResource ColorHeat1Text}" />
+    <SolidColorBrush x:Key="BrushHeat2Bg"                  Color="{DynamicResource ColorHeat2Bg}" />
+    <SolidColorBrush x:Key="BrushHeat2Text"                Color="{DynamicResource ColorHeat2Text}" />
+    <SolidColorBrush x:Key="BrushHeat3Bg"                  Color="{DynamicResource ColorHeat3Bg}" />
+    <SolidColorBrush x:Key="BrushHeat3Text"                Color="{DynamicResource ColorHeat3Text}" />
+    <SolidColorBrush x:Key="BrushHeat4Bg"                  Color="{DynamicResource ColorHeat4Bg}" />
+    <SolidColorBrush x:Key="BrushHeat4Text"                Color="{DynamicResource ColorHeat4Text}" />
+    <SolidColorBrush x:Key="BrushPaneBed"                  Color="{DynamicResource ColorPaneBed}" />
+    <SolidColorBrush x:Key="BrushPaneGrip"                 Color="{DynamicResource ColorPaneGrip}" />
+    <SolidColorBrush x:Key="BrushScrollbarTrack"           Color="{DynamicResource ColorScrollbarTrack}" />
+    <SolidColorBrush x:Key="BrushScrollbarThumb"           Color="{DynamicResource ColorScrollbarThumb}" />
+    <SolidColorBrush x:Key="BrushScrollbarThumbHover"      Color="{DynamicResource ColorScrollbarThumbHover}" />
+    <SolidColorBrush x:Key="BrushScrollbarThumbPressed"    Color="{DynamicResource ColorScrollbarThumbPressed}" />
+    <SolidColorBrush x:Key="BrushScrollbarArrow"           Color="{DynamicResource ColorScrollbarArrow}" />
+
+    <!-- Квадрат на пересечении двух полос у обычного ScrollViewer (в теме Fluent —
+         Panel#PART_ScrollBarsSeparator) — цветом дорожки, чтобы угол не выбивался пятном.
+         Рисованные сетки красят свой угол тем же BrushScrollbarTrack. -->
+    <SolidColorBrush x:Key="ScrollViewerScrollBarsSeparatorBackground" Color="{DynamicResource ColorScrollbarTrack}" />
 
 </ResourceDictionary>

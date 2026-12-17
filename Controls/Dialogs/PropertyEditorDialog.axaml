@@ -56,7 +56,7 @@
             <Setter Property="Background" Value="Transparent" />
         </Style>
         <Style Selector="Button.link:pointerover">
-            <Setter Property="Foreground" Value="#0062CC" />
+            <Setter Property="Foreground" Value="{StaticResource BrushLink}" />
         </Style>
     </Window.Styles>
 
@@ -86,7 +86,7 @@
                   Height="34"
                   VerticalContentAlignment="Center"
                   Margin="0,0,0,12"
-                  Background="{StaticResource BrushSecondaryBg}"
+                  Background="{StaticResource BrushField}"
                   CornerRadius="{StaticResource RadiusBase}">
             <!-- Каталог типов короткий и фиксированный. Все контейнеры нужны сразу,
                  чтобы группы разной высоты и недоступный последний тип не терялись
@@ -256,7 +256,7 @@
                              Watermark="Поиск пунктов..."
                              Height="34"
                              VerticalContentAlignment="Center"
-                             Background="{StaticResource BrushBg}"
+                             Background="{StaticResource BrushField}"
                              CornerRadius="{StaticResource RadiusBase}" />
                     <Border Background="{StaticResource BrushBg}"
                             BorderBrush="{StaticResource BrushSeparator}"
@@ -292,7 +292,7 @@
                           HorizontalAlignment="Stretch"
                           Height="34"
                           VerticalContentAlignment="Center"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}">
                     <ComboBoxItem Content="Через запятую" />
                     <ComboBoxItem Content="Через точку" />
@@ -318,7 +318,7 @@
                           HorizontalAlignment="Stretch"
                           Height="34"
                           VerticalContentAlignment="Center"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}">
                     <ComboBoxItem Content="Обычное число" />
                     <ComboBoxItem Content="Число с разрядами" />
@@ -337,7 +337,7 @@
                           HorizontalAlignment="Stretch"
                           Height="34"
                           VerticalContentAlignment="Center"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}">
                     <ComboBoxItem Content="Запятая" />
                     <ComboBoxItem Content="Точка" />
@@ -354,7 +354,7 @@
                               HorizontalAlignment="Stretch"
                               Height="34"
                               VerticalContentAlignment="Center"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}">
                         <ComboBoxItem Content="Авто" />
                         <ComboBoxItem Content="0" />
@@ -391,7 +391,7 @@
                                   HorizontalAlignment="Stretch"
                                   Height="34"
                                   VerticalContentAlignment="Center"
-                                  Background="{StaticResource BrushSecondaryBg}"
+                                  Background="{StaticResource BrushField}"
                                   CornerRadius="{StaticResource RadiusBase}">
                             <ComboBoxItem Content="Символ после числа" />
                             <ComboBoxItem Content="Символ перед числом" />
@@ -427,7 +427,7 @@
                     <ComboBox x:Name="FileSourceCombo"
                               HorizontalAlignment="Stretch" Height="34"
                               VerticalContentAlignment="Center"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}">
                         <ComboBox.ItemTemplate>
                             <DataTemplate>
@@ -468,7 +468,7 @@
                         <ComboBox x:Name="FileFormatCombo"
                                   HorizontalAlignment="Stretch" Height="34"
                                   VerticalContentAlignment="Center"
-                                  Background="{StaticResource BrushSecondaryBg}"
+                                  Background="{StaticResource BrushField}"
                                   CornerRadius="{StaticResource RadiusBase}">
                             <ComboBoxItem Content="pdf" />
                             <ComboBoxItem Content="doc" />
@@ -520,7 +520,7 @@
                 <ComboBox x:Name="RelationDbCombo"
                           HorizontalAlignment="Stretch" Height="34"
                           VerticalContentAlignment="Center"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}" />
             </StackPanel>
 
@@ -531,7 +531,7 @@
                 <ComboBox x:Name="RelationTargetCombo"
                           HorizontalAlignment="Stretch" Height="34"
                           VerticalContentAlignment="Center"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}" />
             </StackPanel>
 
@@ -608,7 +608,7 @@
                 <ComboBox x:Name="RelationCardinalityCombo"
                           HorizontalAlignment="Stretch" Height="34"
                           VerticalContentAlignment="Center"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}">
                     <ComboBoxItem Content="Несколько" />
                     <ComboBoxItem Content="Одну" />
@@ -622,7 +622,7 @@
                 <ComboBox x:Name="RelationSeparatorCombo"
                           HorizontalAlignment="Stretch" Height="34"
                           VerticalContentAlignment="Center"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}">
                     <ComboBoxItem Content="Через запятую" />
                     <ComboBoxItem Content="Через точку" />
@@ -729,7 +729,7 @@
         <Grid Grid.Row="1" ColumnDefinitions="*,Auto,8,Auto" Margin="0,4,0,0">
             <Button Grid.Column="1" x:Name="CancelBtn" Classes="dialog"
                     Content="Отмена" />
-            <Button Grid.Column="3" x:Name="SaveBtn" Classes="dialog"
+            <Button Grid.Column="3" x:Name="SaveBtn" Classes="dialog accent"
                     Content="Сохранить" />
         </Grid>
 

@@ -1061,23 +1061,23 @@ export const iconAliases = {
   "check-circle": "IconCheckCheck"
 };
 export const iconSourceHashes = {
-  "Assets/Styles/Colors.axaml": "009d2d0ef25a5547d6d958d04bfcd46885f8acca43a8e64b2c456b9a52680485",
+  "Assets/Styles/Colors.axaml": "bd9d3e497104bb6f2344ce4f354d09904a6c2aefedecb1f231fc645fa759593e",
   "Assets/Styles/Typography.axaml": "5d4ef55a95556fb813b8236480d68bcdfea8466e88bbd8bc375bb14a83b3f961",
-  "Assets/Styles/Controls.axaml": "d53cbe2a7f14619ab7801571426563c960170a5e46fff71793ce601352e7c354",
+  "Assets/Styles/Controls.axaml": "f85e0a65c3661acb58bf83c85f02ff17ca1fd3ee2dcb1f8b1199b323ad8a71fc",
   "Assets/Styles/WindowMetrics.axaml": "d60ab555982f3cb9334a29f9b0afdfd92c5b1995bfaffa0b74588ac32e896067",
   "Assets/Styles/Icons.axaml": "dedff6e212a40abfcb9fc1542dd21e91ca7a6b92e29a876cc82e0188ff35ec08",
   "Assets/Styles/SettingRows.axaml": "13fca1d00a579d635938162ee629d826551887fb32cb0bd3b9597289de405c36",
   "Assets/Styles/ComboBoxTheme.axaml": "a4555825fb204fceb157bfab16eae521ad309cdf897ea89db61b115d39393f1d",
   "Assets/Styles/ZoomPopupThemes.axaml": "ce380070dd568d723ffd36f6499d85228755c6f5c16845590e37571a3e0045d5",
-  "Controls/Widgets/AppCheckBox.axaml": "9c00e71316295c760d3547e90e36bd02ca56ddb5de7355b6e3e8ab2910815f08",
+  "Controls/Widgets/AppCheckBox.axaml": "298325601f4fcc7c56449e941b461a82390e59f10cc6008937b4c1e2b52abbc7",
   "Controls/Widgets/AppButton.axaml": "9f6b5a5d115454d08ae74083bcd4400b940c79b063f269d51b9a1943e62c1a58",
   "Controls/Widgets/DateField.axaml": "4a694900a276cb97ba28d51f0c6e265f4198d36ae3259df9bfe9d7203e54461b",
   "Controls/Widgets/TimeField.axaml": "74e1a79da55a209633b2b7a3373d07074d0fadfa108998c6307a6bc68577871d",
-  "Controls/Widgets/SearchInput.axaml": "81799df5f88fcf59672527f4b894285fe7e0e10ba8bcbdece9d244631cca626c",
-  "Controls/Widgets/Selector.axaml": "f4265e52293de9d83978e4c00c4111f93a0af2b6dd737a18569a03c84efa0234",
-  "Controls/Widgets/NoticeBanner.axaml": "c02eeb2eb8c9bc2549613e66b127b7360054ec8cacbd814da3869b12424d3b7e",
-  "Controls/Components/ActivityBar.axaml": "da95e500def2d33a9d5bc76461fa88fe67740c8cd0acfa976b3433c988a19cad",
-  "Views/MainWindow.axaml": "8b1551c8f060e6c5d6a1400bb540365a70ec21793075fb171496c2e52746a95c"
+  "Controls/Widgets/SearchInput.axaml": "c5f451d2afe47c6d308409bbcc66e4ffeab980c6c4a5f881e076c7ced26b6535",
+  "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
+  "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
+  "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
+  "Views/MainWindow.axaml": "1f204f893bd5eb642e113366bb9bd0d2bb6132ad78b94bc36ee09ce33d036d89"
 };
 export const iconTokens = {
   "IconSizeSmall": "16",

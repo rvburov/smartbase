@@ -4,7 +4,7 @@
              xmlns:comp="using:SmartBase.Controls.Components"
              xmlns:grid="using:SmartBase.Controls.DrawnGrid"
              x:Class="SmartBase.Views.ConstructorDb.RecordPageView"
-             Background="{StaticResource BrushBg}">
+             Background="{StaticResource BrushSecondaryBg}">
 
     <UserControl.Styles>
         <!-- Карточки свойств рисует поверхность списка (Controls/DrawnGrid/PropertySurface): белая
@@ -60,15 +60,12 @@
                 VerticalAlignment="Center" />
 
         <Border Grid.Row="1"
-                x:Name="PropsResizeGrip"
+                x:Name="PropsResizeGrip" Classes="paneGrip onLine"
+                Background="{StaticResource BrushSecondaryBg}"
                 Width="34" Height="11"
                 Margin="0,0,0,-5"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Bottom"
-                CornerRadius="4"
-                Background="{StaticResource BrushBg}"
-                BorderBrush="{StaticResource BrushSeparator}"
-                BorderThickness="{DynamicResource BorderLine}"
                 Cursor="SizeNorthSouth"
                 PointerPressed="OnPropsGripPressed"
                 PointerMoved="OnPropsGripMoved"
@@ -76,9 +73,9 @@
             <StackPanel Orientation="Horizontal" Spacing="3"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center">
-                <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
+                <Ellipse />
+                <Ellipse />
+                <Ellipse />
             </StackPanel>
         </Border>
 

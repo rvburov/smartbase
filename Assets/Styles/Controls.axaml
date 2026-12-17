@@ -10,6 +10,8 @@
         <CornerRadius x:Key="RadiusMedium">8</CornerRadius>
         <CornerRadius x:Key="RadiusLarge">12</CornerRadius>
         <CornerRadius x:Key="RadiusPill">15</CornerRadius>
+        <!-- Панель главного окна (навигация, рабочая область, запись) -->
+        <CornerRadius x:Key="RadiusPane">9</CornerRadius>
         <!-- Внутренний край рамки блока с RadiusMedium: радиус минус ее линия. Нужен там, где
              содержимое клипается ВНУТРИ рамки (RoundedClip). Клип самого Border идет по ВНЕШНЕМУ
              радиусу, и прямоугольное содержимое наползает на рамку изнутри — подсветка при вводе
@@ -89,23 +91,10 @@
         <x:Double x:Key="PopupListHeight">232</x:Double>
         <x:Double x:Key="PopupListMinHeight">120</x:Double>
 
-        <!-- Палитра и толщина скроллбара — одним набором токенов: шаблон полосы (ниже) и полосы
-             рисованных сеток ссылаются только на них, литералов в разметке быть не должно
-             (общее правило — docs/developer/ui/theming.md). -->
+        <!-- Толщина полосы прокрутки. Ее палитра — BrushScrollbar* в Colors.axaml: шаблон полосы
+             (ниже) и полосы рисованных сеток ссылаются только на них, литералов в разметке быть
+             не должно (общее правило — docs/developer/ui/theming.md). -->
         <x:Double x:Key="ScrollBarThickness">14</x:Double>
-        <Color x:Key="ColorScrollbarTrack">#EDEDF0</Color>
-        <SolidColorBrush x:Key="BrushScrollbarTrack"         Color="{StaticResource ColorScrollbarTrack}" />
-        <SolidColorBrush x:Key="BrushScrollbarThumb"         Color="#A0A0A6" />
-        <SolidColorBrush x:Key="BrushScrollbarThumbHover"    Color="#7A7A80" />
-        <SolidColorBrush x:Key="BrushScrollbarThumbPressed"  Color="#5A5A5E" />
-        <SolidColorBrush x:Key="BrushScrollbarArrow"         Color="#7A7A80" />
-
-        <!-- Квадрат на пересечении двух полос у обычного ScrollViewer (в теме Fluent —
-             Panel#PART_ScrollBarsSeparator). Белый по умолчанию, перекрашиваем в цвет
-             дорожки, чтобы угол не выбивался пятном. Рисованные сетки красят свой угол
-             тем же BrushScrollbarTrack. -->
-        <SolidColorBrush x:Key="ScrollViewerScrollBarsSeparatorBackground"
-                         Color="{StaticResource ColorScrollbarTrack}" />
 
         <!-- Тема кнопки-стрелки скроллбара: своя отрисовка без Fluent-обводки,
              контент строго по центру. -->
@@ -213,12 +202,12 @@
         <Setter Property="Foreground"                 Value="{StaticResource BrushPrimaryText}" />
         <Setter Property="FontSize"                   Value="{DynamicResource FontSizeBase}" />
         <Setter Property="FontWeight"                 Value="{StaticResource FontWeightNormal}" />
-        <Setter Property="BorderBrush"                Value="{StaticResource BrushSeparator}" />
+        <Setter Property="BorderBrush"                Value="{StaticResource BrushControlLine}" />
         <Setter Property="BorderThickness"            Value="{DynamicResource BorderLine}" />
     </Style>
 
     <Style Selector="Button.dialog:pointerover /template/ ContentPresenter">
-        <Setter Property="Background"  Value="{StaticResource BrushSecondaryBg}" />
+        <Setter Property="Background"  Value="{StaticResource BrushHover}" />
         <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
     </Style>
 
@@ -288,8 +277,8 @@
          Стиль общий: панель деталей есть и в «Настройки → Диагностика», и в
          «Профиль → История изменений» — карточки обязаны выглядеть одинаково. -->
     <Style Selector="Border.detailRow">
-        <Setter Property="Background"      Value="{StaticResource BrushBg}" />
-        <Setter Property="BorderBrush"     Value="{StaticResource BrushSeparator}" />
+        <Setter Property="Background"      Value="{StaticResource BrushField}" />
+        <Setter Property="BorderBrush"     Value="{StaticResource BrushControlLine}" />
         <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
         <Setter Property="CornerRadius"    Value="{StaticResource RadiusMedium}" />
         <Setter Property="Padding"         Value="10,3" />
@@ -327,11 +316,76 @@
 
     <!-- Активный модуль в ActivityBar -->
     <Style Selector="ToggleButton.icon.module:checked /template/ ContentPresenter">
-        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Background" Value="{StaticResource BrushHover}" />
     </Style>
 
     <Style Selector="ToggleButton.icon.module:checked">
         <Setter Property="Foreground" Value="{StaticResource BrushAccent}" />
+    </Style>
+    <Style Selector="ToggleButton.icon.module:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource BrushHover}" />
+    </Style>
+    <!-- Разделы различаются цветом значка; настройки и сайдбар остаются серыми. Цвет значок
+         держит и под курсором, и выбранным: состояние показывают плашка и полоска. -->
+    <Style Selector="ToggleButton.icon.module.calendar, ToggleButton.icon.module.calendar:pointerover, ToggleButton.icon.module.calendar:checked">
+        <Setter Property="Foreground" Value="{StaticResource BrushOrange}" />
+    </Style>
+    <Style Selector="ToggleButton.icon.module.tasks, ToggleButton.icon.module.tasks:pointerover, ToggleButton.icon.module.tasks:checked">
+        <Setter Property="Foreground" Value="{StaticResource BrushGreen}" />
+    </Style>
+    <Style Selector="ToggleButton.icon.module.constructor, ToggleButton.icon.module.constructor:pointerover, ToggleButton.icon.module.constructor:checked">
+        <Setter Property="Foreground" Value="{StaticResource BrushLink}" />
+    </Style>
+    <Style Selector="ToggleButton.icon.module.extensions, ToggleButton.icon.module.extensions:pointerover, ToggleButton.icon.module.extensions:checked">
+        <Setter Property="Foreground" Value="{StaticResource BrushViolet}" />
+    </Style>
+    <Style Selector="ToggleButton.icon.module.profile, ToggleButton.icon.module.profile:pointerover, ToggleButton.icon.module.profile:checked">
+        <Setter Property="Foreground" Value="{StaticResource BrushCyan}" />
+    </Style>
+    <!-- Полоска акцента у левого края панели напротив открытого раздела. -->
+    <Style Selector="Border.moduleMark">
+        <Setter Property="Width"               Value="3" />
+        <Setter Property="Height"              Value="23" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="VerticalAlignment"   Value="Center" />
+        <Setter Property="CornerRadius"        Value="0,4,4,0" />
+        <Setter Property="Background"          Value="{StaticResource BrushAccent}" />
+        <Setter Property="IsHitTestVisible"    Value="False" />
+    </Style>
+
+    <!-- ── Панели главного окна ────────────────────────────────────────────
+         Навигация, рабочая область, запись — отдельные скругленные панели на подложке
+         BrushPaneBed с зазором PaneGap. Обрезка по скруглению — на самой панели, тень — на
+         подложке-соседе (Border.paneShade): у обрезанного элемента тень срезалась бы вместе
+         с углами. -->
+    <Style Selector="Border.paneShade">
+        <Setter Property="Background"       Value="{StaticResource BrushBg}" />
+        <Setter Property="CornerRadius"     Value="{StaticResource RadiusPane}" />
+        <Setter Property="BoxShadow"        Value="{DynamicResource ShadowPane}" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+    <Style Selector="Border.pane">
+        <Setter Property="Background"   Value="{StaticResource BrushBg}" />
+        <Setter Property="CornerRadius" Value="{StaticResource RadiusPane}" />
+        <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+
+    <!-- Разделитель панелей: три точки в зазоре. Область захвата шире зазора (Padding
+         прозрачного блока), под курсором и при перетаскивании точки синие. -->
+    <Style Selector="Border.paneGrip">
+        <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <!-- Та же ручка на линии внутри панели: фон прерывает линию под точками. -->
+    <Style Selector="Border.paneGrip.onLine">
+        <Setter Property="Background" Value="{StaticResource BrushBg}" />
+    </Style>
+    <Style Selector="Border.paneGrip Ellipse">
+        <Setter Property="Width"  Value="3" />
+        <Setter Property="Height" Value="3" />
+        <Setter Property="Fill"   Value="{StaticResource BrushPaneGrip}" />
+    </Style>
+    <Style Selector="Border.paneGrip:pointerover Ellipse">
+        <Setter Property="Fill" Value="{StaticResource BrushAccent}" />
     </Style>
 
     <!-- Кнопки навбаров в стиле «Сегодня»: серый фон, серая рамка,
@@ -344,7 +398,7 @@
     <Style Selector="Button.navbtn, ToggleButton.navbtn">
         <Setter Property="Background"                 Value="{StaticResource BrushSecondaryBg}" />
         <Setter Property="Foreground"                 Value="{StaticResource BrushSecondaryText}" />
-        <Setter Property="BorderBrush"                Value="{StaticResource BrushSeparator}" />
+        <Setter Property="BorderBrush"                Value="{StaticResource BrushControlLine}" />
         <Setter Property="BorderThickness"            Value="{DynamicResource BorderLine}" />
         <Setter Property="Padding"                    Value="0" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -355,7 +409,7 @@
     </Style>
     <Style Selector="Button.navbtn:pointerover /template/ ContentPresenter,
                      ToggleButton.navbtn:pointerover /template/ ContentPresenter">
-        <Setter Property="Background"  Value="{StaticResource BrushSecondaryBg}" />
+        <Setter Property="Background"  Value="{StaticResource BrushHover}" />
         <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
     </Style>
     <Style Selector="Button.navbtn:pointerover,
@@ -366,18 +420,31 @@
          Синий — только при наведении. -->
     <Style Selector="ToggleButton.navbtn:checked /template/ ContentPresenter">
         <Setter Property="Background"  Value="{StaticResource BrushSecondaryBg}" />
-        <Setter Property="BorderBrush" Value="{StaticResource BrushSeparator}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushControlLine}" />
     </Style>
     <Style Selector="ToggleButton.navbtn:checked">
         <Setter Property="Foreground" Value="{StaticResource BrushSecondaryText}" />
     </Style>
     <!-- Но при наведении на checked — снова синий -->
     <Style Selector="ToggleButton.navbtn:checked:pointerover /template/ ContentPresenter">
-        <Setter Property="Background"  Value="{StaticResource BrushSecondaryBg}" />
+        <Setter Property="Background"  Value="{StaticResource BrushHover}" />
         <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
     </Style>
     <Style Selector="ToggleButton.navbtn:checked:pointerover">
         <Setter Property="Foreground" Value="{StaticResource BrushAccent}" />
+    </Style>
+
+    <!-- Недоступная кнопка: плашка и рамка светлее рабочей. Без своего стиля тема Fluent рисует
+         ее темной заливкой без рамки — она выглядела заметнее доступной. -->
+    <Style Selector="Button.navbtn:disabled /template/ ContentPresenter,
+                     ToggleButton.navbtn:disabled /template/ ContentPresenter,
+                     Button.dialog:disabled /template/ ContentPresenter">
+        <Setter Property="Background"  Value="{StaticResource BrushDisabledFace}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushDisabledStroke}" />
+        <Setter Property="Foreground"  Value="{StaticResource BrushDisabledText}" />
+    </Style>
+    <Style Selector="Button.navbtn:disabled, ToggleButton.navbtn:disabled, Button.dialog:disabled">
+        <Setter Property="Foreground" Value="{StaticResource BrushDisabledText}" />
     </Style>
 
     <!-- ===== Переключатель режима: две-три кнопки одной полосой ===== -->
@@ -581,14 +648,44 @@
         <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
     </Style>
 
+    <!-- Главная кнопка окна (создать, сохранить) — заливка акцентом, опасная (удалить) — красным.
+         Стоит ПОСЛЕ Button.dialog: в диалогах классы пишут вместе («dialog accent»). Цвет текста
+         задан и на подаче содержимого: под курсором тема Fluent красит его там своим. -->
     <Style Selector="Button.accent">
-        <Setter Property="Background" Value="{StaticResource BrushAccent}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background"  Value="{StaticResource BrushAccentFill}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushAccentFill}" />
+        <Setter Property="Foreground"  Value="{StaticResource BrushOnAccentFill}" />
+    </Style>
+    <!-- Класс accent знает и тема Fluent: она заливает подачу содержимого системным акцентом. -->
+    <Style Selector="Button.accent /template/ ContentPresenter">
+        <Setter Property="Background"  Value="{StaticResource BrushAccentFill}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushAccentFill}" />
+        <Setter Property="Foreground"  Value="{StaticResource BrushOnAccentFill}" />
+    </Style>
+    <Style Selector="Button.accent:pointerover /template/ ContentPresenter,
+                     Button.accent:pressed /template/ ContentPresenter">
+        <Setter Property="Background"  Value="{StaticResource BrushAccentFillHover}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushAccentFillHover}" />
+        <Setter Property="Foreground"  Value="{StaticResource BrushOnAccentFill}" />
     </Style>
 
     <Style Selector="Button.danger">
-        <Setter Property="Background" Value="{StaticResource BrushRed}" />
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Background"  Value="{StaticResource BrushRed}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushRed}" />
+        <Setter Property="Foreground"  Value="{StaticResource BrushOnDanger}" />
+    </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter,
+                     Button.danger:pressed /template/ ContentPresenter">
+        <Setter Property="Background"  Value="{StaticResource BrushRed}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushPrimaryText}" />
+        <Setter Property="Foreground"  Value="{StaticResource BrushOnDanger}" />
+    </Style>
+
+    <Style Selector="Button.accent:disabled /template/ ContentPresenter,
+                     Button.danger:disabled /template/ ContentPresenter">
+        <Setter Property="Background"  Value="{StaticResource BrushDisabledFace}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushDisabledStroke}" />
+        <Setter Property="Foreground"  Value="{StaticResource BrushDisabledText}" />
     </Style>
 
     <!-- Всплывающее окно фильтра/сортировки колонок таблицы (Excel-стиль).
@@ -655,12 +752,12 @@
         </Setter>
     </Style>
 
-    <!-- ComboBox — серый фон, скругление, рамка как у поля даты/времени -->
+    <!-- ComboBox — фон поля, скругление, рамка как у поля даты/времени -->
     <Style Selector="ComboBox">
-        <Setter Property="Background"      Value="{StaticResource BrushSecondaryBg}" />
+        <Setter Property="Background"      Value="{StaticResource BrushField}" />
         <Setter Property="Foreground"      Value="{StaticResource BrushPrimaryText}" />
         <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
-        <Setter Property="BorderBrush"     Value="{StaticResource BrushSeparator}" />
+        <Setter Property="BorderBrush"     Value="{StaticResource BrushControlLine}" />
         <Setter Property="CornerRadius"    Value="{StaticResource RadiusMedium}" />
         <!-- Выбранное значение по центру по вертикали; единый внутренний отступ
              (последнее число — отступ справа до стрелки одинаков везде). -->
@@ -682,16 +779,16 @@
     </Style>
 
     <Style Selector="ComboBox /template/ Border#Background">
-        <Setter Property="Background" Value="{StaticResource BrushSecondaryBg}" />
+        <Setter Property="Background" Value="{StaticResource BrushField}" />
     </Style>
 
     <Style Selector="ComboBox:pointerover /template/ Border#Background">
-        <Setter Property="Background"   Value="{StaticResource BrushSecondaryBg}" />
+        <Setter Property="Background"   Value="{StaticResource BrushField}" />
         <Setter Property="BorderBrush"  Value="{StaticResource BrushAccent}" />
     </Style>
 
     <Style Selector="ComboBox:focus /template/ Border#Background">
-        <Setter Property="Background"   Value="{StaticResource BrushSecondaryBg}" />
+        <Setter Property="Background"   Value="{StaticResource BrushField}" />
         <Setter Property="BorderBrush"  Value="{StaticResource BrushAccent}" />
     </Style>
 
@@ -768,12 +865,12 @@
 
     <!-- TextBox -->
     <Style Selector="TextBox">
-        <Setter Property="Background"      Value="{StaticResource BrushSecondaryBg}" />
+        <Setter Property="Background"      Value="{StaticResource BrushField}" />
         <Setter Property="Foreground"      Value="{StaticResource BrushPrimaryText}" />
         <Setter Property="CornerRadius"    Value="{StaticResource RadiusBase}" />
         <Setter Property="Padding"         Value="10,6" />
         <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
-        <Setter Property="BorderBrush"     Value="{StaticResource BrushSeparator}" />
+        <Setter Property="BorderBrush"     Value="{StaticResource BrushControlLine}" />
         <!-- Единый стандарт высоты (как у ComboBox): снимаем дефолтный Fluent MinHeight
              (~32px), чтобы однострочные поля с Height=ControlHeightStandard были 30px
              вровень с кнопками и списками. Многострочные (notesEditor/DescBox) растут
@@ -782,7 +879,7 @@
         <Setter Property="MinHeight"       Value="{StaticResource ControlHeightStandard}" />
         <!-- Выделение текста серым вместо системного синего -->
         <Setter Property="SelectionBrush"           Value="{StaticResource BrushTextSelection}" />
-        <Setter Property="SelectionForegroundBrush" Value="{StaticResource BrushPrimaryText}" />
+        <Setter Property="SelectionForegroundBrush" Value="{StaticResource BrushSelectedText}" />
         <!-- По умолчанию однострочный: без вертикальной прокрутки — иначе при крупном шрифте
              текст переполняет поле фикс. высоты и вылезает кнопка-стрелка скроллбара.
              Многострочным (notesEditor, DescBox, лог) скролл возвращается отдельно. -->
@@ -816,19 +913,57 @@
         <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
     </Style>
 
-    <!-- Поле ввода на серой карточке (BrushCardBg, например «Параметры ручного импорта»):
-         белый фон во всех состояниях — стандартный серый сливался бы с фоном карточки. -->
+    <!-- Тема Fluent под курсором и в фокусе заливает поле своим цветом (в темной — черным) и
+         приглушает подсказку. Заливка у поля одна во всех состояниях, меняется только рамка. -->
+    <Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement, TextBox:focus /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{Binding $parent[TextBox].Background}" />
+    </Style>
+    <Style Selector="TextBox:pointerover /template/ TextBlock#PART_Watermark, TextBox:focus /template/ TextBlock#PART_Watermark">
+        <Setter Property="Foreground" Value="{StaticResource BrushSecondaryText}" />
+    </Style>
+
+    <!-- Числовое поле — тот же вид, что у обычного: рамку темы Fluent не берем. -->
+    <Style Selector="NumericUpDown">
+        <Setter Property="Background"      Value="{StaticResource BrushField}" />
+        <Setter Property="Foreground"      Value="{StaticResource BrushPrimaryText}" />
+        <Setter Property="BorderBrush"     Value="{StaticResource BrushControlLine}" />
+        <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
+        <Setter Property="CornerRadius"    Value="{StaticResource RadiusBase}" />
+    </Style>
+    <!-- Кнопки «больше/меньше» без своей заливки: она закрывала бы скругление рамки справа. -->
+    <Style Selector="NumericUpDown /template/ ButtonSpinner">
+        <Setter Property="Background" Value="Transparent" />
+    </Style>
+
+    <!-- Недоступное поле и список — как недоступная кнопка. -->
+    <Style Selector="TextBox:disabled /template/ Border#PART_BorderElement">
+        <Setter Property="Background"  Value="{StaticResource BrushDisabledFace}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushDisabledStroke}" />
+    </Style>
+    <Style Selector="TextBox:disabled">
+        <Setter Property="Foreground" Value="{StaticResource BrushDisabledText}" />
+    </Style>
+    <Style Selector="ComboBox:disabled /template/ Border#Background">
+        <Setter Property="Background"  Value="{StaticResource BrushDisabledFace}" />
+        <Setter Property="BorderBrush" Value="{StaticResource BrushDisabledStroke}" />
+    </Style>
+    <Style Selector="ComboBox:disabled /template/ ContentControl#ContentPresenter">
+        <Setter Property="Foreground" Value="{StaticResource BrushDisabledText}" />
+    </Style>
+
+    <!-- Поле ввода на карточке (BrushCardBg, например «Параметры ручного импорта»): фон поля
+         во всех состояниях, тема Fluent под курсором и в фокусе ставит свой. -->
     <Style Selector="TextBox.onCard">
-        <Setter Property="Background" Value="{StaticResource BrushBg}" />
+        <Setter Property="Background" Value="{StaticResource BrushField}" />
     </Style>
     <Style Selector="TextBox.onCard /template/ Border#PART_BorderElement">
-        <Setter Property="Background" Value="{StaticResource BrushBg}" />
+        <Setter Property="Background" Value="{StaticResource BrushField}" />
     </Style>
     <Style Selector="TextBox.onCard:pointerover /template/ Border#PART_BorderElement">
-        <Setter Property="Background" Value="{StaticResource BrushBg}" />
+        <Setter Property="Background" Value="{StaticResource BrushField}" />
     </Style>
     <Style Selector="TextBox.onCard:focus /template/ Border#PART_BorderElement">
-        <Setter Property="Background" Value="{StaticResource BrushBg}" />
+        <Setter Property="Background" Value="{StaticResource BrushField}" />
     </Style>
 
     <!-- Поле внутри блока, который сам рисует рамку.
@@ -1371,24 +1506,24 @@
 
     <!-- Выбранный день -->
     <Style Selector="CalendarDayButton:selected /template/ Border#Background">
-        <Setter Property="Background"      Value="{StaticResource BrushAccent}" />
+        <Setter Property="Background"      Value="{StaticResource BrushAccentFill}" />
         <Setter Property="CornerRadius"    Value="{StaticResource RadiusBase}" />
         <Setter Property="BorderThickness" Value="0" />
     </Style>
 
     <Style Selector="CalendarDayButton:selected">
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Foreground" Value="{StaticResource BrushOnAccentFill}" />
         <Setter Property="FontWeight" Value="{StaticResource FontWeightBold}" />
     </Style>
 
     <!-- Выбранный и сегодня одновременно -->
     <Style Selector="CalendarDayButton:selected:today /template/ Border#Background">
-        <Setter Property="Background"      Value="{StaticResource BrushAccent}" />
+        <Setter Property="Background"      Value="{StaticResource BrushAccentFill}" />
         <Setter Property="BorderThickness" Value="0" />
     </Style>
 
     <Style Selector="CalendarDayButton:selected:today">
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Foreground" Value="{StaticResource BrushOnAccentFill}" />
     </Style>
 
     <!-- Не текущего месяца -->
@@ -1422,18 +1557,18 @@
     </Style>
 
     <Style Selector="CalendarButton:selected">
-        <Setter Property="Foreground" Value="White" />
+        <Setter Property="Foreground" Value="{StaticResource BrushOnAccentFill}" />
         <Setter Property="FontWeight" Value="{StaticResource FontWeightBold}" />
     </Style>
 
     <Style Selector="CalendarButton:selected /template/ Border#Background">
-        <Setter Property="Background"      Value="{StaticResource BrushAccent}" />
+        <Setter Property="Background"      Value="{StaticResource BrushAccentFill}" />
         <Setter Property="CornerRadius"    Value="{StaticResource RadiusBase}" />
         <Setter Property="BorderThickness" Value="0" />
     </Style>
 
     <Style Selector="CalendarButton:selected:pointerover /template/ Border#Background">
-        <Setter Property="Background" Value="{StaticResource BrushAccent}" />
+        <Setter Property="Background" Value="{StaticResource BrushAccentFill}" />
     </Style>
 
     <Style Selector="CalendarButton:calendarbutton-hasbtn /template/ Border#Background">
@@ -1459,8 +1594,8 @@
          Отступ обязан быть тем же динамическим токеном, что и рамка: при зуме толщина
          линии пересчитывается (LineMetrics), константа «1» с ней разъедется. -->
     <Style Selector="Border.timeField">
-        <Setter Property="Background"      Value="{StaticResource BrushSecondaryBg}" />
-        <Setter Property="BorderBrush"     Value="{StaticResource BrushSeparator}" />
+        <Setter Property="Background"      Value="{StaticResource BrushField}" />
+        <Setter Property="BorderBrush"     Value="{StaticResource BrushControlLine}" />
         <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
         <Setter Property="Padding"         Value="{DynamicResource BorderLine}" />
         <Setter Property="CornerRadius"    Value="{StaticResource RadiusMedium}" />
@@ -1474,7 +1609,7 @@
     <!-- Фокус в поле — белый фон + яркая толстая синяя рамка (как у даты):
          акцент = ровно 2× стандартной линии. -->
     <Style Selector="Border.timeField:focus-within">
-        <Setter Property="Background"      Value="{StaticResource BrushBg}" />
+        <Setter Property="Background"      Value="{StaticResource BrushField}" />
         <Setter Property="BorderBrush"     Value="{StaticResource BrushAccent}" />
         <Setter Property="BorderThickness" Value="{DynamicResource BorderLineFocus}" />
         <!-- Рамка выросла на одну линию — ровно на нее уменьшаем отступ (см. базовый стиль). -->
@@ -1541,7 +1676,7 @@
         <Setter Property="BorderBrush"     Value="{StaticResource BrushSeparator}" />
         <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
         <Setter Property="CornerRadius"    Value="{StaticResource RadiusMedium}" />
-        <Setter Property="BoxShadow"       Value="0 4 16 0 #1A000000" />
+        <Setter Property="BoxShadow"       Value="{DynamicResource ShadowPopup}" />
         <Setter Property="Padding"         Value="0,2" />
         <Setter Property="Margin"          Value="0,1,0,0" />
     </Style>

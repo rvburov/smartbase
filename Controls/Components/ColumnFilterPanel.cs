@@ -13,6 +13,7 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using SmartBase.Controls.Behaviors;
 using SmartBase.Core.Models;
+using SmartBase.Utils;
 using Path = Avalonia.Controls.Shapes.Path;
 
 namespace SmartBase.Controls.Components;
@@ -182,7 +183,7 @@ public static class ColumnFilterPanel
             Watermark    = "Поиск значений...",
             Height       = 30,
             CornerRadius = radius,
-            Background   = Brushes.White,
+            Background   = AppTheme.Brush("BrushBg"),
             Margin       = new Thickness(0, 0, 0, 4),
             VerticalContentAlignment = VerticalAlignment.Center,
         };
@@ -255,7 +256,7 @@ public static class ColumnFilterPanel
         };
         var valuesHost = new Border
         {
-            Background   = Brushes.White,
+            Background   = AppTheme.Brush("BrushBg"),
             BorderBrush  = (IBrush)host.FindResource("BrushSeparator")!,
             CornerRadius = radius,
             // Padding НУЛЕВОЙ: полосы прокрутки прилегают к краям карточки, воздух вокруг
@@ -570,7 +571,7 @@ public static class ColumnFilterPanel
             pin.Bind(TranslateTransform.XProperty, new Binding(nameof(FilterValueMetrics.Pin)) { Source = metrics });
             var cntHost = new Border
             {
-                Background          = Brushes.White,
+                Background          = AppTheme.Brush("BrushBg"),
                 Padding             = new Thickness(FilterValueMetrics.Gap, 0, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Child               = cnt,

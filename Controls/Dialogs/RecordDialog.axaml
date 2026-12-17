@@ -23,7 +23,7 @@
                     Content="Удалить" IsVisible="False" />
             <Button Grid.Column="2" x:Name="CancelBtn" Classes="dialog"
                     Content="Отмена" />
-            <Button Grid.Column="4" x:Name="SaveBtn" Classes="dialog"
+            <Button Grid.Column="4" x:Name="SaveBtn" Classes="dialog accent"
                     Content="Сохранить" />
         </Grid>
 
@@ -95,7 +95,7 @@
                               HorizontalAlignment="Stretch"
                               Height="34"
                               Margin="0,0,0,12"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}" />
                 </StackPanel>
 
@@ -108,7 +108,7 @@
                           HorizontalAlignment="Stretch"
                           Height="34"
                           Margin="0,0,0,12"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}" />
 
                 <!-- Дата записи: в какое поле-дату коллекции положить дату события. Список
@@ -124,7 +124,7 @@
                               HorizontalAlignment="Stretch"
                               Height="34"
                               PlaceholderText="Выберите дату"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}" />
                     <!-- Виден, только когда выбрана дата с выключенным показом. Текст ставит
                          code-behind — UpdateEventDateHint. -->

@@ -217,6 +217,10 @@ public sealed class GridSurface : Control, IEditorSurface
     /// «№» и «+» остаются серыми — как <c>DataGridRow:selected</c> нынешней таблицы.</summary>
     public Func<int, bool> IsRecordSelected { get; set; } = _ => false;
 
+    /// <summary>Открыта ли запись в панели рядом: строка подсвечена, как выделенная, а на «№» —
+    /// полоска акцента, чтобы было видно, чью карточку показывает панель.</summary>
+    public Func<int, bool> IsRecordOpen { get; set; } = _ => false;
+
     /// <summary>Выделена ли колонка (клик по заголовку): ячейки значений заливаются
     /// <c>BrushAccentLight</c>, заголовок не красится — как у нынешней таблицы.</summary>
     public Func<string, bool> IsColumnSelected { get; set; } = _ => false;
@@ -1039,7 +1043,8 @@ public sealed class GridSurface : Control, IEditorSurface
                     // Выделенная запись — заливка всей строки под ячейками (BackgroundRectangle строки
                     // нынешней таблицы); «№» и «+» закроют ее своей серой заливкой.
                     var rowSelected = !row.IsAddRow && row.RecordId > 0 && IsRecordSelected(row.RecordId);
-                    if (rowSelected)
+                    var rowOpen     = !row.IsAddRow && row.RecordId > 0 && IsRecordOpen(row.RecordId);
+                    if (rowSelected || rowOpen)
                         ctx.FillRectangle(_s.AccentLight, new Rect(0, y, w, Math.Max(0, pitch - t)));
                     // Служебные таблицы: наведение красит всю строку, выделенная остается голубой и под
                     // указателем; ячейки тогда наведение не красят.
@@ -1188,7 +1193,8 @@ public sealed class GridSurface : Control, IEditorSurface
         var icon = HeaderIcon(def);
         if (icon is not null)
         {
-            var stroke = def.Key == TableRowVm.TitleKey ? _s.Red : _s.Secondary;
+            // Цвет — по типу поля; у служебных таблиц иконка задана ключом, типа у нее нет.
+            var stroke = def.HeaderIconKey is null ? _s.TypeBrush(FieldTypeIcons.KeyForType(def.FieldType)) : _s.Secondary;
             DrawIcon(ctx, icon, left, Snap((headH - IconSize) / 2, scale), stroke);
             left += IconSize + CellPad;
         }
@@ -1234,7 +1240,13 @@ public sealed class GridSurface : Control, IEditorSurface
         if (def.Key == TableColumnDef.NumKey)
         {
             ctx.FillRectangle(_s.InactiveBg, inner);
-            DrawText(ctx, row.IsAddRow ? "+" : row.RowNumber.ToString(), inner, _s.Secondary, "s", TextAlignment.Center, 1, _s.LineHeight);
+            var open = !row.IsAddRow && row.RecordId > 0 && IsRecordOpen(row.RecordId);
+            if (open)
+            {
+                ctx.FillRectangle(_s.AccentLight, inner);
+                ctx.FillRectangle(_s.Accent, new Rect(inner.X, inner.Y, 2, inner.Height));
+            }
+            DrawText(ctx, row.IsAddRow ? "+" : row.RowNumber.ToString(), inner, open ? _s.Link : _s.Secondary, open ? "l" : "s", TextAlignment.Center, 1, _s.LineHeight);
             return;
         }
         if (def.Key == TableColumnDef.AddPropKey)

@@ -70,7 +70,7 @@
                                        Foreground="{StaticResource BrushSecondaryText}" />
                             <ComboBox Grid.Column="2" x:Name="QuickExecutor"
                                       Width="150" Height="34"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}" />
                         </Grid>
 
@@ -80,7 +80,7 @@
                                        Foreground="{StaticResource BrushSecondaryText}" />
                             <ComboBox Grid.Column="2" x:Name="QuickCollection"
                                       Width="150" Height="34"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}" />
                         </Grid>
                     </WrapPanel>

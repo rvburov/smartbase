@@ -44,10 +44,7 @@ internal sealed class AllDayCanvas : Control
         internal readonly int  Row;
         internal readonly bool LeftCap;
         internal readonly bool RightCap;
-        internal readonly IBrush Normal;
-        internal readonly IBrush HoverBg;
-        internal readonly IBrush Solid;
-        internal readonly IBrush Dark;
+        internal readonly EventPaint Paint;
         internal bool Hover;
 
         // Раскладки текста под ширину и цвет; пересобираются, когда они меняются.
@@ -66,11 +63,7 @@ internal sealed class AllDayCanvas : Control
             Row      = row;
             LeftCap  = leftCap;
             RightCap = rightCap;
-            var color = Color.Parse(EventColors.Display(ev.Color));
-            Normal  = new SolidColorBrush(Color.FromArgb(40, color.R, color.G, color.B)).ToImmutable();
-            HoverBg = new SolidColorBrush(Color.FromArgb(90, color.R, color.G, color.B)).ToImmutable();
-            Solid   = new SolidColorBrush(color).ToImmutable();
-            Dark    = new SolidColorBrush(ColorTools.Darken(color)).ToImmutable();
+            Paint    = EventPaint.For(ev.Color);
         }
 
         public CalendarRecord Ev { get; }
@@ -175,7 +168,6 @@ internal sealed class AllDayCanvas : Control
 
     public override void Render(DrawingContext context)
     {
-        var underlay = Brush("BrushSecondaryBg", "#F2F2F7");
         var bold     = Weight("FontWeightBold");
         var normal   = Weight("FontWeightNormal");
         var fontSize = FontSizeBase;
@@ -188,13 +180,13 @@ internal sealed class AllDayCanvas : Control
             if (item.Opacity < 1)
             {
                 using var fade = context.PushOpacity(item.Opacity);
-                DrawBlock(context, item, r.Size, underlay, bold, normal, fontSize, scale);
+                DrawBlock(context, item, r.Size, bold, normal, fontSize, scale);
             }
-            else DrawBlock(context, item, r.Size, underlay, bold, normal, fontSize, scale);
+            else DrawBlock(context, item, r.Size, bold, normal, fontSize, scale);
         }
     }
 
-    private static void DrawBlock(DrawingContext context, Item item, Size size, IBrush underlay,
+    private static void DrawBlock(DrawingContext context, Item item, Size size,
                                   FontWeight bold, FontWeight normal, double fontSize, double scale)
     {
         var rect = new Rect(size);
@@ -202,17 +194,17 @@ internal sealed class AllDayCanvas : Control
         var rr = item.RightCap ? 3 : 0;
         var shape = new RoundedRect(rect, l, rr, rr, l);
 
-        // Многодневная — на подложке цвета полосы: она закрывает линии между днями под плашкой.
-        if (item.Span > 1) context.DrawRectangle(underlay, null, shape);
-        var background = item.Selected ? item.Solid : item.Hover ? item.HoverBg : item.Normal;
+        // Заливка непрозрачная: у многодневной она закрывает линии между днями под плашкой.
+        var background = item.Selected ? AppTheme.Brush("BrushAccentLight") : item.Hover ? item.Paint.Hover : item.Paint.Fill;
         context.DrawRectangle(background, null, shape);
+        if (item.Selected) SelectedFrame.Draw(context, shape);
 
         // Полоска у начала события: рамка 3 px с отступом (2, 2, 0, 2) в первой колонке блока.
         // Видимая, она шире колонки в 4 px (3 + 2) и раздвигала ее до 5 — текст во второй колонке
         // стоит тогда на пиксель правее; спрятанная (выделение, событие без начала) — колонка 4.
         var stripShown = item.LeftCap && !item.Selected;
         if (stripShown)
-            context.DrawRectangle(item.Solid, null, new RoundedRect(new Rect(2, 2, 3, BlockH - 4), new CornerRadius(2)));
+            context.DrawRectangle(item.Paint.Line, null, new RoundedRect(new Rect(2, 2, 3, BlockH - 4), new CornerRadius(2)));
         var textX = stripShown ? 5.0 : 4.0;
 
         // Текст — во второй колонке блока: название с отступом 4 слева, по центру по вертикали. У
@@ -220,7 +212,7 @@ internal sealed class AllDayCanvas : Control
         // название не шире «ширина колонки − (время + 4)», время сразу за ним. Ширину под обрезку
         // прежняя надпись брала с колонки при первой колонке 4 px (до того, как полоска ее
         // раздвигала), а рисовалась уже со сдвигом — так и здесь.
-        var fore   = item.Selected ? Brushes.White : item.Dark;
+        var fore   = item.Selected ? AppTheme.Brush("BrushHeading") : item.Paint.Text;
         var colW   = Math.Max(0, size.Width - 4);
         if (item.Title is null || item.LayoutWidth != colW || !ReferenceEquals(item.LayoutBrush, fore))
         {
@@ -273,4 +265,12 @@ internal sealed class AllDayCanvas : Control
     private static Size Desired(TextLayout l) =>
         new(Math.Ceiling(l.OverhangLeading + l.WidthIncludingTrailingWhitespace + l.OverhangTrailing),
             Math.Ceiling(l.Height));
+}
+
+/// <summary>Рамка выделенной плашки: одна линия акцентом внутри края. Общая у всех рисованных
+/// видов календаря.</summary>
+internal static class SelectedFrame
+{
+    public static void Draw(DrawingContext context, RoundedRect shape) =>
+        context.DrawRectangle(null, new Pen(AppTheme.Brush("BrushAccent"), 1), shape.Deflate(0.5, 0.5));
 }

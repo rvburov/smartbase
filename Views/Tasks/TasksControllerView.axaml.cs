@@ -81,20 +81,22 @@ public partial class TasksControllerView : UserControl
     public TasksControllerView() { InitializeComponent(); }
 
     // Размер шрифта меняется живьем: карточки строятся в C# с размерами из ресурсов.
-    private int _renderedFontDelta = FontScale.Delta;
+    private (int, bool) _renderedLook = AppTheme.Stamp;
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
         FontScale.Changed    += OnFontScaleChanged;
+        AppTheme.Changed     += OnFontScaleChanged;
         TaskSettings.Changed += OnTaskSettingsChanged;
-        if (_dbs.Count > 0 && _renderedFontDelta != FontScale.Delta) ApplyToList();
+        if (_dbs.Count > 0 && _renderedLook != AppTheme.Stamp) ApplyToList();
         if (_dbs.Count > 0 && _renderedTaskSettingsStamp != TaskSettings.Stamp) OnTaskSettingsChanged();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         FontScale.Changed    -= OnFontScaleChanged;
+        AppTheme.Changed     -= OnFontScaleChanged;
         TaskSettings.Changed -= OnTaskSettingsChanged;
         base.OnDetachedFromVisualTree(e);
     }

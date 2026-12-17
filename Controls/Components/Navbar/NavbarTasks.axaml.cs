@@ -256,7 +256,7 @@ public sealed partial class TaskFilterItem : ObservableObject
     {
         Tone.Red    => Brush("BrushRed"),
         Tone.Green  => Brush("BrushGreen"),
-        Tone.Accent => Brush("BrushAccent"),
+        Tone.Accent => Brush("BrushLink"),
         _           => Brush("BrushPrimaryText"),
     };
 

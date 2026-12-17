@@ -37,7 +37,7 @@
                           Height="34"
                           VerticalContentAlignment="Center"
                           Margin="0,0,0,12"
-                          Background="{StaticResource BrushSecondaryBg}"
+                          Background="{StaticResource BrushField}"
                           CornerRadius="{StaticResource RadiusBase}">
                     <ComboBoxItem Content="Импорт" />
                     <ComboBoxItem Content="Экспорт" />
@@ -93,7 +93,7 @@
                               Height="34"
                               VerticalContentAlignment="Center"
                               Margin="0,0,0,12"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}" />
 
                     <!-- Расположение (родительская группа) -->
@@ -107,7 +107,7 @@
                               Height="34"
                               VerticalContentAlignment="Center"
                               Margin="0,0,0,12"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}">
                         <ComboBox.ItemTemplate>
                             <DataTemplate>
@@ -134,7 +134,7 @@
                               Height="34"
                               VerticalContentAlignment="Center"
                               Margin="0,0,0,10"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}" />
 
                     <!-- Пояснение к стандартному типу: текст подбирается под формат файла (код) -->
@@ -190,7 +190,7 @@
                               Height="34"
                               VerticalContentAlignment="Center"
                               Margin="0,0,0,12"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}">
                         <ComboBoxItem Content=".xlsx — книга Excel" />
                         <ComboBoxItem Content=".xlsm — книга Excel с поддержкой макросов" />
@@ -238,7 +238,7 @@
                               Height="34"
                               VerticalContentAlignment="Center"
                               Margin="0,0,0,10"
-                              Background="{StaticResource BrushSecondaryBg}"
+                              Background="{StaticResource BrushField}"
                               CornerRadius="{StaticResource RadiusBase}" />
 
                     <!-- Пояснение к стандартному типу: текст подбирается под формат (код) -->
@@ -410,7 +410,7 @@
             <Grid ColumnDefinitions="*,Auto,8,Auto">
                 <Button Grid.Column="1" x:Name="CancelBtn" Classes="dialog"
                         Content="Отмена" />
-                <Button Grid.Column="3" x:Name="ConfirmBtn" Classes="dialog"
+                <Button Grid.Column="3" x:Name="ConfirmBtn" Classes="dialog accent"
                         Content="Импортировать" Width="150" />
             </Grid>
         </StackPanel>

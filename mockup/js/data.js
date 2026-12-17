@@ -147,6 +147,11 @@ export const generalSettings = [
 
 export const appearanceSettings = [
   {
+    "title": "Тема",
+    "description": "Светлое или темное оформление программы. Меняется сразу.",
+    "control": "ThemeCombo"
+  },
+  {
     "title": "Отображение по умолчанию раздела навигации",
     "description": "Какой раздел панели навигации (слева) открывается при запуске программы.",
     "control": "StartupModuleCombo"

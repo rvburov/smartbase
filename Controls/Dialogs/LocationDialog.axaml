@@ -23,7 +23,7 @@
                   Height="34"
                   VerticalContentAlignment="Center"
                   Margin="0,0,0,12"
-                  Background="{StaticResource BrushSecondaryBg}"
+                  Background="{StaticResource BrushField}"
                   CornerRadius="{StaticResource RadiusBase}" />
 
         <TextBlock Text="Расположение"
@@ -36,7 +36,7 @@
                   Height="34"
                   VerticalContentAlignment="Center"
                   Margin="0,0,0,12"
-                  Background="{StaticResource BrushSecondaryBg}"
+                  Background="{StaticResource BrushField}"
                   CornerRadius="{StaticResource RadiusBase}">
             <!-- Длинный путь вложенности обрезается СЛЕВА (видна правая, самая конкретная
                  часть) — и в самом поле, и в пунктах выпадающего списка. -->
@@ -59,7 +59,7 @@
         <Grid ColumnDefinitions="*,Auto,8,Auto" Margin="0,4,0,0">
             <Button Grid.Column="1" x:Name="CancelBtn" Classes="dialog"
                     Content="Отмена" />
-            <Button Grid.Column="3" x:Name="ConfirmBtn" Classes="dialog"
+            <Button Grid.Column="3" x:Name="ConfirmBtn" Classes="dialog accent"
                     Content="Переместить" />
         </Grid>
 

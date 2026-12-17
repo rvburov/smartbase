@@ -5,13 +5,14 @@
   build  собрать styles/tokens.css, js/tokens.js и js/icons.js из tokens.json;
   push   записать значения tokens.json в AXAML программы, затем build;
   pull   забрать значения из AXAML программы в tokens.json, затем build;
-  adopt  принять новую светлую тему: themes.light становится значениями программы в
-         tokens.json (все или только названные ресурсы). AXAML меняет следующий push;
+  adopt  принять пробные цвета: themes.light и themes.dark становятся значениями программы
+         в tokens.json (все или только названные ресурсы). AXAML меняет следующий push;
   check  ничего не записывает: код 1, если tokens.json и AXAML расходятся
          или сгенерированные файлы устарели.
 
-themes.light — новая светлая тема: она видна в макете, но push ее не переносит, пока
-владелец не решил (adopt). Тема «dark» живет только в макете: в программе темной темы нет.
+У цвета программы два значения: value — светлая тема (словарь Default в Colors.axaml), dark —
+темная (словарь Dark). themes — проба: цвета, которые видны в макете поверх значений
+программы, но push их не переносит, пока владелец не решил (adopt).
 """
 import argparse
 import hashlib
@@ -54,6 +55,13 @@ ICON_ALIASES = {
     'x': 'IconClose', 'upload': 'IconOpenExternal', 'circle-check': 'IconCheckCheck',
     'checkCircle': 'IconCheckCheck',
 }
+# Тени собираются из цветов: ссылку на цвет внутрь BoxShadows подставить нельзя.
+SHADOWS = {
+    'ShadowPane': '0 0 0 1 {ColorPaneEdge}, 0 2 5 0 {ColorPaneShadow}',
+    'ShadowPopup': '0 4 16 0 {ColorPopupShadow}',
+    'ShadowSmall': '0 1 3 0 {ColorShadow}',
+}
+DARK_DICTIONARY = '<ResourceDictionary x:Key="Dark">'
 WEIGHTS = {'Thin': '100', 'ExtraLight': '200', 'UltraLight': '200', 'Light': '300',
            'Normal': '400', 'Regular': '400', 'Medium': '500', 'SemiBold': '600',
            'DemiBold': '600', 'Bold': '700', 'ExtraBold': '800', 'UltraBold': '800',
@@ -119,13 +127,21 @@ def validate(kind, name, value):
 
 def read_axaml(root=ROOT):
     """Все ресурсы-значения и геометрии из исходных AXAML."""
-    result = {'values': {}, 'types': {}, 'locations': {}, 'paths': {}, 'rules': {}, 'documents': {},
+    result = {'values': {}, 'dark': {}, 'shadows': {}, 'types': {}, 'locations': {}, 'paths': {}, 'rules': {}, 'documents': {},
               'hashes': {source: hashlib.sha256((root / source).read_bytes()).hexdigest() for source in SOURCES}}
     for source in SOURCES:
         document = result['documents'][source] = ET.parse(root / source).getroot()
+        darks = {item for dictionary in document.iter() if local(dictionary.tag) == 'ResourceDictionary'
+                 and dictionary.get(KEY) == 'Dark' for item in dictionary.iter()}
         for element in document.iter():
             name, kind = element.get(KEY), local(element.tag)
             if not name:
+                continue
+            if kind == 'BoxShadows':
+                result['shadows'][name, 'dark' if element in darks else 'value'] = ' '.join((element.text or '').split())
+                continue
+            if element in darks and kind == 'Color':
+                result['dark'][name] = ' '.join((element.text or '').split())
                 continue
             if kind == 'SolidColorBrush' and COLOR.match(element.get('Color') or ''):
                 value = element.get('Color')
@@ -152,9 +168,17 @@ def read_axaml(root=ROOT):
     return result
 
 
-def write_axaml_value(text, kind, name, value):
+def write_axaml_value(text, kind, name, value, theme='value'):
     """Меняет одно значение в тексте AXAML, не трогая разметку и комментарии."""
     key = re.escape(name)
+    if DARK_DICTIONARY in text:
+        # Ключи двух тем совпадают: правим только словарь нужной темы.
+        start = text.index(DARK_DICTIONARY)
+        end = text.index('</ResourceDictionary>', start)
+        if theme == 'dark':
+            return text[:start] + write_axaml_value(text[start + len(DARK_DICTIONARY):end], kind, name, value).join((DARK_DICTIONARY, text[end:]))
+        return (write_axaml_value(text[:start], kind, name, value) + text[start:] if f'x:Key="{name}"' in text[:start]
+                else text[:end] + write_axaml_value(text[end:], kind, name, value))
     if kind == 'SolidColorBrush':
         pattern = re.compile(rf'(<SolidColorBrush\b[^>]*\bx:Key="{key}"[^>]*\bColor=")([^"]*)(")'
                              rf'|(<SolidColorBrush\b[^>]*\bColor=")([^"]*)("[^>]*\bx:Key="{key}")')
@@ -178,6 +202,8 @@ def load_tokens(path=TOKENS):
     data = json.loads(path.read_text(encoding='utf-8'))
     for name, item in data['resources'].items():
         validate(item['type'], name, item['value'])
+        if 'dark' in item:
+            validate(item['type'], name, item['dark'])
     for theme, values in data.get('themes', {}).items():
         for name, value in values.items():
             item = data['resources'].get(name)
@@ -208,7 +234,10 @@ def tokens_from_axaml(axaml, previous=None):
         kind = axaml['types'][name]
         if kind == 'StreamGeometry':
             continue
-        item = {'type': kind, 'value': value, 'source': axaml['locations'][name]}
+        item = {'type': kind, 'value': value}
+        if name in axaml['dark']:
+            item['dark'] = axaml['dark'][name]
+        item['source'] = axaml['locations'][name]
         if old.get(name, {}).get('label'):
             item['label'] = old[name]['label']
         resources[name] = item
@@ -221,20 +250,41 @@ def tokens_from_axaml(axaml, previous=None):
     return data
 
 
+def shadows(data):
+    return {(name, theme): pattern.format(**{key: item.get(theme, item['value']) for key, item in data['resources'].items()})
+            for name, pattern in SHADOWS.items() for theme in ('value', 'dark')}
+
+
 def differences(data, axaml):
-    """Расхождения tokens.json и AXAML: (ключ, в json, в AXAML)."""
+    """Расхождения tokens.json и AXAML: (ключ, в json, в AXAML, тема)."""
     result = []
     names = [name for name, kind in axaml['types'].items() if kind != 'StreamGeometry']
     for name in names:
         item = data['resources'].get(name)
         if item is None:
-            result.append((name, None, axaml['values'][name]))
-        elif item['value'] != axaml['values'][name] or item['type'] != axaml['types'][name]:
-            result.append((name, item['value'], axaml['values'][name]))
+            result.append((name, None, axaml['values'][name], 'value'))
+            continue
+        if item['value'] != axaml['values'][name] or item['type'] != axaml['types'][name]:
+            result.append((name, item['value'], axaml['values'][name], 'value'))
+        if item.get('dark') != axaml['dark'].get(name):
+            result.append((name, item.get('dark'), axaml['dark'].get(name), 'dark'))
     for name, item in data['resources'].items():
         if name not in axaml['values']:
-            result.append((name, item['value'], None))
+            result.append((name, item['value'], None, 'value'))
+    for (name, theme), wanted in shadows(data).items():
+        if axaml['shadows'].get((name, theme)) != wanted:
+            result.append((name, wanted, axaml['shadows'].get((name, theme)), theme))
     return result
+
+
+def effective(data):
+    """Цвета каждой темы, как их видно в макете: значения программы и поверх них проба."""
+    trial = data.get('themes', {})
+    program = {'light': {}, 'dark': {}}
+    for name, item in data['resources'].items():
+        if 'dark' in item:
+            program['light'][name], program['dark'][name] = item['value'], item['dark']
+    return {theme: {**values, **trial.get(theme, {})} for theme, values in program.items()}
 
 
 # ── сборка макета ────────────────────────────────────────────────────────────
@@ -288,7 +338,7 @@ def icon_metadata(documents, values, paths, rules):
 def scroll_arrows(paths, color):
     """Стрелки полосы прокрутки готовыми картинками: в url() переменная цвета не подставляется.
     Холст 16×8 (8×16) и обводка 2 — как в шаблоне ScrollBar (Controls.axaml)."""
-    lines = ['', '  /* Стрелки полосы прокрутки: IconScroll* цветом BrushScrollbarArrow */']
+    lines = ['', '  /* Стрелки полосы прокрутки: IconScroll* цветом ColorScrollbarArrow */']
     for side, key, box in (('up', 'IconScrollUp', '16 8'), ('down', 'IconScrollDown', '16 8'),
                            ('left', 'IconScrollLeft', '8 16'), ('right', 'IconScrollRight', '8 16')):
         if key not in paths:
@@ -327,13 +377,14 @@ def render(data, axaml):
     def items(names):
         return [{'key': name, 'value': values[name], 'label': resources[name].get('label', name),
                  'source': locations[name], 'cssValue': css_value(types[name], name, values[name]),
-                 **{theme: css_color(theme_values[name]) for theme, theme_values in data.get('themes', {}).items() if name in theme_values}}
+                 **({'programDark': css_color(resources[name]['dark'])} if 'dark' in resources[name] else {}),
+                 **{theme: css_color(theme_values[name]) for theme, theme_values in effective(data).items() if name in theme_values}}
                 for name in names if name in values]
 
     spacing = [{'key': 'space-' + value.replace('.', '-'), 'value': value, 'label': value + ' DIP', 'sources': sorted(sources)}
                for value, sources in sorted(spacing_sources.items(), key=lambda item: float(item[0]))]
     themes = {theme: {name: css_color(value) for name, value in theme_values.items()}
-              for theme, theme_values in data.get('themes', {}).items()}
+              for theme, theme_values in effective(data).items()}
     tokens = {
         'palette': items(name for name in values if types[name] == 'Color' and name.startswith('Color'))
                    + items(name for name in values if types[name] == 'SolidColorBrush'),
@@ -381,18 +432,18 @@ def render(data, axaml):
     for item in spacing:
         css.append(f'  --{item["key"]}: {item["value"]}px;')
         css.append(f'  --sb-{item["key"]}: var(--{item["key"]});')
-    css.extend(scroll_arrows(paths, css_value('SolidColorBrush', '', values.get('BrushScrollbarArrow', '#7A7A80'))))
+    css.extend(scroll_arrows(paths, css_value('SolidColorBrush', '', values.get('ColorScrollbarArrow', '#7A7A80'))))
     css.extend(['}', ''])
     for theme, theme_values in themes.items():
-        css.append(f'/* Тема «{theme}»: только цвета, остальное — из ресурсов программы */')
+        css.append(f'/* Тема «{theme}»: только цвета, остальное общее */')
         css.append(f':root[data-theme="{theme}"] {{')
         css.append(f'  color-scheme: {"dark" if theme == "dark" else "light"};')
         for name, value in theme_values.items():
             css.append(f'  --{css_name(name)}: {value};')
         for name, value in extra.get(theme, {}).items():
             css.append(f'  --{name}: {css_color(value)};')
-        if 'BrushScrollbarArrow' in theme_values:
-            css.extend(scroll_arrows(paths, theme_values['BrushScrollbarArrow']))
+        if 'ColorScrollbarArrow' in theme_values:
+            css.extend(scroll_arrows(paths, theme_values['ColorScrollbarArrow']))
         css.extend(['}', ''])
 
     icon_aliases = {}
@@ -455,7 +506,7 @@ def command_pull():
     previous = json.loads(TOKENS.read_text(encoding='utf-8')) if TOKENS.exists() else {}
     before = previous.get('resources', {})
     data = tokens_from_axaml(axaml, previous)
-    changed = [name for name, item in data['resources'].items() if before.get(name, {}).get('value') != item['value']]
+    changed = [name for name, item in data['resources'].items() if any(before.get(name, {}).get(key) != item.get(key) for key in ('value', 'dark'))]
     TOKENS.parent.mkdir(parents=True, exist_ok=True)
     TOKENS.write_text(dump_tokens(data), encoding='utf-8')
     data = load_tokens()
@@ -466,19 +517,24 @@ def command_pull():
 
 def command_adopt(names):
     data = load_tokens()
-    light = data.get('themes', {}).get('light', {})
-    unknown = [name for name in names if name not in light]
+    themes = data.get('themes', {})
+    known = {name for values in themes.values() for name in values}
+    unknown = [name for name in names if name not in known]
     if unknown:
-        raise TokenError('В themes.light нет: ' + ', '.join(unknown))
-    accepted = [name for name in light if not names or name in names]
+        raise TokenError('В themes нет: ' + ', '.join(unknown))
+    accepted = 0
+    for theme, key in (('light', 'value'), ('dark', 'dark')):
+        values = themes.get(theme, {})
+        for name in [name for name in values if not names or name in names]:
+            item = data['resources'][name]
+            before, item[key] = item.get(key), values.pop(name)
+            accepted += 1
+            print(f'  {name} ({theme}): {show(before)} → {item[key]}')
     if not accepted:
-        raise TokenError('Принимать нечего: themes.light пуста')
-    for name in accepted:
-        before, data['resources'][name]['value'] = data['resources'][name]['value'], light.pop(name)
-        print(f'  {name}: {before} → {data["resources"][name]["value"]}')
+        raise TokenError('Принимать нечего: в themes нет пробных цветов')
     TOKENS.write_text(dump_tokens(data), encoding='utf-8')
     write(render(load_tokens(), read_axaml()))
-    print(f'Принято значений: {len(accepted)}. Программа еще не менялась: перенести — push.')
+    print(f'Принято значений: {accepted}. Программа еще не менялась: перенести — push.')
     return 0
 
 
@@ -486,17 +542,18 @@ def command_push():
     data = load_tokens()
     axaml = read_axaml()
     diff = differences(data, axaml)
-    missing = [name for name, _, actual in diff if actual is None]
+    missing = [name for name, _, actual, _ in diff if actual is None]
     if missing:
         raise TokenError('В AXAML нет ресурсов: ' + ', '.join(missing) + '. Новый ресурс сначала заводится в AXAML.')
     texts = {}
-    for name, wanted, actual in diff:
+    for name, wanted, actual, theme in diff:
         if wanted is None:
             continue  # ресурс есть только в AXAML: его забирает pull
-        source = axaml['locations'][name]
+        kind = 'BoxShadows' if name in SHADOWS else axaml['types'][name]
+        source = SOURCES[0] if name in SHADOWS else axaml['locations'][name]
         text = texts.get(source) or (ROOT / source).read_text(encoding='utf-8')
-        texts[source] = write_axaml_value(text, axaml['types'][name], name, wanted)
-        print(f'  {name}: {actual} → {wanted}  ({source})')
+        texts[source] = write_axaml_value(text, kind, name, wanted, theme)
+        print(f'  {name}{" (dark)" if theme == "dark" else ""}: {actual} → {wanted}  ({source})')
     for source, text in texts.items():
         (ROOT / source).write_text(text, encoding='utf-8')
     axaml = read_axaml()
@@ -504,8 +561,8 @@ def command_push():
     if rest:
         raise TokenError('После записи остались расхождения: ' + ', '.join(name for name, *_ in rest))
     write(render(data, axaml))
-    print(f'В AXAML программы записано значений: {sum(1 for _, wanted, _ in diff if wanted is not None)}.'
-          ' Темы light (до adopt) и dark остаются только в макете.')
+    print(f'В AXAML программы записано значений: {sum(1 for _, wanted, *_ in diff if wanted is not None)}.'
+          ' Пробные цвета themes (до adopt) остаются только в макете.')
     return 0
 
 
@@ -517,8 +574,8 @@ def command_check():
     if diff:
         problems += 1
         print('tokens.json и AXAML расходятся (push — перенести в программу, pull — забрать из нее):', file=sys.stderr)
-        for name, wanted, actual in diff:
-            print(f'  {name}: tokens.json {show(wanted)} | AXAML {show(actual)}', file=sys.stderr)
+        for name, wanted, actual, theme in diff:
+            print(f'  {name}{" (dark)" if theme == "dark" else ""}: tokens.json {show(wanted)} | AXAML {show(actual)}', file=sys.stderr)
     stale = [str(path.relative_to(ROOT)) for path, content in render(data, axaml).items()
              if not path.exists() or path.read_text(encoding='utf-8') != content]
     if stale:

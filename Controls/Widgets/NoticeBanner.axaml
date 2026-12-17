@@ -22,7 +22,7 @@
                 <Canvas Width="24" Height="24">
                     <Ellipse x:Name="IconCircle" Width="24" Height="24" Fill="{StaticResource BrushRed}" />
                     <Path Data="{StaticResource IconAlertMark}"
-                          Stroke="White" StrokeThickness="2"
+                          Stroke="{StaticResource BrushOnDanger}" StrokeThickness="2"
                           StrokeLineCap="Round" />
                 </Canvas>
             </Viewbox>

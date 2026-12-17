@@ -35,13 +35,13 @@ function colors() {
   // Пипетка правит цвет той темы, в чьей колонке стоит.
   const edit = (key, theme, text) => text ? `${swatch(cssColor(text))}<label class="sb-catalog-value"><input class="sb-token-color" type="color" value="${esc(cssColor(text).slice(0, 7))}" aria-label="${esc(key)}: ${theme === 'light' ? 'светлая' : 'темная'} тема" data-color-token="${esc(key)}" data-color-theme="${theme}"> ${esc(text)}</label>` : value('');
   const resources = table(['Светлая', 'Темная', 'Сейчас в программе', 'Токен', 'Назначение', 'Источник'], tokens.palette.map(item =>
-    `<tr data-token="${esc(item.key)}"><td>${edit(item.key, 'light', item.light)}</td><td>${edit(item.key, 'dark', item.dark)}</td><td>${value(item.value)}</td>`
+    `<tr data-token="${esc(item.key)}"><td>${edit(item.key, 'light', item.light)}</td><td>${edit(item.key, 'dark', item.dark)}</td><td>${value(item.value)}${item.programDark ? ' ' + value(item.programDark) : ''}</td>`
     + `<td><code>${esc(item.key)}</code></td><td>${esc(item.label === item.key ? '' : item.label)}</td><td>${esc(item.source.replace('Assets/Styles/', ''))}</td></tr>`));
   const extra = tokens.mockupOnly || {};
   const only = table(['Светлая', 'Темная', 'Переменная'], Object.keys(extra.light || {}).map(key =>
     `<tr data-token="${esc(key)}"><td>${value(extra.light[key])}</td><td>${value(extra.dark?.[key])}</td><td><code>--${esc(key)}</code></td></tr>`));
   const aliases = Object.entries(tokens.aliases || {}).map(([alias, key]) => `<code>--${esc(alias)}</code> → ${esc(key)}`).join('<br>');
-  return `<p class="sb-catalog-note">Значения — <code>mockup/tokens/tokens.json</code>. Обе темы пока живут в макете: новую светлую переносит в программу команда <code>adopt</code>, темной темы в программе нет. Пипетка меняет цвет на время сеанса, правка насовсем — в tokens.json.</p>`
+  return `<p class="sb-catalog-note">Значения — <code>mockup/tokens/tokens.json</code>. У каждого цвета программы два значения — для светлой и темной темы (<code>Colors.axaml</code>). Пробный цвет макета пишется в <code>themes</code>, в программу его переносят <code>adopt</code> и <code>push</code>. Пипетка меняет цвет на время сеанса, правка насовсем — в tokens.json.</p>`
     + heading('Ресурсы программы') + resources
     + heading('Значения без своего ресурса в программе') + only
     + heading('Смысловые имена для стилей') + `<p class="sb-catalog-aliases">${aliases}</p>`;

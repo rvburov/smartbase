@@ -92,6 +92,10 @@ public partial class SettingsView : UserControl
         BackgroundToggle.IsChecked    = AppSettings.LoadBackgroundEnabled();
         _generalLoaded = true;
 
+        // Тема: 0 — светлая, 1 — темная (порядок пунктов в разметке).
+        ThemeCombo.SelectedIndex = AppTheme.IsDark ? 1 : 0;
+        ThemeCombo.SelectionChanged += (_, _) => AppTheme.Set(ThemeCombo.SelectedIndex == 1);
+
         // Слайдер размера шрифта отражает текущую дельту (стандарт = 0, диапазон -3…+3).
         FontSizeSlider.Value = FontScale.Delta;
 

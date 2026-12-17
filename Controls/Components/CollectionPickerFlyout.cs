@@ -70,7 +70,7 @@ public sealed class CollectionPickerFlyout
             Watermark    = "Поиск коллекций...",
             Height       = 30,
             CornerRadius = radius,
-            Background   = Brushes.White,   // белая карточка на серой подложке (как у фильтра)
+            Background   = AppTheme.Brush("BrushBg"),   // карточка фона окна на серой подложке (как у фильтра)
             Margin       = new Avalonia.Thickness(0, 0, 0, 4),
             VerticalContentAlignment = VerticalAlignment.Center,
         };
@@ -94,7 +94,7 @@ public sealed class CollectionPickerFlyout
 
         var valuesHost = new Border
         {
-            Background   = Brushes.White,
+            Background   = AppTheme.Brush("BrushBg"),
             BorderBrush  = separator,
             CornerRadius = radius,
             // Padding НУЛЕВОЙ: полоса прокрутки прилегает ко всем краям карточки без белого

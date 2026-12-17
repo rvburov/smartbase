@@ -250,7 +250,7 @@ public partial class YearView : UserControl
             {
                 Width             = 4,
                 CornerRadius      = new Avalonia.CornerRadius(2),
-                Background         = new SolidColorBrush(Color.Parse(EventColors.Display(e.Color))),
+                Background         = EventPaint.For(e.Color).Line,
                 VerticalAlignment = VerticalAlignment.Stretch,
             });
             row.Children.Add(new StackPanel

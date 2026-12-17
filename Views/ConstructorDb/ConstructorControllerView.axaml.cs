@@ -678,6 +678,9 @@ public partial class ConstructorControllerView : UserControl
     /// </summary>
     public void CreatePropertyFromPanel() => _ = OpenPropertyDialog(null);
 
+    /// <summary>Панель записи открылась, закрылась или сменила запись — перерисовать отметку строки.</summary>
+    public void RedrawOpenRecord() => TableViewCtrl.RecordsGrid.Surface.InvalidateVisual();
+
     /// <summary>
     /// Подключить панель записи к операциям над свойствами: контекстное меню ее карточек и
     /// клавиша удаления ведут ровно туда же, куда меню заголовка колонки, — в эти же
@@ -687,8 +690,9 @@ public partial class ConstructorControllerView : UserControl
     /// перестройка грида), поэтому панель их не делает сама, а просит через контроллер.
     /// Панель живет в MainWindow — отсюда явное подключение, а не подписка в разметке.
     /// </summary>
-    public void AttachRecordPanel(RecordPageView panel)
+    public void AttachRecordPanel(RecordPageView panel, Func<int, bool> isOpen)
     {
+        TableViewCtrl.RecordsGrid.Surface.IsRecordOpen = isOpen;
         panel.PropertyEditRequested        += (_, fid)  => _ = OpenPropertyDialog(fid);
         panel.PropertyDuplicateRequested   += (_, fids) => _ = DuplicateProperties(fids);
         panel.PropertiesDeleteRequested    += (_, fids) => _ = DeletePropertiesWithConfirm(fids);

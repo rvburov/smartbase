@@ -16,6 +16,10 @@ public partial class ConfirmDialog : Window
     {
         MessageLabel.Text  = message;
         ConfirmBtn.Content = confirmText;
+        // Красная — только у удаления; остальные подтверждения — обычная главная кнопка.
+        var deletes = confirmText.StartsWith("Удалить", StringComparison.Ordinal);
+        ConfirmBtn.Classes.Set("danger", deletes);
+        ConfirmBtn.Classes.Set("accent", !deletes);
         CancelBtn.Content  = cancelText;
     }
 

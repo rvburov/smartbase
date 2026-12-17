@@ -9,16 +9,16 @@
 
     <UserControl.Resources>
         <ResourceDictionary>
-        <!-- Ползунок-«таблетка»: белый прямоугольник со скруглением и мягкой тенью. -->
+        <!-- Ползунок-«таблетка»: прямоугольник цвета фона со скруглением и мягкой тенью. -->
         <ControlTheme x:Key="SettingSliderThumb" TargetType="Thumb">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <ControlTemplate>
                     <Border CornerRadius="9"
-                            Background="White"
-                            BorderBrush="{StaticResource BrushSeparator}"
+                            Background="{StaticResource BrushBg}"
+                            BorderBrush="{StaticResource BrushLineStrong}"
                             BorderThickness="{DynamicResource BorderLine}"
-                            BoxShadow="0 1 3 0 #22000000" />
+                            BoxShadow="{DynamicResource ShadowSmall}" />
                 </ControlTemplate>
             </Setter>
         </ControlTheme>
@@ -97,7 +97,7 @@
             <Setter Property="Foreground" Value="{StaticResource BrushSecondaryText}" />
         </Style>
         <Style Selector="Border.tocrow.selected TextBlock">
-            <Setter Property="Foreground" Value="{StaticResource BrushAccent}" />
+            <Setter Property="Foreground" Value="{StaticResource BrushLink}" />
         </Style>
 
         <!-- Карточки полей панели деталей — общий стиль Border.detailRow
@@ -252,6 +252,26 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Margin="16,0,16,32">
 
+                    <!-- Тема: применяется сразу, перезапуск не нужен (Utils/AppTheme.cs) -->
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Тема" />
+                                <TextBlock Classes="desc"
+                                           Text="Светлое или темное оформление программы. Меняется сразу." />
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" x:Name="ThemeCombo"
+                                      Width="240" Height="{StaticResource ControlHeightStandard}"
+                                      VerticalAlignment="Center"
+                                      CornerRadius="{StaticResource RadiusBase}">
+                                <ComboBoxItem Content="Светлая" />
+                                <ComboBoxItem Content="Темная" />
+                            </ComboBox>
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
                     <!-- ── Что открывается по умолчанию ────────────────────────
                          Пункты этих списков в разметке НЕ перечислены: их наполняет
                          code-behind из ViewCatalog, причем только видимыми — вид, скрытый
@@ -268,7 +288,7 @@
                             <ComboBox Grid.Column="1" x:Name="StartupModuleCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}" />
                         </Grid>
                     </Border>
@@ -341,7 +361,7 @@
                                             BorderThickness="{DynamicResource BorderLine}"
                                             CornerRadius="{StaticResource RadiusXS}"
                                             Padding="8,4"
-                                            BoxShadow="0 2 8 0 #1A000000">
+                                            BoxShadow="{DynamicResource ShadowSmall}">
                                         <TextBlock x:Name="ScaleValueText" Text="100 %"
                                                    Foreground="{DynamicResource ToolTipForeground}"
                                                    TextAlignment="Center"
@@ -403,7 +423,7 @@
                                             BorderThickness="{DynamicResource BorderLine}"
                                             CornerRadius="{StaticResource RadiusXS}"
                                             Padding="8,4"
-                                            BoxShadow="0 2 8 0 #1A000000">
+                                            BoxShadow="{DynamicResource ShadowSmall}">
                                         <TextBlock x:Name="FontValueText" Text="12"
                                                    FontSize="{StaticResource FontSizeBase}"
                                                    Foreground="{DynamicResource ToolTipForeground}"
@@ -647,7 +667,7 @@
                             <ComboBox Grid.Column="1" x:Name="CalendarViewCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}" />
                         </Grid>
                     </Border>
@@ -694,7 +714,7 @@
                             <ComboBox Grid.Column="1" x:Name="CalendarDaysCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnCalendarDaysChanged" />
                         </Grid>
@@ -756,7 +776,7 @@
                             <ComboBox Grid.Column="1" x:Name="CalendarWeekScrollCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnCalendarWeekScrollChanged" />
                         </Grid>
@@ -774,7 +794,7 @@
                             <ComboBox Grid.Column="1" x:Name="CalendarDurationCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnCalendarDurationChanged" />
                         </Grid>
@@ -809,7 +829,7 @@
                             <ComboBox Grid.Column="1" x:Name="TasksViewCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}" />
                         </Grid>
                     </Border>
@@ -856,7 +876,7 @@
                             <ComboBox Grid.Column="1" x:Name="TasksStartFilterCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnTasksStartFilterChanged" />
                         </Grid>
@@ -890,7 +910,7 @@
                             <ComboBox Grid.Column="1" x:Name="TasksOverdueCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnTasksOverdueChanged" />
                         </Grid>
@@ -908,7 +928,7 @@
                             <ComboBox Grid.Column="1" x:Name="TasksDefaultStageCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnTasksDefaultStageChanged" />
                         </Grid>
@@ -926,7 +946,7 @@
                             <ComboBox Grid.Column="1" x:Name="TasksQuickExecutorCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnTasksQuickExecutorChanged" />
                         </Grid>
@@ -944,7 +964,7 @@
                             <ComboBox Grid.Column="1" x:Name="TasksQuickDueCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnTasksQuickDueChanged" />
                         </Grid>
@@ -980,7 +1000,7 @@
                             <ComboBox Grid.Column="1" x:Name="ConstructorViewCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}" />
                         </Grid>
                     </Border>
@@ -1011,7 +1031,7 @@
                             <ComboBox Grid.Column="1" x:Name="ConstructorNewFieldTypeCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnConstructorNewFieldTypeChanged" />
                         </Grid>
@@ -1061,7 +1081,7 @@
                             <ComboBox Grid.Column="1" x:Name="ConstructorColorCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnConstructorColorChanged" />
                         </Grid>
@@ -1079,7 +1099,7 @@
                             <ComboBox Grid.Column="1" x:Name="ConstructorRowHeightCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnConstructorRowHeightChanged" />
                         </Grid>
@@ -1097,7 +1117,7 @@
                             <ComboBox Grid.Column="1" x:Name="ConstructorColWidthCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnConstructorColWidthChanged" />
                         </Grid>
@@ -1179,7 +1199,7 @@
                             <ComboBox Grid.Column="1" x:Name="ConstructorOpenClickCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnConstructorOpenClickChanged" />
                         </Grid>
@@ -1197,7 +1217,7 @@
                             <ComboBox Grid.Column="1" x:Name="ConstructorDescriptionCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnConstructorDescriptionChanged" />
                         </Grid>
@@ -1263,7 +1283,7 @@
                             <ComboBox Grid.Column="1" x:Name="ConstructorPollCombo"
                                       Width="240" Height="{StaticResource ControlHeightStandard}"
                                       VerticalAlignment="Center"
-                                      Background="{StaticResource BrushSecondaryBg}"
+                                      Background="{StaticResource BrushField}"
                                       CornerRadius="{StaticResource RadiusBase}"
                                       SelectionChanged="OnConstructorPollChanged" />
                         </Grid>
@@ -1338,6 +1358,7 @@
                     <StackPanel Spacing="6" Margin="0,0,0,8">
                         <TextBlock Text="SmartBase"
                                    FontSize="{DynamicResource FontSizeLarge}"
+                                   Foreground="{StaticResource BrushHeading}"
                                    FontWeight="{StaticResource FontWeightBold}" />
                         <TextBlock x:Name="VersionText"
                                    Text="Версия 1.0.0"
@@ -1363,7 +1384,7 @@
                                 <TextBox x:Name="UpdatePathBox" Grid.Column="0"
                                          Height="{StaticResource ControlHeightStandard}" VerticalContentAlignment="Center"
                                          Margin="0,0,8,0"
-                                         Background="{StaticResource BrushSecondaryBg}"
+                                         Background="{StaticResource BrushField}"
                                          CornerRadius="{StaticResource RadiusBase}"
                                          Watermark="\\server\share\SmartBase   или   Z:\SmartBase"
                                          LostFocus="OnUpdatePathChanged" />
@@ -1480,6 +1501,7 @@
                 <TextBlock Text="Содержание"
                            VerticalAlignment="Center"
                            FontSize="{DynamicResource FontSizeLarge}"
+                           Foreground="{StaticResource BrushHeading}"
                            FontWeight="{StaticResource FontWeightBold}"
                            TextTrimming="CharacterEllipsis" />
             </Grid>
@@ -1495,23 +1517,19 @@
     </Border>
 
     <!-- Ручка перетягивания ширины панели «Содержание» — копия ручки «Деталей» ниже. -->
-    <Border Grid.Column="2" x:Name="GuideTocResizeGrip"
+    <Border Grid.Column="2" x:Name="GuideTocResizeGrip" Classes="paneGrip onLine"
             Width="11" Height="34"
             HorizontalAlignment="Left"
             VerticalAlignment="Center"
             Margin="-5,0,0,0"
-            CornerRadius="4"
-            Background="{StaticResource BrushBg}"
-            BorderBrush="{StaticResource BrushSeparator}"
-            BorderThickness="{DynamicResource BorderLine}"
             Cursor="SizeWestEast"
             IsVisible="False">
         <StackPanel Orientation="Vertical" Spacing="3"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center">
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
+            <Ellipse />
+            <Ellipse />
+            <Ellipse />
         </StackPanel>
     </Border>
 
@@ -1534,6 +1552,7 @@
                 <TextBlock Grid.Column="0" Text="Детали"
                            VerticalAlignment="Center"
                            FontSize="{DynamicResource FontSizeLarge}"
+                           Foreground="{StaticResource BrushHeading}"
                            FontWeight="{StaticResource FontWeightBold}"
                            TextTrimming="CharacterEllipsis"
                            Margin="0,0,12,0" />
@@ -1575,22 +1594,18 @@
                  нижнего края), тянет высоту блока карточек — как PropsResizeGrip
                  «Страницы записи». -->
             <Border Grid.Row="1"
-                    x:Name="LogsPropsResizeGrip"
+                    x:Name="LogsPropsResizeGrip" Classes="paneGrip onLine"
                     Width="34" Height="11"
                     Margin="0,0,0,-5"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
-                    CornerRadius="4"
-                    Background="{StaticResource BrushBg}"
-                    BorderBrush="{StaticResource BrushSeparator}"
-                    BorderThickness="{DynamicResource BorderLine}"
                     Cursor="SizeNorthSouth">
                 <StackPanel Orientation="Horizontal" Spacing="3"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Center">
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
+                    <Ellipse />
+                    <Ellipse />
+                    <Ellipse />
                 </StackPanel>
             </Border>
 
@@ -1651,23 +1666,19 @@
     <!-- Ручка перетягивания ширины панели «Детали» — вертикальная пилюля у ее левого
          края, плавает поверх разделителя (Margin -5), курсор ↔. Как ручка панели записи
          (RecordResizeGrip в MainWindow). Видна вместе с панелью; drag меняет ширину. -->
-    <Border Grid.Column="2" x:Name="LogsDetailResizeGrip"
+    <Border Grid.Column="2" x:Name="LogsDetailResizeGrip" Classes="paneGrip onLine"
             Width="11" Height="34"
             HorizontalAlignment="Left"
             VerticalAlignment="Center"
             Margin="-5,0,0,0"
-            CornerRadius="4"
-            Background="{StaticResource BrushBg}"
-            BorderBrush="{StaticResource BrushSeparator}"
-            BorderThickness="{DynamicResource BorderLine}"
             Cursor="SizeWestEast"
             IsVisible="False">
         <StackPanel Orientation="Vertical" Spacing="3"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center">
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
-            <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BrushSecondaryText}" />
+            <Ellipse />
+            <Ellipse />
+            <Ellipse />
         </StackPanel>
     </Border>
 

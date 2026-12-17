@@ -14,6 +14,7 @@
                    Text="Общие данные"
                    VerticalAlignment="Center"
                    FontSize="{DynamicResource FontSizeLarge}"
+                   Foreground="{StaticResource BrushHeading}"
                    FontWeight="{StaticResource FontWeightBold}" />
 
         <StackPanel Grid.Column="1" Orientation="Horizontal"

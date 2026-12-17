@@ -66,6 +66,9 @@ public partial class App : Application
             // Старт всегда одинаковый — со сплэшем и показанным окном, в том числе из
             // автозапуска: фоновый режим отвечает за «крестик» и трей, а не за то, каким
             // приложение приходит при входе в систему (см. features/autostart-background).
+            // Настройки еще не открыты (холодный app.db — секунды), поэтому тему заставки говорит
+            // метка прошлого запуска: темное окно не должно начинаться белой вспышкой.
+            AppTheme.Apply(File.Exists(AppSettings.DarkSplashPath));
             var splash = new SplashWindow();
             splash.Show();
 
@@ -275,6 +278,9 @@ public partial class App : Application
 
         // Размер шрифта: применить сохраненную дельту до создания окна (потребители на
         // DynamicResource подхватят актуальные размеры сразу при загрузке).
+        AppTheme.Init();
+        MarkSplashTheme();
+        AppTheme.Changed += MarkSplashTheme;
         FontScale.Init();
 
         // Настройки конструктора: до создания окна, потому что по ним строится таблица
@@ -284,5 +290,20 @@ public partial class App : Application
         // (MainWindow применит его к корню при инициализации).
         Scaling.Load();
 
+    }
+
+    /// <summary>Метка «заставка темная» для следующего запуска. Настройка живет в app.db, метка —
+    /// только подсказка до его открытия: не записалась — заставка начнет со светлой.</summary>
+    private static void MarkSplashTheme()
+    {
+        try
+        {
+            if (AppTheme.IsDark) File.WriteAllBytes(AppSettings.DarkSplashPath, []);
+            else                 File.Delete(AppSettings.DarkSplashPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning(ex, "Метка темы заставки не записана: {Path:l}", AppSettings.DarkSplashPath);
+        }
     }
 }

@@ -33,21 +33,14 @@ internal sealed class MonthChip
         IsBar    = bar;
         LeftCap  = leftCap;
         RightCap = rightCap;
-        var color = Color.Parse(EventColors.Display(ev.Color));
-        Normal  = new SolidColorBrush(Color.FromArgb(50, color.R, color.G, color.B)).ToImmutable();
-        HoverBg = new SolidColorBrush(Color.FromArgb(90, color.R, color.G, color.B)).ToImmutable();
-        Solid   = new SolidColorBrush(color).ToImmutable();
-        Dark    = new SolidColorBrush(ColorTools.Darken(color)).ToImmutable();
+        Paint    = EventPaint.For(ev.Color);
     }
 
     public CalendarRecord Ev { get; }
     public bool IsBar { get; }
     internal readonly bool   LeftCap;
     internal readonly bool   RightCap;
-    internal readonly IBrush Normal;
-    internal readonly IBrush HoverBg;
-    internal readonly IBrush Solid;
-    internal readonly IBrush Dark;
+    internal readonly EventPaint Paint;
 
     /// <summary>Прямоугольник в координатах сетки месяца (обе поверхности лежат в ее начале).</summary>
     public Rect Bounds { get; internal set; }
@@ -62,7 +55,7 @@ internal sealed class MonthChip
     internal double      LayoutWidth = -1;
     internal IBrush?     LayoutBrush;
 
-    // Плашка: фон (у полосы — на белой подложке, закрывающей линии сетки), полоска у начала,
+    // Плашка: фон (непрозрачный: закрывает линии сетки под полосой), полоска у начала,
     // текст «ЧЧ:мм название» или название «весь день». size — размер плашки, rightPad — поле
     // текста справа (2 у плашки ячейки, 4 у полосы).
     internal void Draw(DrawingContext context, Size size, bool selected, bool hover, double rightPad,
@@ -73,12 +66,12 @@ internal sealed class MonthChip
         var shape = IsBar
             ? new RoundedRect(rect, LeftCap ? r : 0, RightCap ? r : 0, RightCap ? r : 0, LeftCap ? r : 0)
             : new RoundedRect(rect, new CornerRadius(r));
-        if (IsBar) context.DrawRectangle(Brushes.White, null, shape);
-        context.DrawRectangle(selected ? Solid : hover ? HoverBg : Normal, null, shape);
-        if (!selected && (!IsBar || LeftCap))
-            context.DrawRectangle(Solid, null, new RoundedRect(new Rect(2, 2, 3, size.Height - 4), new CornerRadius(2)));
+        context.DrawRectangle(selected ? AppTheme.Brush("BrushAccentLight") : hover ? Paint.Hover : Paint.Fill, null, shape);
+        if (selected) SelectedFrame.Draw(context, shape);
+        else if ((!IsBar || LeftCap))
+            context.DrawRectangle(Paint.Line, null, new RoundedRect(new Rect(2, 2, 3, size.Height - 4), new CornerRadius(2)));
 
-        var fore  = selected ? Brushes.White : Dark;
+        var fore  = selected ? AppTheme.Brush("BrushHeading") : Paint.Text;
         var avail = Math.Max(0, size.Width - 8 - rightPad);
         if (Title is null || LayoutWidth != avail || !ReferenceEquals(LayoutBrush, fore))
         {
@@ -154,15 +147,15 @@ internal sealed class MonthCell
 /// <summary>Ячейки «Месяца» с плашками однодневных событий — один контрол вместо ~340 и плашек.</summary>
 internal sealed class MonthCellsSurface : Control
 {
-    private static readonly IBrush White      = new SolidColorBrush(Color.Parse("#FFFFFF")).ToImmutable();
-    private static readonly IBrush OtherMonth = new SolidColorBrush(Color.Parse("#F9F9F9")).ToImmutable();
-    private static readonly IBrush HoverCell  = new SolidColorBrush(Color.Parse("#E5F0FF")).ToImmutable();
-    private static readonly IBrush HoverCircle = new SolidColorBrush(Color.Parse("#F2F2F7")).ToImmutable();
-    private static readonly IBrush HoverCircleLine = new SolidColorBrush(Color.Parse("#E8E8E8")).ToImmutable();
-    private static readonly IBrush Red        = new SolidColorBrush(Color.Parse("#FF3B30")).ToImmutable();
-    private static readonly IBrush DayText    = new SolidColorBrush(Color.Parse("#1C1C1E")).ToImmutable();
-    private static readonly IBrush OtherText  = new SolidColorBrush(Color.Parse("#8E8E93")).ToImmutable();
-    private static readonly IBrush PlusStroke = new SolidColorBrush(Color.Parse("#636366")).ToImmutable();
+    private static readonly IBrush White      = AppTheme.Brush("BrushBg");
+    private static readonly IBrush OtherMonth = AppTheme.Brush("BrushInactiveBg");
+    private static readonly IBrush HoverCell  = AppTheme.Brush("BrushAccentLight");
+    private static readonly IBrush HoverCircle = AppTheme.Brush("BrushSecondaryBg");
+    private static readonly IBrush HoverCircleLine = AppTheme.Brush("BrushSeparator");
+    private static readonly IBrush Red        = AppTheme.Brush("BrushWeekend");
+    private static readonly IBrush DayText    = AppTheme.Brush("BrushPrimaryText");
+    private static readonly IBrush OtherText  = AppTheme.Brush("BrushSecondaryText");
+    private static readonly IBrush PlusStroke = AppTheme.Brush("BrushSecondaryText");
     private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
 
     public const double DateH = 34, BarH = 20, BarStep = 22, MoreH = 16, BPad = 4;
@@ -257,8 +250,8 @@ internal sealed class MonthCellsSurface : Control
             }
             else
             {
-                if (cell.IsToday) context.DrawRectangle(Red, null, new RoundedRect(circle, new CornerRadius(12)));
-                var fore = cell.IsToday ? Brushes.White : cell.IsWeekend ? Red : cell.IsCurrentMonth ? DayText : OtherText;
+                if (cell.IsToday) context.DrawRectangle(AppTheme.Brush("BrushAccentFill"), null, new RoundedRect(circle, new CornerRadius(12)));
+                var fore = cell.IsToday ? AppTheme.Brush("BrushOnAccentFill") : cell.IsWeekend ? Red : cell.IsCurrentMonth ? DayText : OtherText;
                 var weight = cell.IsToday ? bold : normal;
                 var text = cell.Date.Day.ToString();
                 if (!_labels.TryGetValue((text, fore, weight, fontSize), out var lbl))

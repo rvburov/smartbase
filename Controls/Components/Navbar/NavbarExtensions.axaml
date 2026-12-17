@@ -12,12 +12,13 @@
                        Text="Расширения"
                        VerticalAlignment="Center"
                        FontSize="{DynamicResource FontSizeLarge}"
+                       Foreground="{StaticResource BrushHeading}"
                        FontWeight="{StaticResource FontWeightBold}"
  />
 
             <Button x:Name="RunBtn"
                     Grid.Column="1"
-                    Classes="dialog"
+                    Classes="dialog accent"
                     Content="Запустить"
                     VerticalAlignment="Center"
                     Click="OnRunClick" />

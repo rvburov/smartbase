@@ -25,7 +25,7 @@
                     <TextBlock Text="SmartBase"
                                FontSize="{DynamicResource FontSizeLarge}"
                                FontWeight="{StaticResource FontWeightBold}"
-                               Foreground="{StaticResource BrushPrimaryText}" />
+                               Foreground="{StaticResource BrushHeading}" />
                     <TextBlock x:Name="VersionText" Text="Версия"
                                FontSize="{DynamicResource FontSizeSmall}"
                                Foreground="{StaticResource BrushSecondaryText}" />

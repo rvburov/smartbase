@@ -2,7 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="SmartBase.Controls.Components.NavbarPage"
              Height="56"
-             Background="{StaticResource BrushBg}">
+             Background="{StaticResource BrushSecondaryBg}">
 
     <!-- Своей линии-разделителя нет: нижнюю границу титульной зоны рисует общая линия
          окна на y=56 (MainWindow), иначе линии удваивались бы в 2px. -->
@@ -15,6 +15,7 @@
                        HorizontalAlignment="Stretch"
                        VerticalAlignment="Center"
                        FontSize="{DynamicResource FontSizeLarge}"
+                       Foreground="{StaticResource BrushHeading}"
                        FontWeight="{StaticResource FontWeightBold}"
                        LineHeight="{DynamicResource LineHeightLarge}"
                        TextTrimming="CharacterEllipsis"
@@ -27,6 +28,7 @@
                      Watermark="Без названия"
                      VerticalAlignment="Center"
                      FontSize="{DynamicResource FontSizeLarge}"
+                     Foreground="{StaticResource BrushHeading}"
                      FontWeight="{StaticResource FontWeightBold}"
                      Margin="0,0,12,0" />
 

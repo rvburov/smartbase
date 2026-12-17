@@ -1,22 +1,25 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="SmartBase.Controls.Components.SidebarList"
-             Background="{StaticResource BrushBg}">
+             Background="{StaticResource BrushSecondaryBg}">
 
     <UserControl.Styles>
         <!-- Строка списка — подсветка во всю ширину без скруглений, hover/selected. -->
         <Style Selector="Border.navrow">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Cursor"     Value="Hand" />
+            <Setter Property="BorderThickness" Value="2,0,0,0" />
+            <Setter Property="BorderBrush"     Value="Transparent" />
         </Style>
         <Style Selector="Border.navrow:pointerover">
-            <Setter Property="Background" Value="{StaticResource BrushSecondaryBg}" />
+            <Setter Property="Background" Value="{StaticResource BrushHover}" />
         </Style>
         <Style Selector="Border.navrow.selected, Border.navrow.selected:pointerover">
-            <Setter Property="Background" Value="{StaticResource BrushAccentLight}" />
+            <Setter Property="Background"      Value="{StaticResource BrushAccentLight}" />
+            <Setter Property="BorderBrush"     Value="{StaticResource BrushAccent}" />
         </Style>
 
-        <!-- Невыбранная: темный текст + серая иконка. Выбранная: синий текст и иконка. -->
+        <!-- Невыбранная: темный текст + серая иконка. Выбранная: синяя иконка и полоска акцента слева. -->
         <Style Selector="Border.navrow TextBlock">
             <Setter Property="Foreground" Value="{StaticResource BrushPrimaryText}" />
         </Style>
@@ -24,10 +27,10 @@
             <Setter Property="Stroke" Value="{StaticResource BrushSecondaryText}" />
         </Style>
         <Style Selector="Border.navrow.selected TextBlock">
-            <Setter Property="Foreground" Value="{StaticResource BrushAccent}" />
+            <Setter Property="Foreground" Value="{StaticResource BrushSelectedText}" />
         </Style>
         <Style Selector="Border.navrow.selected Path">
-            <Setter Property="Stroke" Value="{StaticResource BrushAccent}" />
+            <Setter Property="Stroke" Value="{StaticResource BrushLink}" />
         </Style>
     </UserControl.Styles>
 
@@ -38,6 +41,7 @@
             <TextBlock x:Name="TitleText"
                        VerticalAlignment="Center"
                        FontSize="{DynamicResource FontSizeLarge}"
+                       Foreground="{StaticResource BrushHeading}"
                        FontWeight="{StaticResource FontWeightBold}"
  />
         </Border>

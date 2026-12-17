@@ -45,8 +45,6 @@ internal sealed class CalendarDayCanvas : Control
     private static readonly Cursor ResizeCursor = new(StandardCursorType.SizeNorthSouth);
 
     // Кисти по цвету события — одни на все блоки этого цвета.
-    internal sealed record Palette(IBrush Normal, IBrush Hover, IBrush Solid, IBrush Dark);
-    private static readonly Dictionary<string, Palette> Palettes = new(StringComparer.Ordinal);
 
     /// <summary>Блок события колонки: место в подколонках, состояние рисунка и раскладки текста.</summary>
     public sealed class Item
@@ -66,7 +64,7 @@ internal sealed class CalendarDayCanvas : Control
         internal readonly double  FontSize;
         internal readonly Typeface TitleFace;
         internal readonly Typeface TimeFace;
-        internal readonly Palette Colors;
+        internal readonly EventPaint Colors;
 
         internal bool        Hover;
         internal double      RawWidth;          // ширина до округления — от нее поле текста справа
@@ -97,7 +95,7 @@ internal sealed class CalendarDayCanvas : Control
             var family = Application.Current?.FindResource("FontFamilyBase") as FontFamily ?? FontFamily.Default;
             TitleFace  = new Typeface(family, FontStyle.Normal, titleWeight);
             TimeFace   = new Typeface(family);
-            Colors     = PaletteOf(EventColors.Display(ev.Color));
+            Colors     = EventPaint.For(ev.Color);
         }
 
         public CalendarRecord Ev { get; }
@@ -179,19 +177,6 @@ internal sealed class CalendarDayCanvas : Control
         _items.Add(item);
         InvalidateArrange();
         return item;
-    }
-
-    private static Palette PaletteOf(string colorKey)
-    {
-        if (Palettes.TryGetValue(colorKey, out var hit)) return hit;
-        var color = Color.Parse(colorKey);
-        var palette = new Palette(
-            new SolidColorBrush(ColorTools.BlendWithWhite(color, 40)).ToImmutable(),
-            new SolidColorBrush(ColorTools.BlendWithWhite(color, 90)).ToImmutable(),
-            new SolidColorBrush(color).ToImmutable(),
-            new SolidColorBrush(ColorTools.Darken(color)).ToImmutable());
-        Palettes[colorKey] = palette;
-        return palette;
     }
 
     // Раскладка блоков по ширине колонки: подколонка — доля ширины, отступ 1 px слева и 3 px на
@@ -286,15 +271,16 @@ internal sealed class CalendarDayCanvas : Control
         using var round = context.PushClip(new RoundedRect(rect, 3));
 
         var colors     = item.Colors;
-        var background = item.Selected ? colors.Solid : item.Hover ? colors.Hover : colors.Normal;
+        var background = item.Selected ? AppTheme.Brush("BrushAccentLight") : item.Hover ? colors.Hover : colors.Fill;
         context.DrawRectangle(background, null, rect, 3, 3);
-        context.DrawRectangle(colors.Solid, null,
+        if (item.Selected) SelectedFrame.Draw(context, new RoundedRect(rect, 3));
+        context.DrawRectangle(colors.Line, null,
                               new RoundedRect(new Rect(2, 3, 3, Math.Max(0, rect.Height - 6)), new CornerRadius(2)));
 
         // Поле текста: 9 px слева; справа 3 px при целой ширине и 2 px при дробной (ширина
         // округлялась вверх до пикселя, и поле текста получало этот остаток).
         var textRight  = Math.Abs(item.RawWidth - Math.Round(item.RawWidth)) < 1e-6 ? 3 : 2;
-        var foreground = item.Selected ? Brushes.White : colors.Dark;
+        var foreground = item.Selected ? AppTheme.Brush("BrushHeading") : colors.Text;
         var width      = Math.Max(0, rect.Width - TextLeft - textRight);
         if (item.TitleLayout is null || item.LayoutWidth != width || !ReferenceEquals(item.LayoutBrush, foreground))
         {

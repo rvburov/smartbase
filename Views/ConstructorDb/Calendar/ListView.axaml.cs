@@ -510,9 +510,9 @@ public partial class EventListItem : ObservableObject
     private bool _isHovered;
 
     public IBrush BackgroundBrush => IsSelected
-        ? new SolidColorBrush(Color.FromArgb(50, 128, 128, 128))
+        ? AppTheme.Brush("BrushAccentLight")
         : IsHovered
-            ? new SolidColorBrush(Color.FromArgb(25, 128, 128, 128))
+            ? AppTheme.Brush("BrushHover")
             : Brushes.Transparent;
 
     // Заглушка «Загрузка…» — заполняется реальным событием позже через Fill (в Offset-режиме).
@@ -529,10 +529,10 @@ public partial class EventListItem : ObservableObject
         // В превью разметка не нужна — снимаем markdown-форматирование
         Description    = MarkdownUtils.StripMarkdown(ev.Description);
         HasDescription = !string.IsNullOrWhiteSpace(Description);
-        ColorBrush     = new SolidColorBrush(Color.Parse(EventColors.Display(ev.Color)));
+        ColorBrush     = EventPaint.For(ev.Color).Line;
         TitleBrush     = isPast
-            ? new SolidColorBrush(Color.Parse("#8E8E93"))
-            : new SolidColorBrush(Color.Parse("#1C1C1E"));
+            ? AppTheme.Brush("BrushSecondaryText")
+            : AppTheme.Brush("BrushPrimaryText");
         DateTimeText   = ev.AllDay
             ? "Весь день"
             : $"{ev.StartDt:HH:mm} – {ev.EndDt:HH:mm}";

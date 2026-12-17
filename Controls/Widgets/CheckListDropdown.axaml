@@ -20,7 +20,7 @@
               HorizontalAlignment="Stretch"
               Height="{StaticResource ControlHeightStandard}"
               VerticalContentAlignment="Center"
-              Background="{StaticResource BrushSecondaryBg}"
+              Background="{StaticResource BrushField}"
               CornerRadius="{StaticResource RadiusBase}"
               PlaceholderForeground="{StaticResource BrushPrimaryText}"
               PlaceholderText="{Binding Summary, RelativeSource={RelativeSource AncestorType=w:CheckListDropdown}}">

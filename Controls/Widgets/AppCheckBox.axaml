@@ -60,7 +60,7 @@
                                 <Canvas Width="24" Height="24">
                                     <Path x:Name="CheckGlyph"
                                           Data="{StaticResource CheckBoxGlyphGeometry}"
-                                          Stroke="White"
+                                          Stroke="{StaticResource BrushOnDanger}"
                                           StrokeThickness="{StaticResource CheckBoxGlyphThickness}"
                                           StrokeLineCap="Round" StrokeJoin="Round"
                                           IsVisible="False" />

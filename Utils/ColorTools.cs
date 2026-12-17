@@ -9,7 +9,7 @@ namespace SmartBase.Utils;
 ///
 /// Две задачи. Первая — общая арифметика «пастель/насыщенный»: насыщенный
 /// <c>#FF3B30</c> нельзя лить в фон строки, под ним не читается текст, поэтому фон
-/// смешивается с белым, а текст затемняется. Раньше обе формулы были скопированы в
+/// смешивается с фоном темы, а текст затемняется (на темной теме осветляется). Раньше обе формулы были скопированы в
 /// пять файлов календаря — здесь их единственный экземпляр.
 ///
 /// Вторая — <b>кеш кистей</b>. Виртуализованная таблица перебирает ячейки на каждой
@@ -31,8 +31,8 @@ public static class ColorTools
     /// <summary>
     /// Приглушенная заливка под текст. ПОЛУПРОЗРАЧНАЯ намеренно: в таблице она ложится
     /// поверх подсветки наведения и выделения строки/колонки, и прозрачность дает
-    /// естественное смешение вместо «цвет закрыл выделение». На белом фоне выглядит так же,
-    /// как смешивание с белым (BlendWithWhite с тем же alpha).
+    /// естественное смешение вместо «цвет закрыл выделение». На пустом фоне выглядит так же,
+    /// как Blend с тем же alpha, — и на светлой теме, и на темной.
     /// </summary>
     public static IBrush? Fill(string? hex) =>
         Cached(FillCache, hex, c => new SolidColorBrush(Color.FromArgb(FillAlpha, c.R, c.G, c.B)));
@@ -41,9 +41,10 @@ public static class ColorTools
     public static IBrush? FillStrong(string? hex) =>
         Cached(StrongCache, hex, c => new SolidColorBrush(Color.FromArgb(FillAlphaStrong, c.R, c.G, c.B)));
 
-    /// Цвет текста: затемненный исходный — на светлой заливке читается, в отличие от самого цвета.
+    /// Цвет текста: на светлой теме темнее исходного, на темной светлее — сам цвет на своей
+    /// заливке читается плохо.
     public static IBrush? Text(string? hex) =>
-        Cached(TextCache, hex, c => new SolidColorBrush(Darken(c)));
+        Cached(TextCache, hex, c => new SolidColorBrush(Ink(c)));
 
     /// Цвет как есть — для полосок, точек и чипов, где нужна полная насыщенность.
     public static IBrush? Solid(string? hex) =>
@@ -53,16 +54,23 @@ public static class ColorTools
     public static Color Darken(Color c, double f = 0.6)
         => Color.FromArgb(c.A, (byte)(c.R * f), (byte)(c.G * f), (byte)(c.B * f));
 
-    /// Смешивание с белым фоном: прозрачность «запекается» в цвет, поэтому слои под
+    /// Осветление: доля f до белого.
+    public static Color Lighten(Color c, double f = 0.6) => Mix(Colors.White, c, f);
+
+    /// Насыщенный цвет текста под тему: на светлой темнее исходного, на темной светлее.
+    public static Color Ink(Color c) => AppTheme.IsDark ? Lighten(c) : Darken(c);
+
+    /// Смешивание с фоном темы: прозрачность «запекается» в цвет, поэтому слои под
     /// плашкой (линии сетки, чередование) сквозь нее не просвечивают.
-    public static Color BlendWithWhite(Color c, byte alpha)
-    {
-        var a = alpha / 255.0;
-        return Color.FromRgb(
-            (byte)(c.R * a + 255 * (1 - a)),
-            (byte)(c.G * a + 255 * (1 - a)),
-            (byte)(c.B * a + 255 * (1 - a)));
-    }
+    public static Color Blend(Color c, byte alpha) => Mix(c, AppTheme.Background, alpha / 255.0);
+
+    private static Color Mix(Color over, Color under, double a) => Color.FromRgb(
+        (byte)(over.R * a + under.R * (1 - a)),
+        (byte)(over.G * a + under.G * (1 - a)),
+        (byte)(over.B * a + under.B * (1 - a)));
+
+    /// Тема сменилась: цвет текста зависит от нее. Зовет AppTheme.
+    internal static void Reset() => TextCache.Clear();
 
     /// Разбор hex с защитой от мусора в БД: неразбираемое значение = «нет цвета»,
     /// а не исключение посреди отрисовки строки.
