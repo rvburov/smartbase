@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { esc } from './ui.js';
+import { esc, comboGlyph } from './ui.js';
 
 // Подписи и порядок строк перенесены из действующего SettingsView.axaml.
 const rows = {
@@ -317,11 +317,11 @@ const values = {StartupModuleCombo:'Конструктор базы данных
 const checked = new Set(['NotificationsToggle','TasksShowDoneToggle','ConstructorConfirmDeleteToggle','ConstructorExpandCellEditorToggle']);
 const SOURCE='Views/Settings/SettingsView.axaml';
 function button(label, action, extra='') { return `<button class="sb-settings-button" data-settings-action="${esc(action)}" ${extra}>${esc(label)}</button>`; }
-function select(id, labels, value=labels[0], attrs='') { return `<select class="sb-settings-select" data-setting="${esc(id)}" aria-label="${esc(id)}" ${attrs}>${labels.map(label=>`<option ${label===value?'selected':''}>${esc(label)}</option>`).join('')}</select>`; }
+function select(id, labels, value=labels[0], attrs='') { return `<span class="sb-settings-select-wrap"><select class="sb-settings-select" data-setting="${esc(id)}" aria-label="${esc(id)}" ${attrs}>${labels.map(label=>`<option ${label===value?'selected':''}>${esc(label)}</option>`).join('')}</select>${comboGlyph()}</span>`; }
 function input(id, value='', attrs='') { return `<input class="sb-settings-input" data-setting="${esc(id)}" value="${esc(value)}" ${attrs}>`; }
 function toggle(id, label, on=false, disabled=false) { return `<input class="sb-settings-toggle" type="checkbox" role="switch" data-setting="${esc(id)}" aria-label="${esc(label)}" ${on?'checked':''} ${disabled?'disabled':''}>`; }
 function row(title, desc, control='', id='', extra='', source=SOURCE) { return `<div class="sb-setting-row" data-source="${esc(source)}" data-caller="${esc(id)}" ${extra}><div class="sb-setting-copy"><div class="sb-setting-title">${esc(title)}</div>${desc?`<div class="sb-setting-desc">${esc(desc)}</div>`:''}</div><div class="sb-setting-control">${control}</div></div>`; }
-function checklist(id, labels, selected=labels) { return `<details class="sb-settings-checklist"><summary>${selected.length===labels.length?'Показаны все':'Показано '+selected.length+' из '+labels.length} ${icon('IconChevronDown',16)}</summary><div class="sb-settings-checklist-menu">${labels.map(label=>`<label><input type="checkbox" ${selected.includes(label)?'checked':''} data-checklist="${esc(id)}" value="${esc(label)}" ${labels.length===1?'disabled':''}>${esc(label)}</label>`).join('')}</div></details>`; }
+function checklist(id, labels, selected=labels) { return `<details class="sb-settings-checklist"><summary>${selected.length===labels.length?'Показаны все':'Показано '+selected.length+' из '+labels.length} ${comboGlyph()}</summary><div class="sb-settings-checklist-menu">${labels.map(label=>`<label><input type="checkbox" ${selected.includes(label)?'checked':''} data-checklist="${esc(id)}" value="${esc(label)}" ${labels.length===1?'disabled':''}>${esc(label)}</label>`).join('')}</div></details>`; }
 function sourceRow(def) {
   let control='';
   if(def.type==='ToggleSwitch') control=toggle(def.id,def.title,checked.has(def.id));
@@ -372,14 +372,14 @@ function markdownInline(text) {
   return esc(text).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/\*([^*]+)\*/g,'<em>$1</em>').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,(_,slug,label)=>`<a href="#guide-${slug}" data-guide-link="${slug}">${label||esc(guidePages.find(p=>p.slug===slug)?.title||slug)}</a>`).replace(/\[([^\]]+)\]\(([^)]+)\)/g,(_,label,url)=>/^https?:/.test(url)?`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`:label);
 }
 function markdownBlocks(text, number, slug) {
-  const lines=text.split('\n');let html='',paragraph=[],list='',code=false,codeLines=[],section=0,table=[];
-  const flush=()=>{if(paragraph.length){html+='<p>'+markdownInline(paragraph.join(' '))+'</p>';paragraph=[];}if(list){html+='</'+list+'>';list='';}if(table.length){html+='<table class="sb-settings-table">'+table.map((cells,i)=>'<tr>'+cells.map(cell=>`<${i?'td':'th'}>${markdownInline(cell)}</${i?'td':'th'}>`).join('')+'</tr>').join('')+'</table>';table=[];}};
+  const lines=text.split('\n');let html='',paragraph=[],list='',code=false,codeLines=[],section=0,table=[],quote=[];
+  const flush=()=>{if(quote.length){html+='<blockquote>'+markdownInline(quote.join(' '))+'</blockquote>';quote=[];}if(paragraph.length){html+='<p>'+markdownInline(paragraph.join(' '))+'</p>';paragraph=[];}if(list){html+='</'+list+'>';list='';}if(table.length){html+='<table class="sb-settings-table">'+table.map((cells,i)=>'<tr>'+cells.map(cell=>`<${i?'td':'th'}>${markdownInline(cell)}</${i?'td':'th'}>`).join('')+'</tr>').join('')+'</table>';table=[];}};
   for(const line of lines){
     if(line.startsWith('```')){flush();if(code){html+='<pre><code>'+esc(codeLines.join('\n'))+'</code></pre>';codeLines=[];}code=!code;continue;}if(code){codeLines.push(line);continue;}
     const heading=/^(#{1,6})\s+(.+)$/.exec(line);if(heading){flush();const level=heading[1].length;const prefix=level===1?number+'. ':level===2?number+'.'+(++section)+'. ':'';const anchor=level===1?slug:level===2?slug+'-section-'+section:'';html+=`<h${level} ${anchor?`id="guide-${esc(anchor)}"`:''}>${prefix}${markdownInline(heading[2])}</h${level}>`;continue;}
-    if(/^\|/.test(line)){if(/^\|[\s:|\-]+\|?$/.test(line))continue;if(paragraph.length||list)flush();table.push(line.replace(/^\||\|$/g,'').split('|').map(c=>c.trim()));continue;}
-    const bullet=/^\s*([-*]|\d+\.)\s+(.+)$/.exec(line);if(bullet){if(paragraph.length||table.length)flush();const kind=/\d/.test(bullet[1])?'ol':'ul';if(list&&list!==kind)flush();if(!list){list=kind;html+='<'+list+'>';}html+='<li>'+markdownInline(bullet[2])+'</li>';continue;}
-    if(!line.trim()){flush();continue;}if(list||table.length)flush();if(line.startsWith('>')){flush();html+='<blockquote>'+markdownInline(line.replace(/^>\s?/,''))+'</blockquote>';continue;}paragraph.push(line.trim());
+    if(/^\|/.test(line)){if(/^\|[\s:|\-]+\|?$/.test(line))continue;if(paragraph.length||list||quote.length)flush();table.push(line.replace(/^\||\|$/g,'').split('|').map(c=>c.trim()));continue;}
+    const bullet=/^\s*([-*]|\d+\.)\s+(.+)$/.exec(line);if(bullet){if(paragraph.length||table.length||quote.length)flush();const kind=/\d/.test(bullet[1])?'ol':'ul';if(list&&list!==kind)flush();if(!list){list=kind;html+='<'+list+'>';}html+='<li>'+markdownInline(bullet[2])+'</li>';continue;}
+    if(!line.trim()){flush();continue;}if(list||table.length)flush();if(line.startsWith('>')){if(paragraph.length)flush();quote.push(line.replace(/^>\s?/,''));continue;}if(quote.length)flush();paragraph.push(line.trim());
   }flush();return html;
 }
 function guideSettings() {
@@ -399,7 +399,7 @@ export function bindSettings(root, category='general') {
   host.addEventListener('input',event=>{if(event.target.type==='range') event.target.title=event.target.min==='70'?event.target.value+' %':String(12+Number(event.target.value));},listenerOptions);
   host.addEventListener('change',event=>{
     if(event.target.matches('[data-checklist]')){
-      const menu=event.target.closest('details');const list=[...menu.querySelectorAll('input')];if(!list.some(i=>i.checked)){event.target.checked=true;return;}const active=list.filter(i=>i.checked);list.forEach(item=>{item.disabled=active.length===1&&item.checked;});menu.querySelector('summary').innerHTML=(active.length===list.length?'Показаны все':'Показано '+active.length+' из '+list.length)+icon('IconChevronDown',16);
+      const menu=event.target.closest('details');const list=[...menu.querySelectorAll('input')];if(!list.some(i=>i.checked)){event.target.checked=true;return;}const active=list.filter(i=>i.checked);list.forEach(item=>{item.disabled=active.length===1&&item.checked;});menu.querySelector('summary').innerHTML=(active.length===list.length?'Показаны все':'Показано '+active.length+' из '+list.length)+comboGlyph();
       if(event.target.dataset.checklist==='ExtensionsVisibility')host.querySelectorAll('[data-extension]').forEach(section=>{section.hidden=!active.some(i=>i.value===section.dataset.extension);});
       const pair={NavigationVisibility:'StartupModuleCombo',CalendarVisibility:'CalendarViewCombo',TasksVisibility:'TasksViewCombo',ConstructorVisibility:'ConstructorViewCombo'}[event.target.dataset.checklist];
       const linked=pair&&host.querySelector(`[data-setting="${pair}"]`);if(linked){const previous=linked.value;linked.innerHTML=active.map(i=>`<option>${esc(i.value)}</option>`).join('');if(active.some(i=>i.value===previous))linked.value=previous;}

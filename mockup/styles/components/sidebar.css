@@ -1,0 +1,190 @@
+/* Сайдбар: список категорий и дерево базы.
+   Программа: Controls/Components/Sidebar/SidebarList.axaml, Controls/Components/Sidebar/SidebarTree.axaml.
+   Слой: компонент — переиспользуется разделами и окнами.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+.sb-stage .sb-screen *,
+.sb-stage .sb-list-sidebar *,
+.sb-stage .sb-tree-sidebar * {
+  box-sizing:border-box;
+}
+
+.sb-stage .sb-screen button,
+.sb-stage .sb-list-sidebar button,
+.sb-stage .sb-tree-sidebar button {
+  cursor:pointer;
+}
+
+.sb-stage .sb-screen button:focus-visible,
+.sb-stage .sb-list-sidebar button:focus-visible,
+.sb-stage .sb-tree-sidebar button:focus-visible {
+  outline:1px solid var(--accent);
+  outline-offset:-1px;
+}
+
+/* SidebarList и SidebarTree: без карточек и дополнительных заголовков. */
+
+.sb-stage .sb-list-sidebar,
+.sb-stage .sb-tree-sidebar {
+  height:100%;
+  min-height:0;
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  background:var(--surface-2);
+  font:var(--font-size-base,12px)/1.35 var(--font-base,'Helvetica Neue',Arial,sans-serif);
+}
+
+.sb-stage .sb-sidebar-title {
+  height:56px;
+  flex:0 0 56px;
+  padding:0 16px;
+  display:flex;
+  align-items:center;
+  border-bottom:1px solid var(--border);
+  font-size:var(--font-size-large,20px);
+  line-height:1.3;
+  font-weight:600;
+  color:var(--heading);
+}
+
+.sb-stage .sb-sidebar-options {
+  display:flex;
+  flex-direction:column;
+  overflow:auto;
+  padding:0;
+}
+
+.sb-stage .sb-sidebar-option {
+  display:flex;
+  align-items:center;
+  min-height:36px;
+  height:36px;
+  padding:0 8px 0 12px;
+  border:0;
+  border-radius:0;
+  background:transparent;
+  color:var(--text);
+  text-align:left;
+  gap:6px;
+  font-weight:400;
+  flex-shrink:0;
+}
+
+.sb-stage .sb-sidebar-option > svg,
+.sb-stage .sb-tree-row > svg {
+  flex-shrink:0;
+  color:var(--muted);
+}
+
+.sb-stage .sb-sidebar-option.sb-selected > svg,
+.sb-stage .sb-tree-row.sb-selected > svg {
+  color:var(--link);
+}
+
+.sb-stage .sb-sidebar-option > span {
+  min-width:0;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+.sb-stage .sb-sidebar-option:hover {
+  background:var(--hover);
+}
+
+.sb-stage .sb-sidebar-option.sb-selected,
+.sb-stage .sb-tree-row.sb-selected {
+  background:var(--accent-soft);
+  color:var(--selected-ink);
+  box-shadow:inset 2px 0 var(--accent);
+}
+
+.sb-stage .sb-tree-toolbar {
+  flex:0 0 56px;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:0 10px;
+  border-bottom:1px solid var(--border);
+}
+
+.sb-stage .sb-tree-scroll {
+  flex:1;
+  overflow:auto;
+  min-height:0;
+}
+
+.sb-stage .sb-tree-items {
+  min-width:0;
+}
+
+/* Строка дерева: отступ 10 + уровень × шаг, место шеврона 22. У коллекции шеврона нет,
+   его место прибавлено к отступу: значок каждого уровня правее значка родителя на шаг.
+   В программе (SidebarTree.axaml.cs) шаг 22, и значок коллекции стоит под значком группы. */
+.sb-stage {
+  --tree-indent:18px;
+  --tree-chevron:22px;
+}
+
+.sb-stage .sb-tree-row {
+  display:flex;
+  align-items:center;
+  height:37px;
+  width:100%;
+  gap:0;
+  margin:0;
+  padding:0 8px 0 10px;
+  border:0;
+  border-bottom:1px solid transparent;
+  border-radius:0;
+  color:var(--text);
+  background:transparent;
+  text-align:left;
+  white-space:nowrap;
+}
+
+.sb-stage .sb-tree-row:hover {
+  background:var(--hover);
+}
+
+.sb-stage .sb-tree-chevron {
+  color:var(--muted);
+  width:var(--tree-chevron);
+  height:24px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex-shrink:0;
+}
+
+.sb-stage .sb-tree-db {
+  height:36px;
+}
+
+.sb-stage .sb-tree-group {
+  padding-left:calc(10px + var(--tree-indent));
+}
+
+.sb-stage .sb-tree-collection {
+  padding-left:calc(10px + 2 * var(--tree-indent) + var(--tree-chevron));
+}
+
+/* Значок: поле 2 слева; подпись: отступ 6 от значка (DataTemplate строки). */
+.sb-stage .sb-tree-row > svg {
+  flex-shrink:0;
+  margin-left:2px;
+}
+
+.sb-stage .sb-tree-row > span:last-child {
+  margin-left:6px;
+  display:block;
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+/* Уровни дерева различаются цветом значка. */
+.sb-stage .sb-tree-db > svg { color:var(--violet); }
+.sb-stage .sb-tree-group > svg { color:var(--warning); }
+.sb-stage .sb-tree-collection > svg { color:var(--link); }

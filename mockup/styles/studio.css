@@ -1,0 +1,263 @@
+/* Страница просмотра: шапка, каталог, док масштаба, боковые панели, рамка окна
+   Windows, окно запуска и слой модальных окон. Внутрь экрана программы эти правила
+   не заходят. Поведение — js/studio/viewer.js и js/studio/window.js.
+   Цвета — через переменные tokens.css; у страницы та же тема, что у макета. */
+
+:root { --page-pad:clamp(14px,2.1vw,36px); --page-font:system-ui,-apple-system,"Segoe UI",Arial,sans-serif; }
+body {
+  display:flex; flex-flow:column; overflow:hidden;
+  background:var(--canvas); color:var(--text); font:14px/1.45 var(--page-font);
+}
+
+/* --- Кнопки страницы --- */
+.studio { font:14px/1.45 var(--page-font); color:var(--text); }
+.studio button, button.studio, .zoom {
+  display:inline-flex; align-items:center; justify-content:center; gap:8px;
+  height:36px; padding:0 10px; border:0; border-radius:9px;
+  background:none; color:inherit; font-weight:500; white-space:nowrap;
+  transition:background .14s,color .14s;
+}
+.studio :is(button:hover,.zoom:hover,button[aria-expanded=true],button[aria-pressed=true]) {
+  background:var(--hover); color:var(--heading);
+}
+.studio button:disabled { background:none; color:var(--disabled-label); cursor:default; }
+.studio button:focus-visible, .zoom:focus-within, #return-tools:focus-visible {
+  outline:2px solid var(--accent); outline-offset:2px;
+}
+.studio button.primary { padding:0 15px; background:var(--accent-fill); color:var(--on-accent-fill); font-weight:600; }
+.studio button.primary:hover { background:var(--accent-fill-hover); color:var(--on-accent-fill); }
+[data-glyph] { display:inline-flex; flex:none; pointer-events:none; }
+[data-glyph] svg { width:18px; height:18px; }
+.studio kbd {
+  padding:2px 6px; border:1px solid var(--border); border-radius:5px;
+  color:var(--muted); font-family:inherit; font-size:12px; line-height:1.25;
+}
+
+/* --- Шапка --- */
+.studio-bar {
+  position:relative; z-index:10; flex:none; display:flex; align-items:center; gap:18px;
+  height:66px; padding:0 var(--page-pad);
+  background:var(--surface-2); border-bottom:1px solid var(--border);
+}
+.wordmark, .studio-actions, .panel-title, .search-line { display:flex; align-items:center; }
+.wordmark { gap:10px; font-size:20px; letter-spacing:-.7px; }
+.wordmark strong { color:var(--heading); }
+.wordmark svg { width:34px; height:34px; }
+.studio-rule { flex:none; width:1px; height:22px; background:var(--border-strong); }
+.studio-actions { gap:8px; margin-left:auto; }
+#show-source { padding:0 8px; color:var(--muted); }
+#toggle-editor [data-glyph=code] { color:var(--violet); }
+
+/* Переключатель темы: положение видно и без различения цветов. */
+#theme-toggle { gap:1px; height:34px; padding:3px; border-radius:10px; background:var(--pane-bed); color:var(--muted); }
+#theme-toggle:hover { outline:1px solid var(--border-strong); }
+#theme-toggle span { display:grid; place-items:center; width:31px; height:28px; border-radius:7px; }
+[data-theme=light] #theme-toggle [data-glyph=sun], [data-theme=dark] #theme-toggle [data-glyph=moon] {
+  background:var(--bg); color:var(--warning); box-shadow:0 1px 3px var(--mockup-shadow);
+}
+
+/* --- Каталог экранов --- */
+.switcher { position:relative; min-width:0; }
+#browse { max-width:100%; gap:10px; }
+#browse [data-glyph=grid] { color:var(--link); }
+#browse [data-glyph=down] { color:var(--muted); }
+#view-title { overflow:hidden; padding-right:1px; text-overflow:ellipsis; white-space:nowrap; }
+.offscreen-select { position:absolute; left:0; width:1px; height:1px; clip-path:inset(50%); pointer-events:none; }
+#library {
+  position:absolute; z-index:6; top:calc(100% + 9px); left:-8px;
+  display:flex; flex-flow:column; width:min(428px,94vw); max-height:min(570px,calc(100dvh - 85px));
+  padding:8px; border-radius:15px; background:var(--bg);
+  box-shadow:0 0 0 1px var(--border-strong),0 8px 30px var(--mockup-shadow-popup);
+}
+.search-line {
+  gap:10px; padding:10px 11px; border:1px solid var(--control-line); border-radius:8px;
+  background:var(--field); color:var(--muted);
+}
+.search-line:focus-within { border-color:var(--accent); }
+.search-line input { flex:1; min-width:0; border:0; outline:0; background:transparent; color:var(--text); font-size:16px; }
+.search-line input::placeholder { color:var(--muted); opacity:1; }
+#kinds { display:flex; gap:3px; margin:10px 4px 6px; padding:3px; border-radius:9px; background:var(--surface-2); }
+#kinds button { flex:1; height:31px; border-radius:7px; color:var(--muted); }
+#kinds button[aria-pressed=true] { background:var(--bg); color:var(--link); box-shadow:0 1px 3px var(--mockup-shadow); }
+#matches {
+  min-height:0; overflow:auto; overscroll-behavior:contain;
+  scrollbar-width:thin; scrollbar-color:var(--color-scrollbar) transparent;
+}
+#matches button {
+  justify-content:flex-start; gap:11px; width:100%; height:auto; min-height:40px;
+  padding:9px 11px; text-align:left; white-space:normal;
+}
+#matches button span:first-child { color:var(--muted); }
+#matches [aria-current=true] { background:var(--accent-soft); color:var(--selected-ink); box-shadow:inset 2px 0 var(--accent); }
+#matches [aria-current=true] [data-glyph] { color:var(--link); }
+#matches [data-glyph=check] { margin-left:auto; }
+#matches p { margin:22px 0; color:var(--muted); text-align:center; }
+
+/* --- Рабочая область --- */
+#workspace { flex:1; display:flex; min-height:0; }
+#preview { position:relative; flex:1; display:flex; flex-flow:column; min-width:0; min-height:0; }
+#surface {
+  position:relative; flex:1; display:flex; min-height:0; overflow:auto; overscroll-behavior:contain;
+  padding:clamp(14px,2vh,24px) var(--page-pad) 12px; scrollbar-width:thin;
+  scrollbar-color:var(--color-scrollbar) transparent;
+}
+#stage-viewport { flex:none; display:flex; justify-content:center; width:100%; margin:auto; }
+#stage-sizer { margin:auto; overflow:clip; background:var(--bg); }
+.studio-footer {
+  position:relative; flex:none; display:flex; align-items:center; justify-content:space-between; gap:16px;
+  height:66px; padding:0 var(--page-pad) 12px;
+}
+#view-size, #demo { flex:1; font-size:13px; font-variant-numeric:tabular-nums; }
+#demo { text-align:right; }
+#dock {
+  display:flex; align-items:center; gap:2px; padding:6px; border-radius:15px; background:var(--bg);
+  box-shadow:0 0 0 1px var(--border-strong),0 6px 20px var(--mockup-shadow-popup);
+}
+#dock button, .zoom { min-width:34px; height:34px; padding:0; border-radius:8px; }
+#dock .studio-rule { height:18px; margin:0 6px; }
+#dock button[aria-pressed=true] { background:var(--accent-soft); color:var(--link); }
+#position, .zoom { width:62px; font-variant-numeric:tabular-nums; }
+#position { gap:4px; }
+#position span { color:var(--muted); }
+.zoom { position:relative; gap:3px; cursor:pointer; }
+.zoom select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; }
+.zoom [data-glyph] svg { width:14px; }
+#workbench-status {
+  position:absolute; z-index:8; bottom:80px; left:50%; transform:translateX(-50%);
+  max-width:min(90%,580px); padding:10px 16px; border:1px solid var(--border-strong); border-radius:10px;
+  background:var(--bg); color:var(--heading); box-shadow:0 3px 14px var(--mockup-shadow-popup);
+  text-align:center; pointer-events:none;
+}
+#workbench-status:empty { display:none; }
+
+/* --- Боковые панели: редактор CSS и сведения --- */
+#css-editor, #info-panel {
+  z-index:5; flex:none; display:flex; flex-direction:column; width:345px; padding:20px; overflow:auto;
+  background:var(--surface-2); border-left:1px solid var(--border);
+}
+.panel-title { justify-content:space-between; }
+.panel-title h2 { margin:0; color:var(--heading); font-size:18px; }
+.panel-title button { padding:0 7px; }
+:is(#css-editor,#info-panel) p { color:var(--muted); font-size:14px; line-height:1.55; }
+#css-editor label { margin:6px 0; font-weight:600; }
+#css-editor .studio-actions { margin:14px 0 0; }
+#css-source { flex:auto; min-height:150px; resize:none; font:14px/1.6 ui-monospace,Consolas,monospace; tab-size:2; }
+.syntax-css {
+  min-height:150px; border:1px solid var(--control-line); border-radius:10px; background:var(--field);
+  --syntax-padding:14px; --syntax-font:14px/1.6 ui-monospace,Consolas,monospace;
+}
+.syntax-css:focus-within { border-color:var(--accent); outline:1px solid var(--accent); }
+.hotkeys {
+  display:grid; grid-template-columns:1fr auto; align-items:center; gap:12px;
+  margin:8px 0 16px; padding:16px 0; border-block:1px solid var(--border);
+}
+.hotkeys kbd { justify-self:end; }
+#replay-startup { flex:none; border:1px solid var(--control-line); color:var(--link); }
+#info-panel summary { cursor:pointer; font-weight:600; }
+#source-info { font-size:13px; overflow-wrap:anywhere; }
+#source-info a { color:var(--link); }
+#source-info code { font:12px ui-monospace,Consolas,monospace; }
+
+/* --- Панели скрыты --- */
+#return-tools {
+  position:absolute; z-index:5; right:10px; bottom:10px; background:var(--bg); opacity:.45;
+  box-shadow:0 0 0 1px var(--border-strong);
+}
+#return-tools:is(:hover,:focus-visible) { opacity:1; }
+body.presenting :is(.studio-bar,.studio-footer,#css-editor,#info-panel) { display:none; }
+body.presenting #surface { padding:0; }
+body.presenting #workbench-status { bottom:15px; }
+body.presenting .sb-stage:not(.sb-catalog) { width:var(--expanded-width,1331px); height:var(--expanded-height,813px); }
+
+/* --- Рамка окна Windows: она вне клиентской области программы --- */
+#app-window, #splash { border:1px solid var(--frame-line); background:var(--bg); color:var(--text); }
+#app-window { flex:none; width:max-content; margin:auto; }
+#app-window, #splash, .modal-wrapper { box-shadow:0 4px 12px -3px var(--mockup-shadow); }
+#window-caption, .modal-caption {
+  display:flex; align-items:center; height:30px; padding-left:8px;
+  background:var(--surface-2); color:var(--text); user-select:none; white-space:nowrap;
+  font:12px/1 "Segoe UI",Tahoma,Arial,sans-serif;
+}
+#window-caption { position:sticky; z-index:2; top:0; zoom:var(--caption-scale,1); box-shadow:inset 0 -1px var(--border); }
+#window-title, .modal-caption strong { flex:1; overflow:hidden; padding-left:5px; font-weight:400; line-height:16px; text-overflow:ellipsis; }
+#window-caption button, .modal-caption button {
+  display:grid; place-items:center; width:46px; height:30px; padding:0;
+  border:0; border-radius:0; background:transparent; color:inherit; cursor:default;
+}
+#window-caption svg, .modal-caption svg { fill:none; stroke:currentColor; stroke-width:1; }
+#window-caption button:hover { background:var(--hover); }
+/* Красный крестик закрытия — цвет самой Windows, одинаковый в обеих темах. */
+#window-caption #window-close:hover, .modal-caption button:hover { background:#c42b1c; color:#fff; }
+:is(#window-caption,.modal-caption) button:focus-visible { outline:1px solid var(--accent); outline-offset:-2px; }
+
+/* --- Окно запуска --- */
+#surface:not([data-state=open]) { overflow:clip; }
+#surface:not([data-state=open]) #stage-viewport { position:absolute; top:0; left:0; visibility:hidden; pointer-events:none; }
+#window-open, #startup-back {
+  padding:11px 16px; border:1px solid var(--border-strong); border-radius:8px;
+  background:var(--bg); color:var(--text); box-shadow:0 3px 14px var(--mockup-shadow-popup); line-height:1.3;
+}
+:is(#window-open,#startup-back):hover { border-color:var(--accent); }
+#window-open { display:flex; align-items:center; gap:10px; margin:auto; }
+#startup { position:relative; margin:auto; zoom:var(--splash-scale,1); }
+#startup-back { position:absolute; top:calc(100% + 18px); left:50%; transform:translateX(-50%); white-space:nowrap; }
+#splash { display:flex; flex-direction:column; width:460px; height:230px; color:var(--muted); font:12px/14px "Segoe UI",Arial,sans-serif; }
+#splash header {
+  display:flex; flex-direction:column; justify-content:center; height:76px; padding:0 24px;
+  background:var(--surface-2); border-bottom:1px solid var(--border);
+}
+#splash b { color:var(--heading); font:700 20px/23px Arial,sans-serif; }
+#splash small { font:10px/12px Arial,sans-serif; }
+.splash-body { display:flex; flex-direction:column; gap:14px; margin:auto 24px; }
+#startup-status { color:var(--text); font-weight:600; }
+.startup-progress { display:flex; align-items:center; gap:12px; height:8px; }
+#startup-track { flex:1; height:6px; overflow:hidden; border-radius:3px; background:var(--border); }
+#startup-track div { height:100%; border-radius:inherit; background:var(--accent); }
+#startup-percent { width:40px; text-align:right; font-variant-numeric:tabular-nums; }
+
+/* --- Окна поверх макета --- */
+#modal-layer {
+  position:fixed; z-index:30; inset:0; display:flex; align-items:flex-start; justify-content:center;
+  padding:20px; overflow:auto; background:var(--overlay);
+}
+.modal-wrapper { flex:none; margin:auto; overflow:hidden; outline:1px solid var(--frame-line); background:var(--bg); }
+.modal-caption { border-bottom:1px solid var(--border); }
+
+/* --- Узкий экран --- */
+@media (max-width:900px) {
+  #demo, #view-size { display:none; }
+  .studio-footer { justify-content:center; }
+  .studio-bar { gap:12px; height:60px; }
+  .studio-actions { gap:4px; }
+  :is(#toggle-editor,#export-prototype) span:last-child { display:none; }
+  #export-prototype, #toggle-editor { padding:0 10px; }
+  #css-editor, #info-panel { position:absolute; top:60px; right:0; bottom:0; width:min(100%,355px); box-shadow:-10px 0 45px var(--mockup-shadow); }
+  #library { position:fixed; inset:60px auto auto 50%; transform:translateX(-50%); }
+}
+@media (max-width:650px) {
+  #theme-toggle { padding:2px; }
+  [data-theme=light] #theme-toggle [data-glyph=moon], [data-theme=dark] #theme-toggle [data-glyph=sun] { display:none; }
+}
+@media (max-width:600px) {
+  .wordmark strong, .studio-bar > .studio-rule { display:none; }
+  .wordmark svg { width:29px; height:29px; }
+  .studio-bar { gap:6px; padding:0 10px; }
+  #browse { gap:6px; padding:0 6px; }
+  #browse [data-glyph=grid] { display:none; }
+  #toggle-editor, #show-source, #export-prototype { padding:0 7px; }
+  #dock { gap:0; padding:5px; }
+  #dock .studio-rule { margin:0 3px; }
+  #position, .zoom { width:54px; }
+  #dock button, .zoom { min-width:31px; }
+  .studio-footer { height:72px; padding:0 3px max(10px,env(safe-area-inset-bottom)); }
+  #surface { padding:12px; }
+  #workbench-status { width:max-content; }
+}
+@media (max-width:350px) { #dock .studio-rule { margin:0 1px; } #dock button, .zoom { min-width:28px; } .zoom { width:48px; } }
+@media (max-height:540px) {
+  .studio-bar { height:48px; }
+  .studio-footer { height:54px; padding-bottom:6px; }
+  #surface { padding:9px; }
+  #dock { padding:3px; }
+  #library { top:45px; max-height:calc(100dvh - 54px); }
+}

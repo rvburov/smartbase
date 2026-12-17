@@ -1,0 +1,51 @@
+/* Настройки: страница и инструкция пользователя.
+   Программа: Views/Settings/SettingsView.axaml.
+   Слой: раздел — только своя разметка, общее берется из components/.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+.sb-stage .sb-settings-screen > .sb-settings-body {
+  flex:1;
+  min-height:0;
+  overflow:auto;
+}
+
+.sb-stage .sb-guide-screen {
+  position:relative;
+}
+
+.sb-stage .sb-guide-screen > .sb-screen-navbar {
+  width:calc(100% - 281px);
+}
+
+.sb-stage .sb-guide-screen > .sb-settings-body {
+  overflow:visible;
+  padding-bottom:0;
+}
+
+.sb-stage .sb-guide-screen .sb-settings-guide-layout {
+  height:100%;
+}
+
+.sb-stage .sb-guide-screen .sb-settings-guide {
+  overflow:auto;
+  height:100%;
+  padding-right:16px;
+}
+
+.sb-stage .sb-guide-screen .sb-settings-guide-toc {
+  position:absolute;
+  top:0;
+  bottom:0;
+  right:0;
+  width:281px;
+  overflow:auto;
+  background:var(--surface-2);
+}
+
+.sb-stage .sb-guide-screen .sb-settings-toc-heading {
+  position:sticky;
+  top:0;
+  z-index:2;
+  background:var(--surface-2);
+}
+

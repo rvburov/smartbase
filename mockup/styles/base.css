@@ -1,102 +1,14 @@
-/* Оболочка редактора отделена от макета. Стили приложения действуют в .sb-stage/.sb-dialog. */
-* { box-sizing: border-box; }
-:root { color-scheme: light; font-family: system-ui, sans-serif; font-size: 13px; color: #333; background: #e8e8e8; }
-body { margin: 0; }
-button, input, select, textarea { font: inherit; }
-button { cursor: pointer; }
-[hidden] { display: none !important; }
-.workbench-header { min-height: 62px; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 20px; border-bottom: 1px solid #ccc; background: #fff; }
-.workbench-brand { display: flex; flex-direction: column; margin-right: auto; gap: 2px; }
-.workbench-brand strong { font-size: 16px; font-weight: 600; }
-.workbench-brand span { font-size: 11px; color: #707070; }
-.workbench-header button, .editor-actions button, .preview-caption button { border: 1px solid #bdbdbd; border-radius: 4px; background: white; min-height: 30px; padding: 5px 10px; color: #333; }
-.workbench-header button:hover, .editor-actions button:hover, .preview-caption button:hover { background: #f4f4f4; }
-.workbench-picker { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.workbench-picker select { height: 30px; max-width: 290px; border: 1px solid #bdbdbd; border-radius: 4px; padding: 3px 24px 3px 7px; color: #333; background: white; }
-.workbench-layout { display: flex; min-height: calc(100vh - 62px); }
-#preview { min-width: 0; flex: 1; padding: 16px 20px 20px; }
-.preview-caption { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
-.preview-caption h1 { margin: 0; font-size: 14px; font-weight: 600; }
-.preview-caption > span { color: #747474; font-size: 11px; }
-.preview-caption button { margin-left: auto; min-height: 25px; padding: 2px 7px; font-size: 11px; }
-#source-info { padding: 12px; margin-bottom: 12px; background: #fff; border: 1px solid #ccc; font-size: 11px; overflow-wrap: anywhere; }
-#source-info p { margin: 4px 0; }
-#source-info code { font: 11px ui-monospace, Consolas, monospace; }
-#source-info a { color: #333; }
-#stage-viewport { overflow: auto; max-width: 100%; padding: 0 0 1px; }
-#stage-sizer { position: relative; }
-#prototype-root { transform-origin: top left; width: max-content; }
-.workbench-note { max-width: 1050px; font-size: 11px; line-height: 1.5; color: #777; margin: 14px 0 0; }
-#workbench-status { min-height: 17px; font-size: 12px; color: #444; margin: 9px 0; }
-#css-editor { width: 340px; flex-shrink: 0; border-left: 1px solid #ccc; background: white; padding: 18px; }
-#css-editor h2 { margin: 0 0 10px; font-size: 16px; }
-#css-editor p { font-size: 12px; line-height: 1.55; color: #666; }
-#css-editor label { font-size: 12px; display: block; margin-bottom: 8px; }
-#css-source { display: block; width: 100%; min-height: 340px; padding: 10px; border: 1px solid #bbb; resize: vertical; font: 12px/1.6 ui-monospace, Consolas, monospace; tab-size: 2; }
-.editor-actions { display: flex; gap: 8px; margin-top: 10px; }
-#css-editor details { font-size: 12px; color: #555; margin-top: 20px; }
-/* Клиентская область MainWindow.axaml: 48 | separator 1 | sidebar 220 | content *. */
-.sb-stage { width: 1331px; height: 813px; position: relative; display: grid; grid-template-columns: 48px 1px var(--prototype-sidebar-width,220px) minmax(0,1fr); overflow: hidden; background: var(--bg); color: var(--text); font: 400 var(--font-size-base)/17px var(--font-base); isolation: isolate; }
-.sb-stage::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; z-index: 4; background: var(--border); pointer-events: none; }
-.sb-stage.sidebar-hidden { grid-template-columns: 48px 1px 0 minmax(0,1fr); }
-.sb-stage.sidebar-hidden > .sb-sidebar { visibility: hidden; }
-.sb-stage button, .sb-stage input, .sb-stage select, .sb-stage textarea, .sb-dialog button, .sb-dialog input, .sb-dialog select, .sb-dialog textarea { font-family: var(--font-base); font-size: var(--font-size-base); color: var(--text); }
-.sb-stage ::selection, .sb-dialog ::selection { background: var(--color-text-selection); color: var(--text); }
-.sb-activity { grid-column: 1; height: 100%; background: var(--surface-2); position: relative; color: var(--muted); }
-.sb-activity-top { position: absolute; top: 12px; left: 8px; right: 8px; display: flex; flex-direction: column; gap: 8px; }
-.sb-activity-rule { height: 1px; flex-shrink: 0; margin: 4px 0; background: var(--border); }
-.sb-activity-bottom { position: absolute; bottom: 12px; left: 8px; right: 8px; display: flex; flex-direction: column; gap: 8px; }
-.sb-stage .sb-activity-button { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-medium); color: var(--muted); background: transparent; }
-.sb-stage .sb-activity-button.active { color: var(--accent); }
-.sb-stage .sb-activity-button:hover { color: var(--accent); background: transparent; }
-.sb-stage .sb-activity-button:focus-visible { outline: 1px solid var(--accent); }
-.sb-divider { grid-column: 2; background: var(--border); height: 100%; }
-.sb-sidebar { grid-column: 3; min-width: 0; height: 100%; position: relative; border-right: 1px solid var(--border); overflow: hidden; background: var(--bg); }
-.sb-main { grid-column: 4; min-width: 0; height: 100%; overflow: hidden; position: relative; background: var(--bg); }
-.sb-resize-grip { position: absolute; z-index: 5; left: calc(var(--prototype-sidebar-width,220px) + 43px); top: calc(50% - 17px); width: 11px; height: 34px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); cursor: col-resize; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; touch-action: none; }
-.sb-resize-grip i { width: 2.5px; height: 2.5px; border-radius: 50%; background: var(--muted); }
-.sb-stage.sidebar-hidden .sb-resize-grip { display: none; }
-.sb-stage .sb-button, .sb-dialog .sb-button { min-width: 110px; height: var(--control-height); border: 1px solid var(--border); border-radius: var(--radius-medium); background: var(--surface-2); padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; font-weight: 400; }
-.sb-stage .sb-button.auto, .sb-dialog .sb-button.auto { min-width: 0; }
-.sb-stage .sb-button.accent, .sb-dialog .sb-button.accent { color: white; background: var(--accent); border-color: var(--accent); }
-.sb-stage .sb-button.danger, .sb-dialog .sb-button.danger { color: white; background: var(--danger); border-color: var(--danger); }
-.sb-stage .sb-button:hover, .sb-stage .sb-button:active, .sb-dialog .sb-button:hover { border-color: var(--accent); }
-.sb-stage .sb-icon-button, .sb-dialog .sb-icon-button { min-width: 30px; width: 30px; height: 30px; padding: 0; border: 1px solid var(--border); background: var(--surface-2); border-radius: var(--radius-medium); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
-.sb-stage .sb-icon-button:hover, .sb-dialog .sb-icon-button:hover { color: var(--accent); border-color: var(--accent); }
-.sb-stage button:disabled, .sb-dialog button:disabled, .sb-stage input:disabled, .sb-dialog input:disabled { opacity: .5; cursor: default; }
-.sb-stage .sb-input, .sb-dialog .sb-input, .sb-stage .sb-select, .sb-dialog .sb-select { box-sizing: border-box; height: var(--control-height); min-width: 0; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-base); padding: 0 10px; outline: 0; }
-.sb-stage .sb-input:focus, .sb-dialog .sb-input:focus, .sb-stage .sb-select:focus, .sb-dialog .sb-select:focus { border-color: var(--accent); }
-.sb-stage .sb-input::placeholder, .sb-dialog .sb-input::placeholder { color: var(--muted); }
-.sb-stage textarea.sb-input, .sb-dialog textarea.sb-input { height: auto; padding: 8px 10px; line-height: 17px; resize: vertical; }
-.sb-stage .sb-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.sb-stage .sb-field > span { color: var(--muted); font-weight: 600; }
-.sb-stage .sb-toggle { appearance: none; position: relative; flex-shrink: 0; width: 52px; height: 32px; border: 0; border-radius: 16px; background: var(--color-separator); padding: 0; margin: 0; cursor: pointer; outline: 0; }
-.sb-stage .sb-toggle::after { content: ''; position: absolute; top: 2px; left: 2px; width: 28px; height: 28px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0002; transition: left .1s; }
-.sb-stage .sb-toggle:checked { background: var(--accent); }
-.sb-stage .sb-toggle:checked::after { left: 22px; }
-.sb-stage .sb-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.sb-stage .sb-toggle-label { display: flex; align-items: center; justify-content: space-between; gap: 32px; }
-.sb-stage a { color: var(--accent); }
-.sb-stage .sb-icon, .sb-dialog .sb-icon { display: inline-block; flex-shrink: 0; vertical-align: middle; }
-.sb-stage [contenteditable="true"] { outline: 0; cursor: text; }
-.sb-stage [contenteditable="true"]:focus { box-shadow: inset 0 0 0 1px var(--accent); }
-.sb-stage ::-webkit-scrollbar, .sb-dialog ::-webkit-scrollbar { width: 12px; height: 12px; }
-.sb-stage ::-webkit-scrollbar-track, .sb-dialog ::-webkit-scrollbar-track { background: var(--surface-2); }
-.sb-stage ::-webkit-scrollbar-thumb, .sb-dialog ::-webkit-scrollbar-thumb { background: var(--color-scrollbar); border: 2px solid var(--surface-2); border-radius: 8px; }
-/* Демонстрационные листы компонентов не являются окнами программы. */
-.sb-catalog { width: 1130px; min-height: 813px; padding: 24px; background: var(--bg); color: var(--text); font: var(--font-size-base)/1.5 var(--font-base); }
-.sb-catalog h2 { margin: 0 0 20px; font-size: var(--font-size-large); font-weight: 600; }
-.sb-component-row { display: grid; grid-template-columns: 240px 1fr; align-items: center; gap: 24px; min-height: 72px; border-bottom: 1px solid var(--border); padding: 14px 0; }
-.sb-component-row > span { color: var(--muted); }
-.sb-component-examples { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
-.sb-swatch { display: flex; align-items: center; gap: 10px; min-height: 42px; font-size: 11px; }
-.sb-swatch i { width: 42px; height: 24px; border: 1px solid var(--border); }
-.sb-palette-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 24px; }
-.sb-icons-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px 20px; }
-.sb-icons-grid > div { display: flex; gap: 9px; align-items: center; font-size: 10px; }
-#modal-layer { position: fixed; z-index: 30; inset: 0; overflow: auto; display: flex; align-items: flex-start; justify-content: center; padding: 35px 20px; background: #0006; }
-.modal-wrapper { max-width: 100%; margin: auto; }
-.modal-caption { display: flex; align-items: center; justify-content: space-between; gap: 20px; font-size: 12px; margin-bottom: 8px; color: white; }
-.modal-caption button { background: transparent; color: white; border: 1px solid #fffa; border-radius: 4px; padding: 3px 8px; }
-@media(max-width:800px) { #preview { padding: 12px; } #css-editor { width: 300px; } .workbench-header { padding: 10px 12px; gap: 8px; } .workbench-brand { width: 100%; } .workbench-layout:has(#css-editor:not([hidden])) { flex-direction: column; } #css-editor { width: 100%; border-top: 1px solid #ccc; } }
-@media(prefers-reduced-motion:reduce) { *,*::after { transition: none !important; } }
+/* Общие сбросы страницы. Оформление программы — в components, screens и окнах,
+   страница просмотра вокруг макета — в studio.css. */
+* { box-sizing:border-box; }
+html, body { height:100%; }
+body { margin:0; }
+button, input, select, textarea { font:inherit; }
+button { cursor:pointer; }
+[hidden] { display:none !important; }
+::selection { background:var(--color-text-selection); color:var(--selected-text); }
+:root { caret-color:var(--accent); accent-color:var(--accent); }
+/* Макет масштабируется целиком: js/app.js задает transform и размеры обертки. */
+#stage-sizer { position:relative; }
+#prototype-root { transform-origin:top left; width:max-content; isolation:isolate; }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none !important; } }

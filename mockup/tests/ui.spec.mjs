@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync, writeFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -16,7 +16,12 @@ const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 
 const modules = ['constructor', 'calendar', 'tasks', 'extensions', 'profile', 'settings'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const runPython = (...args) => execFileSync(python, args, { encoding: 'utf8' });
-const go = (page, view = 'screen/constructor') => page.goto(`/index.html#/${view}`);
+// Окно запуска закрывается сразу: у него отдельный тест.
+const enter = page => page.evaluate(() => { if (!document.getElementById('startup').hidden) document.getElementById('splash').click(); });
+const go = async (page, view = 'screen/constructor', theme = 'light') => {
+  await page.goto(`/index.html?theme=${theme}#/${view}`);
+  await enter(page);
+};
 const root = page => page.locator('#prototype-root');
 const stage = page => root(page).locator('.sb-stage');
 const dialog = page => root(page).locator('.sb-dialog');
@@ -52,26 +57,237 @@ test('ресурсы и SHA-256 соответствуют действующи�
   expect(runPython(generator, '--check')).toContain('актуальны');
 });
 
-test('проверка актуальности отклоняет измененный AXAML в отдельной временной копии', () => {
+// Отдельная копия AXAML, токенов и генератора: push и pull не трогают рабочие файлы.
+function tokenSandbox(run) {
   const temporary = mkdtempSync(path.join(tmpdir(), 'smartbase-token-guard-'));
   try {
-    for (const file of [...tokens.sources, 'mockup/scripts/sync-tokens.py', 'mockup/js/tokens.js', 'mockup/js/icons.js', 'mockup/styles/tokens.css']) {
+    for (const file of [...tokens.sources, 'mockup/scripts/sync-tokens.py', 'mockup/tokens/tokens.json', 'mockup/js/tokens.js', 'mockup/js/icons.js', 'mockup/styles/tokens.css']) {
       const destination = path.join(temporary, file);
       mkdirSync(path.dirname(destination), { recursive: true });
       copyFileSync(path.join(repository, file), destination);
     }
-    const generator = path.join(temporary, 'mockup/scripts/sync-tokens.py');
-    expect(runPython(generator, '--check')).toContain('актуальны');
+    run(temporary, path.join(temporary, 'mockup/scripts/sync-tokens.py'));
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+}
+const failureOf = (...args) => { try { runPython(...args); } catch (error) { return error; } return null; };
+
+test('check отклоняет AXAML, измененный мимо tokens.json, pull забирает правку', () => {
+  tokenSandbox((temporary, generator) => {
+    expect(runPython(generator, 'check')).toContain('актуальны');
     const source = path.join(temporary, 'Assets/Styles/Colors.axaml');
     const before = readFileSync(source, 'utf8');
     const after = before.replace(/(<Color x:Key="ColorAccent">)[^<]+/, '$1#123456');
     expect(after).not.toBe(before);
     writeFileSync(source, after);
-    let failure;
-    try { runPython(generator, '--check'); } catch (error) { failure = error; }
+    const failure = failureOf(generator, 'check');
     expect(failure?.status).toBe(1);
-    expect(String(failure?.stderr)).toContain('Нужно обновить экспорт');
-  } finally { rmSync(temporary, { recursive: true, force: true }); }
+    expect(String(failure?.stderr)).toContain('ColorAccent: tokens.json #007AFF | AXAML #123456');
+    runPython(generator, 'pull');
+    const json = JSON.parse(readFileSync(path.join(temporary, 'mockup/tokens/tokens.json'), 'utf8'));
+    expect(json.resources.ColorAccent.value).toBe('#123456');
+    expect(json.themes.dark.ColorAccent).toBe(tokens.themes.dark.ColorAccent);
+    expect(readFileSync(path.join(temporary, 'mockup/styles/tokens.css'), 'utf8')).toContain('--color-accent: #123456;');
+    expect(runPython(generator, 'check')).toContain('актуальны');
+  });
+});
+
+test('push переносит значения tokens.json в AXAML точечно, разметка и комментарии целы', () => {
+  tokenSandbox((temporary, generator) => {
+    const tokensFile = path.join(temporary, 'mockup/tokens/tokens.json');
+    const json = JSON.parse(readFileSync(tokensFile, 'utf8'));
+    json.resources.ColorSeparator.value = '#DDDDE2';
+    json.resources.BrushScrollbarThumb.value = '#909096';
+    json.resources.FontSizeBase.value = '13';
+    writeFileSync(tokensFile, JSON.stringify(json, null, 2) + '\n');
+    expect(failureOf(generator, 'check')?.status).toBe(1);
+    const colors = path.join(temporary, 'Assets/Styles/Colors.axaml'), controls = path.join(temporary, 'Assets/Styles/Controls.axaml');
+    const colorsBefore = readFileSync(colors, 'utf8'), controlsBefore = readFileSync(controls, 'utf8');
+    expect(runPython(generator, 'push')).toContain('записано значений: 3');
+    const colorsAfter = readFileSync(colors, 'utf8'), controlsAfter = readFileSync(controls, 'utf8');
+    expect(colorsAfter).toBe(colorsBefore.replace('<Color x:Key="ColorSeparator">#E5E5EA</Color>', '<Color x:Key="ColorSeparator">#DDDDE2</Color>'));
+    expect(controlsAfter).toBe(controlsBefore.replace('Color="#A0A0A6"', 'Color="#909096"'));
+    expect(readFileSync(path.join(temporary, 'Assets/Styles/Typography.axaml'), 'utf8')).toContain('<x:Double x:Key="FontSizeBase">13</x:Double>');
+    expect(runPython(generator, 'check')).toContain('актуальны');
+    // Неверное значение не пишется никуда.
+    json.resources.ColorBg.value = 'белый';
+    writeFileSync(tokensFile, JSON.stringify(json, null, 2) + '\n');
+    const failure = failureOf(generator, 'push');
+    expect(failure?.status).toBe(1);
+    expect(String(failure?.stderr)).toContain('ColorBg: цвет пишется как #RRGGBB');
+    expect(readFileSync(colors, 'utf8')).toBe(colorsAfter);
+  });
+});
+
+test('стили используют только объявленные переменные и не держат цвета мимо токенов', () => {
+  expect(runPython(path.join(mockup, 'scripts/check-vars.py'))).toContain('объявлены');
+  for (const file of ['styles/components', 'styles/screens'].flatMap(folder => readdirSync(path.join(mockup, folder)).map(name => path.join(folder, name)))) {
+    const text = readFileSync(path.join(mockup, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(text.match(/#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b/gi) || [], file).toEqual([]);
+  }
+});
+
+test('adopt принимает светлую тему макета в значения программы, AXAML меняет только push', () => {
+  tokenSandbox((temporary, generator) => {
+    const colors = path.join(temporary, 'Assets/Styles/Colors.axaml'), before = readFileSync(colors, 'utf8');
+    const read = () => JSON.parse(readFileSync(path.join(temporary, 'mockup/tokens/tokens.json'), 'utf8'));
+    const initial = read();
+    expect(initial.themes.light.ColorAccent).not.toBe(initial.resources.ColorAccent.value);
+    runPython(generator, 'adopt', 'ColorAccent');
+    const adopted = read();
+    expect(adopted.resources.ColorAccent.value).toBe(initial.themes.light.ColorAccent);
+    expect(adopted.resources.ColorSecondaryText.value).toBe(initial.resources.ColorSecondaryText.value);
+    expect(readFileSync(colors, 'utf8')).toBe(before);
+    expect(runPython(generator, 'push')).toContain('записано значений: 1');
+    expect(readFileSync(colors, 'utf8')).toBe(before.replace(/(<Color x:Key="ColorAccent">)[^<]+/, '$1' + initial.themes.light.ColorAccent));
+    expect(failureOf(generator, 'adopt', 'НетТакого')?.status).toBeGreaterThan(0);
+  });
+});
+
+const rgb = hex => `rgb(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(', ')})`;
+
+test('тема переключается кнопкой, цвета сцены берутся из tokens.json и запоминаются', async ({ page }) => {
+  await go(page);
+  const colorsOf = () => stage(page).evaluate(element => {
+    const color = (selector, name) => getComputedStyle(element.querySelector(selector))[name];
+    return [color('.sb-collection-pane', 'backgroundColor'), color('.sb-activity', 'backgroundColor'), color('.sb-screen-heading', 'color')];
+  });
+  // Принятый программой цвет (adopt) из темы уходит: тогда он равен значению программы.
+  const value = (theme, key) => rgb(tokens.themes[theme][key] ?? tokens.values[key]);
+  const expected = theme => [value(theme, 'ColorBg'), value(theme, 'ColorActivityBar'), rgb(tokens.mockupOnly[theme].heading)];
+  expect(await colorsOf()).toEqual(expected('light'));
+  await page.locator('#theme-toggle').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#theme-toggle')).toHaveAttribute('aria-checked', 'true');
+  expect(await colorsOf()).toEqual(expected('dark'));
+  // Без параметра в адресе открывается последняя выбранная тема.
+  for (const theme of ['dark', 'light']) {
+    if (theme === 'light') await page.locator('#theme-toggle').click();
+    await page.goto('about:blank'); await page.goto('/index.html'); await enter(page);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    expect(await colorsOf()).toEqual(expected(theme));
+  }
+});
+
+test('текст читается в обеих темах: контраст не ниже 4,5', async ({ page }) => {
+  const luminance = color => color.map(value => value / 255).map(value => value <= .03928 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+    .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+  for (const theme of ['light', 'dark']) for (const [view, selectors] of [
+    ['screen/calendar-year', ['.sb-extra-year-current', '.sb-extra-heat-1', '.sb-extra-year-weekend']],
+    ['screen/calendar-week', ['.sb-week-event', '.sb-week-heading .sb-weekend', '.sb-week-heading .sb-week-today']],
+    ['screen/tasks', ['.sb-quick-add', '.sb-task-people', '.sb-overdue']],
+  ]) {
+    await go(page, view, theme);
+    for (const selector of selectors) {
+      const [front, back] = await stage(page).locator(selector).first().evaluate(element => {
+        const parse = text => text.startsWith('color(srgb') ? text.match(/[\d.]+/g).map((value, index) => index < 3 ? value * 255 : +value) : text.match(/[\d.]+/g).map(Number);
+        const text = parse(getComputedStyle(element).color).slice(0, 3);
+        for (let node = element; node; node = node.parentElement) {
+          const background = parse(getComputedStyle(node).backgroundColor);
+          if (background.length === 3 || background[3] === 1) return [text, background.slice(0, 3)];
+        }
+      });
+      const [light, dark] = [luminance(front), luminance(back)].sort((a, b) => b - a);
+      expect((light + .05) / (dark + .05), `${theme} ${view} ${selector}`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
+test('компоненты главного окна: список, недоступная кнопка, ступени дерева', async ({ page }) => {
+  await go(page);
+  // ComboBox: своя геометрия шаблона, а не иконка IconChevronDown.
+  await expect(stage(page).locator('.sb-select-wrap .sb-combo-glyph').first()).toHaveAttribute('data-icon-resource', 'ComboBoxDropDownGlyph');
+  const pager = stage(page).locator('.sb-pager .sb-nav-button').first();
+  await expect(pager).toBeDisabled();
+  expect(await pager.evaluate(element => { const style = getComputedStyle(element); return [style.opacity, style.backgroundColor, style.color]; }))
+    .toEqual(['1', rgb(tokens.mockupOnly.light['disabled-face']), rgb(tokens.mockupOnly.light['disabled-label'])]);
+  // Каждый уровень дерева — на 18 правее: значок коллекции правее значка группы.
+  const lefts = await stage(page).evaluate(element => ['.sb-tree-db', '.sb-tree-group', '.sb-tree-collection'].map(selector =>
+    element.querySelector(selector + ' > svg').getBoundingClientRect().left));
+  const scale = await stage(page).evaluate(element => element.getBoundingClientRect().width / element.offsetWidth);
+  expect((lefts[1] - lefts[0]) / scale).toBeCloseTo(18, 0);
+  expect((lefts[2] - lefts[1]) / scale).toBeCloseTo(18, 0);
+});
+
+test('панели меняют ширину мышью и стрелками, двойной щелчок возвращает размер', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await go(page, 'screen/constructor-record'); await page.locator('#scale-picker').selectOption('1');
+  const width = selector => stage(page).locator(selector).evaluate(element => element.getBoundingClientRect().width);
+  const side = stage(page).locator('[data-split="side"]'), box = await side.boundingBox();
+  await page.mouse.move(box.x + 3, box.y + 200); await page.mouse.down(); await page.mouse.move(box.x - 37, box.y + 200, { steps: 4 }); await page.mouse.up();
+  expect(await width('.sb-sidebar')).toBeCloseTo(212, 0);
+  await expect(side).toHaveAttribute('aria-valuenow', '212');
+  // Размер живет при переходе между разделами и после перезагрузки.
+  await choose(page, 'screen/tasks'); expect(await width('.sb-sidebar')).toBeCloseTo(212, 0);
+  await page.reload(); await enter(page); await page.locator('#scale-picker').selectOption('1');
+  expect(await width('.sb-sidebar')).toBeCloseTo(212, 0);
+  await choose(page, 'screen/constructor-record');
+  const record = stage(page).locator('[data-split="record"]');
+  await record.focus(); await record.press('ArrowLeft');
+  expect(await width('.sb-record-pane')).toBeCloseTo(392, 0);
+  await record.dblclick(); expect(await width('.sb-record-pane')).toBeCloseTo(384, 0);
+  await stage(page).locator('[data-action="toggle-sidebar"]').click();
+  await expect(stage(page).locator('.sb-sidebar')).toBeHidden(); await expect(stage(page).locator('[data-split="side"]')).toBeHidden();
+});
+
+test('окно запуска закрывается само, кнопки рамки сворачивают и открывают окно', async ({ page }) => {
+  await page.goto('/index.html?theme=light');
+  const surface = page.locator('#surface');
+  await expect(surface).toHaveAttribute('data-state', 'loading');
+  const version = readFileSync(path.join(repository, 'SmartBase.csproj'), 'utf8').match(/<Version>([^<]+)<\/Version>/)[1];
+  await expect(page.locator('#splash')).toContainText('Версия ' + version);
+  await expect(surface).toHaveAttribute('data-state', 'open');
+  await page.locator('#window-min').click(); await expect(stage(page)).toBeHidden();
+  await page.locator('#window-open').click(); await expect(stage(page)).toBeVisible();
+  await page.locator('#window-max').click(); await expect(page.locator('.studio-bar')).toBeHidden();
+  await page.keyboard.press('Escape'); await expect(page.locator('.studio-bar')).toBeVisible();
+  // Значок окна — тот же 16 × 16, что в программе.
+  expect(await page.locator('#window-caption img').evaluate(image => image.naturalWidth)).toBe(16);
+});
+
+test('каталог находит экран по названию, листание идет по списку', async ({ page }) => {
+  await go(page); await page.keyboard.press('Control+k');
+  await page.locator('#filter').fill('водяной'); await page.locator('#matches button').last().click();
+  await expect(page.locator('#library')).toBeHidden();
+  await expect(page.locator('#view-title')).toContainText('одяной');
+  await choose(page, 'screen/constructor'); await page.locator('#next').click();
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-record');
+});
+
+test('меню столбца сортирует и отбирает строки таблицы', async ({ page }) => {
+  await go(page);
+  const visible = () => stage(page).locator('.sb-constructor-table tbody tr:not(.sb-add-row)').evaluateAll(rows => rows
+    .filter(row => row.getClientRects().length).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+    .map(row => row.querySelector('[data-cell="title"]').value));
+  const initial = await visible(); expect(initial.length).toBe(7);
+  const header = stage(page).locator('.sb-constructor-table .sb-column-heading').first();
+  const menu = page.locator('#column-menu'), done = menu.locator('[type="submit"]');
+  await header.click(); await menu.locator('[data-order="-1"]').click(); await done.click();
+  expect(await visible()).toEqual([...initial].sort((a, b) => b.localeCompare(a, 'ru')));
+  await header.click(); await menu.locator('input[type="search"]').fill('план'); await done.click();
+  expect(await visible()).toEqual(['План первого этапа']);
+  await expect(stage(page).locator('.sb-pager')).toContainText('1 – 1 из 7');
+});
+
+test('подписи недели и описания расширений — как в программе', async ({ page }) => {
+  await go(page, 'screen/calendar-week');
+  await expect(stage(page).locator('.sb-week-heading > div').nth(1)).toHaveText('Пн 30');
+  await expect(stage(page).locator('.sb-screen-heading')).toHaveText('30 нояб. – 6 дек. 2026');
+  await choose(page, 'screen/extensions-docscollection');
+  const text = stage(page).locator('.sb-markdown');
+  await expect(text.locator('table tr')).toHaveCount(5);
+  // Перенос внутри пункта не рвет список: нумерация одна.
+  await expect(text.locator('ol').first().locator('li')).toHaveCount(5);
+  await choose(page, 'screen/settings-guide');
+  await expect(stage(page).locator('blockquote').first()).toContainText('Данные одни, представления разные.');
+});
+
+test('пипетка в каталоге меняет цвет своей темы', async ({ page }) => {
+  await go(page, 'foundation/colors');
+  const before = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim());
+  await root(page).locator('[data-color-token="ColorAccent"][data-color-theme="dark"]').fill('#aa5500');
+  const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim());
+  expect(await accent()).toBe(before);
+  await page.locator('#theme-toggle').click(); expect(await accent()).toBe('#aa5500');
 });
 
 test('формы связаны с существующими вызовами UI, неиспользуемого окна записи нет', () => {
@@ -104,7 +320,7 @@ for (const module of modules) {
   });
 }
 
-test('окно 1331×813, колонки 48+1+220 и навбар 56 не заменены произвольной сеткой', async ({ page }) => {
+test('окно 1331×813, значки 50, дерево 252, зазоры 6 и навбар 56', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1100 });
   await go(page);
   await page.locator('#scale-picker').selectOption('1');
@@ -118,9 +334,9 @@ test('окно 1331×813, колонки 48+1+220 и навбар 56 не зам
       main: box('.sb-main'), navbar: box('.sb-screen-navbar'), fontSize: getComputedStyle(element).fontSize };
   });
   expect(actual.width).toBeCloseTo(1331, 0); expect(actual.height).toBeCloseTo(813, 0);
-  expect(actual.activity.width).toBeCloseTo(48, 0);
-  expect(actual.sidebar.x).toBeCloseTo(49, 0); expect(actual.sidebar.width).toBeCloseTo(220, 0);
-  expect(actual.main.x).toBeCloseTo(269, 0); expect(actual.main.y).toBeCloseTo(0, 0);
+  expect(actual.activity.x).toBeCloseTo(6, 0); expect(actual.activity.width).toBeCloseTo(50, 0);
+  expect(actual.sidebar.x).toBeCloseTo(56, 0); expect(actual.sidebar.width).toBeCloseTo(252, 0);
+  expect(actual.main.x).toBeCloseTo(314, 0); expect(actual.main.y).toBeCloseTo(6, 0);
   expect(actual.navbar.height).toBeCloseTo(56, 0); expect(actual.fontSize).toBe('12px');
 });
 
@@ -294,7 +510,7 @@ test('водяной знак принимает нули и отрицател�
 
 test('модальная форма удерживает фокус, Escape возвращает его кнопке экрана', async ({ page }) => {
   await go(page); const trigger = stage(page).locator('button[data-dialog]').first(); await expect(trigger).toBeVisible(); await trigger.click();
-  const modal = page.locator('#modal-layer [role="dialog"]'); await expect(modal).toBeVisible(); await noRaster(modal);
+  const modal = page.locator('#modal-layer [role="dialog"]'); await expect(modal).toBeVisible(); await noRaster(modal.locator('.sb-dialog'));
   for (const key of ['Tab', 'Shift+Tab']) for (let index = 0; index < 10; index++) {
     await page.keyboard.press(key); expect(await modal.evaluate(element => element.contains(document.activeElement))).toBe(true);
   }
@@ -328,7 +544,7 @@ test('самостоятельный HTML работает без HTTP и сох
     const requests = []; page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
     // Политика управляемого Chromium блокирует file://; тот же HTML разбирается
     // браузером с about:blank при полностью отключенной сети.
-    await context.setOffline(true); await page.goto('about:blank#/screen/constructor'); await page.setContent(readFileSync(output, 'utf8'));
+    await context.setOffline(true); await page.goto('about:blank#/screen/constructor'); await page.setContent(readFileSync(output, 'utf8')); await enter(page);
     await expect(stage(page)).toBeVisible(); await expect(page.locator('script[src],link[rel="stylesheet"]')).toHaveCount(0); await noRaster(stage(page));
     const cell = stage(page).locator('input[data-cell="title"][data-id="1"]'); await cell.dblclick(); await cell.fill('Правка автономного макета');
     await expect(cell).toHaveValue('Правка автономного макета'); await choose(page, 'dialog/collection-edit');
@@ -345,7 +561,7 @@ test('Сохранить HTML включает текущий экран и CSS,
     const pending = page.waitForEvent('download'); await page.locator('#export-prototype').click(); const download = await pending;
     const output = path.join(directory, 'Export.html'); await download.saveAs(output);
     const requests = []; page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
-    await context.setOffline(true); await page.goto('about:blank'); await page.setContent(readFileSync(output, 'utf8'));
+    await context.setOffline(true); await page.goto('about:blank'); await page.setContent(readFileSync(output, 'utf8')); await enter(page);
     await expect(page.locator('body')).toHaveAttribute('data-initial-view', 'dialog/collection-edit');
     await expect(page.locator('#view-picker')).toHaveValue('dialog/collection-edit'); await expect(dialog(page)).toHaveCSS('background-color', 'rgb(231, 239, 253)');
     await expect(page.locator('script[src],link[rel="stylesheet"]')).toHaveCount(0); await noRaster(dialog(page));
@@ -373,7 +589,7 @@ test('экспорт сохраняет обычные правки и нули,
     expect(html.includes(password), 'Пароль не должен попадать в сохраненный HTML').toBe(false);
     expect(html.includes(watermark), 'Свободный текст PDF не должен попадать в сохраненный HTML').toBe(false);
     const requests = []; page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
-    await context.setOffline(true); await page.goto('about:blank'); await page.setContent(html);
+    await context.setOffline(true); await page.goto('about:blank'); await page.setContent(html); await enter(page);
     await expect(control(page, 'NameBox')).toHaveValue(title);
     const edits = await page.locator('#prototype-edits').textContent();
     const fields = Object.values(JSON.parse(edits)).flat();

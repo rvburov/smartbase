@@ -273,21 +273,21 @@ dotnet run -c Release --project Tests/MultiProcess -- <режим>    # мног
 PostgreSQL (до 1000 сессий), критерии успеха и ограничения стенда —
 [concurrency.md](docs/developer/testing/concurrency.md).
 
-### Редактируемый макет интерфейса
+### Система дизайна и макет интерфейса
 
-Отдельный [HTML/CSS-макет](mockup/README.md) воспроизводит действующие экраны, окна,
-кнопки, поля и ресурсы оформления. Его элементы можно редактировать до переноса
-согласованных изменений в основной код. Самостоятельный файл из корня репозитория:
+[mockup/](mockup/README.md) — система дизайна и редактируемый HTML/CSS-макет действующих
+экранов и окон. Дизайн меняется сначала в макете: токены в `mockup/tokens/tokens.json` и
+общие компоненты в `mockup/styles/components/`. Значения токенов переносятся в ресурсы
+программы командой `python3 mockup/scripts/sync-tokens.py push`. Новая светлая и темная темы
+пока живут в макете. Самостоятельный файл из корня репозитория:
 
 ```bash
 python3 mockup/scripts/package-preview.py --output artifacts/mockup/SmartBase-html-mockup.html
 ```
 
-Откройте полученный HTML в браузере. CSS и JavaScript включены в файл, .NET и сервер
-для его просмотра не нужны. Редактор CSS и сохранение вариантов находятся вне области
-приложения. Макет использует вымышленные данные и не меняет рабочие базы и настройки.
-Источник ресурсов, проверка реальных мест вызова и границы соответствия Windows — в
-[описании макета](docs/developer/ui/design-system.md).
+Откройте полученный HTML в браузере: .NET и сервер не нужны. Макет использует вымышленные
+данные и не меняет рабочие базы и настройки. Устройство — в
+[описании системы дизайна](docs/developer/ui/design-system.md).
 
 ### Сборка готового бинарника для раздачи
 
@@ -459,7 +459,7 @@ SmartBase/
 ├── Tests/                      # Unit, Integration (xUnit), Extensions/* + ExtensionsShared
 │                               #   плюс Benchmarks, DbGenerator, MultiProcess и стенды без экрана
 │                               #   (GridProto, RecordPage, Sections…, см. Tests/README.md)
-├── mockup/                      # Редактируемый HTML/CSS-макет, исходные токены, упаковка в HTML
+├── mockup/                      # Система дизайна: токены, компоненты, HTML/CSS-макет
 │
 ├── docs/                       # developer/ (architecture, features, ui, guides, testing, qa-checklists), user/, ROADMAP (см. docs/README.md)
 │   └── assets/                 # Картинки документации: баннер README (светлый и темный)

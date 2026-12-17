@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { esc } from './ui.js';
+import { esc, comboGlyph } from './ui.js';
 import { tokens } from './tokens.js';
 
 // Формы перенесены из AXAML, переключения и доступность — из соседних .axaml.cs.
@@ -25,7 +25,7 @@ const panelAttributes = name => name ? ` data-panel="${name}"${['FolderPanel', '
 const input = (id, name, placeholder = '', attributes = '') => `<input class="ew-input" id="${cid(id, name)}" name="${name}" data-control="${name}" placeholder="${esc(placeholder)}" ${attributes}>`;
 const field = (id, name, title, placeholder = '', attributes = '', panel = '') => `<div class="ew-field"${panelAttributes(panel)}><label for="${cid(id, name)}">${esc(title)}</label>${input(id, name, placeholder, attributes)}</div>`;
 const picker = (id, name, title, { folder = false, readonly = false, ellipsis = true, panel = '', buttonName = name.replace('Box', 'Btn') } = {}) => `<div class="ew-field"${panelAttributes(panel)}><label for="${cid(id, name)}" data-label="${name}">${esc(title)}</label><div class="ew-picker">${input(id, name, folder ? 'Папка не выбрана' : 'Файл не выбран', readonly ? 'readonly' : '')}<button type="button" class="ew-button" data-action="ew-browse" data-control="${buttonName}" data-target="${name}" data-folder="${folder}">Обзор${ellipsis ? '…' : ''}</button></div></div>`;
-const select = (id, name, title, items, attributes = '', panel = '') => `<div class="ew-field"${panelAttributes(panel)}><label for="${cid(id, name)}">${esc(title)}</label><span class="ew-select"><select id="${cid(id, name)}" name="${name}" data-control="${name}" ${attributes}>${items.map((label, index) => `<option value="${index}">${esc(label)}</option>`).join('')}</select>${icon('IconChevronDown', 12)}</span></div>`;
+const select = (id, name, title, items, attributes = '', panel = '') => `<div class="ew-field"${panelAttributes(panel)}><label for="${cid(id, name)}">${esc(title)}</label><span class="ew-select"><select id="${cid(id, name)}" name="${name}" data-control="${name}" ${attributes}>${items.map((label, index) => `<option value="${index}">${esc(label)}</option>`).join('')}</select>${comboGlyph()}</span></div>`;
 const check = (name, title, checked = false, attributes = '', panel = '') => `<label class="ew-check"${panelAttributes(panel)}><input type="checkbox" name="${name}" data-control="${name}"${checked ? ' checked' : ''} ${attributes}><span>${esc(title)}</span></label>`;
 const recursive = checked => check('RecursiveCheck', 'Рекурсивный поиск (включая все подпапки)', checked);
 const status = initial => `<div class="ew-status" data-control="StatusText" role="status" aria-live="polite">${esc(initial)}</div>`;

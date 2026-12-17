@@ -100,7 +100,8 @@ export const icons = {
   "IconScrollUp": "M2 6 L8 2 L14 6",
   "IconScrollDown": "M2 2 L8 6 L14 2",
   "IconScrollLeft": "M6 2 L2 8 L6 14",
-  "IconScrollRight": "M2 2 L6 8 L2 14"
+  "IconScrollRight": "M2 2 L6 8 L2 14",
+  "ComboBoxDropDownGlyph": "M1939 486L2029 576L1024 1581L19 576L109 486L1024 1401L1939 486Z"
 };
 export const iconMetrics = {
   "IconPanelOpen": {
@@ -650,6 +651,11 @@ export const iconMetrics = {
     "aspectRatio": 2.0,
     "strokeWidth": "2",
     "usageSource": "Assets/Styles/Controls.axaml"
+  },
+  "ComboBoxDropDownGlyph": {
+    "viewBox": "0 0 24 24",
+    "fillRule": "evenodd",
+    "filled": false
   }
 };
 export const iconAliases = {
@@ -1017,6 +1023,9 @@ export const iconAliases = {
   "ScrollRight": "IconScrollRight",
   "scrollRight": "IconScrollRight",
   "scroll-right": "IconScrollRight",
+  "ComboBoxDropDownGlyph": "ComboBoxDropDownGlyph",
+  "comboBoxDropDownGlyph": "ComboBoxDropDownGlyph",
+  "combo-box-drop-down-glyph": "ComboBoxDropDownGlyph",
   "table": "IconCollection",
   "document": "IconFileText",
   "file": "IconFileText",

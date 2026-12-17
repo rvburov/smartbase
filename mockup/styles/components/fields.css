@@ -1,0 +1,89 @@
+/* Поля: выпадающий список (ComboBox), поле ввода, поиск.
+   Программа: Assets/Styles/ComboBoxTheme.axaml, Controls/Widgets/SearchInput.axaml.
+   Слой: компонент — переиспользуется разделами и окнами.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+.sb-stage .sb-select-wrap {
+  position:relative;
+  display:inline-flex;
+  height:var(--control-height);
+  min-width:0;
+  flex-shrink:0;
+  vertical-align:middle;
+}
+
+.sb-stage .sb-screen-select {
+  appearance:none;
+  width:100%;
+  min-width:0;
+  height:var(--control-height);
+  border:1px solid var(--control-line);
+  border-radius:var(--radius-base);
+  background:var(--field);
+  color:var(--text);
+  padding:0 30px 0 10px;
+  outline:none;
+  font-weight:400;
+}
+
+.sb-stage .sb-screen-select:hover,
+.sb-stage .sb-screen-select:focus {
+  border-color:var(--accent);
+}
+
+/* Шеврон ComboBox: PathIcon 12×12, отступ справа 10, цвет Fluent ComboBoxDropDownGlyphForeground. */
+.sb-stage .sb-select-wrap > svg {
+  position:absolute;
+  right:10px;
+  top:9px;
+  pointer-events:none;
+  color:var(--combo-glyph);
+}
+
+.sb-stage .sb-screen-input {
+  min-width:0;
+  height:var(--control-height);
+  border:1px solid var(--control-line);
+  border-radius:var(--radius-base);
+  padding:0 10px;
+  color:var(--text);
+  background:var(--field);
+  outline:none;
+}
+
+.sb-stage .sb-screen-input:focus {
+  border-color:var(--accent);
+}
+
+.sb-stage .sb-screen-search {
+  display:flex;
+  gap:6px;
+  align-items:center;
+  width:200px;
+  height:var(--control-height);
+  border:1px solid var(--control-line);
+  border-radius:16px;
+  padding:0 10px;
+  background:var(--field);
+  color:var(--muted);
+}
+
+.sb-stage .sb-screen-search input {
+  border:0;
+  padding:0;
+  min-width:0;
+  width:100%;
+  height:26px;
+  color:var(--text);
+  outline:none;
+  background:transparent;
+}
+
+.sb-stage .sb-screen-search:focus-within {
+  border-color:var(--accent);
+}
+
+.sb-stage .sb-screen-search input::placeholder {
+  color:var(--muted);
+  opacity:1;
+}

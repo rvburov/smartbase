@@ -1,0 +1,163 @@
+/* Сцена главного окна: клиентская область MainWindow 1331 × 813, панель разделов 48,
+   разделитель 1, сайдбар 220, рабочая область.
+   Программа: Views/MainWindow.axaml, Controls/Components/ActivityBar.axaml.
+   Слой: компонент. Цвета и размеры — через переменные tokens.css. */
+
+/* Клиентская область MainWindow.axaml: 48 | separator 1 | sidebar 220 | content *. */
+
+.sb-stage {
+  width: 1331px;
+  height: 813px;
+  position: relative;
+  display: grid;
+  grid-template-columns: 48px 1px var(--prototype-sidebar-width,220px) minmax(0,1fr);
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 var(--font-size-base)/17px var(--font-base);
+  isolation: isolate;
+}
+
+.sb-stage::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  z-index: 4;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.sb-stage.sidebar-hidden {
+  grid-template-columns: 48px 1px 0 minmax(0,1fr);
+}
+
+.sb-stage.sidebar-hidden > .sb-sidebar {
+  visibility: hidden;
+}
+
+.sb-stage button,
+.sb-stage input,
+.sb-stage select,
+.sb-stage textarea,
+.sb-dialog button,
+.sb-dialog input,
+.sb-dialog select,
+.sb-dialog textarea {
+  font-family: var(--font-base);
+  font-size: var(--font-size-base);
+  color: var(--text);
+}
+
+.sb-stage ::selection,
+.sb-dialog ::selection {
+  background: var(--color-text-selection);
+  color: var(--selected-text);
+}
+
+.sb-activity {
+  grid-column: 1;
+  height: 100%;
+  background: var(--color-activity-bar);
+  position: relative;
+  color: var(--muted);
+}
+
+.sb-activity-top {
+  position: absolute;
+  top: 12px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sb-activity-rule {
+  height: 1px;
+  flex-shrink: 0;
+  margin: 4px 0;
+  background: var(--border);
+}
+
+.sb-activity-bottom {
+  position: absolute;
+  bottom: 12px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sb-stage .sb-activity-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-medium);
+  color: var(--icon-tint,var(--muted));
+  background: transparent;
+}
+
+.sb-stage .sb-activity-button.active {
+  color: var(--icon-tint,var(--accent));
+  background: var(--hover);
+  position: relative;
+}
+
+.sb-stage .sb-activity-button:hover {
+  color: var(--icon-tint,var(--accent));
+  background: var(--hover);
+}
+
+.sb-stage .sb-activity-button:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.sb-divider {
+  grid-column: 2;
+  background: var(--border);
+  height: 100%;
+}
+
+.sb-sidebar {
+  grid-column: 3;
+  min-width: 0;
+  height: 100%;
+  position: relative;
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+.sb-main {
+  grid-column: 4;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+  background: var(--bg);
+}
+
+/* Значки разделов различаются цветом; настройки остаются серыми. */
+.sb-stage .sb-activity-button[data-module=calendar] { --icon-tint: var(--warning); }
+.sb-stage .sb-activity-button[data-module=tasks] { --icon-tint: var(--success); }
+.sb-stage .sb-activity-button[data-module=constructor] { --icon-tint: var(--link); }
+.sb-stage .sb-activity-button[data-module=extensions] { --icon-tint: var(--violet); }
+.sb-stage .sb-activity-button[data-module=profile] { --icon-tint: var(--cyan); }
+
+.sb-stage .sb-activity-button.active::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  width: 3px;
+  height: 23px;
+  border-radius: 0 4px 4px 0;
+  background: var(--accent);
+}

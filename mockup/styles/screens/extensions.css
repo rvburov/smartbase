@@ -1,0 +1,12 @@
+/* Расширения.
+   Программа: Views/Extensions/.
+   Слой: раздел — только своя разметка, общее берется из components/.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+/* AppMarkdown: исходные инструкции расширений. */
+
+.sb-stage .sb-extension-scroll {
+  min-height:0;
+  flex:1;
+  overflow:auto;
+}

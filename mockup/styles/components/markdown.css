@@ -1,0 +1,173 @@
+/* Текст Markdown: описание записи, инструкции.
+   Программа: Controls/Markup/.
+   Слой: компонент — переиспользуется разделами и окнами.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+.sb-stage .sb-markdown-editor {
+  display:block;
+  margin:16px;
+  padding:0;
+  flex:1;
+  min-height:0;
+  resize:none;
+  border:0;
+  outline:none;
+  background:transparent;
+  color:var(--text);
+  line-height:1.5;
+  font-family:var(--font-base,'Helvetica Neue',Arial,sans-serif)!important;
+}
+
+.sb-stage .sb-extension-markdown {
+  margin:16px 16px 32px;
+}
+
+.sb-stage .sb-markdown {
+  color:var(--text);
+  font-size:var(--font-size-base,12px);
+  line-height:1.35;
+  overflow-wrap:break-word;
+}
+
+.sb-stage .sb-markdown h1 {
+  font-size:var(--font-size-large,20px);
+  line-height:1.35;
+  font-weight:600;
+  margin:0 0 16.2px;
+  color:var(--heading);
+}
+
+.sb-stage .sb-markdown h2 {
+  font-size:var(--font-size-medium,16px);
+  line-height:1.35;
+  font-weight:600;
+  margin:16.2px 0;
+  color:var(--heading);
+}
+
+.sb-stage .sb-markdown h3 {
+  font-size:var(--font-size-h3,14px);
+  line-height:1.35;
+  font-weight:600;
+  margin:16.2px 0;
+  color:inherit;
+}
+
+.sb-stage .sb-markdown h4,
+.sb-stage .sb-markdown h5,
+.sb-stage .sb-markdown h6 {
+  font-size:var(--font-size-base,12px);
+  line-height:1.35;
+  font-weight:600;
+  margin:16.2px 0;
+}
+
+.sb-stage .sb-markdown p {
+  margin:0 0 16.2px;
+}
+
+.sb-stage .sb-markdown ul,
+.sb-stage .sb-markdown ol {
+  margin:0 0 16.2px;
+  padding-left:24px;
+}
+
+.sb-stage .sb-markdown li {
+  margin:0 0 3px;
+  padding-left:0;
+}
+
+.sb-stage .sb-markdown strong {
+  font-weight:600;
+}
+
+.sb-stage .sb-markdown code {
+  font-family:var(--font-mono,monospace);
+  font-size:var(--font-size-mono,11px);
+  background:var(--surface-2);
+  padding:1px 3px;
+  border-radius:3px;
+  color:var(--code);
+}
+
+.sb-stage .sb-markdown pre {
+  overflow:auto;
+  padding:10px;
+  background:var(--surface-2);
+  border:1px solid var(--border);
+  border-radius:var(--radius-base);
+}
+
+.sb-stage .sb-markdown pre code {
+  padding:0;
+}
+
+.sb-stage .sb-markdown hr {
+  border:0;
+  border-top:1px solid var(--border);
+  margin:16px 0;
+}
+
+.sb-stage .sb-markdown table {
+  width:100%;
+  margin:16.2px 0;
+  border-collapse:collapse;
+}
+
+.sb-stage .sb-markdown :is(th,td) {
+  padding:6px 10px;
+  border-bottom:1px solid var(--border);
+  text-align:left;
+  font-weight:400;
+}
+
+.sb-stage .sb-markdown th { color:var(--muted); }
+
+/* Подсветка Markdown и CSS (js/studio/syntax.js): слой под прозрачным текстом поля.
+   Правка, выделение и буфер обмена остаются у textarea. */
+.syntax-area { display:contents; }
+.syntax-layer { display:none; }
+
+@media (forced-colors:none) {
+  .syntax-area {
+    --syntax-padding:0;
+    --syntax-font:var(--font-size-base)/1.5 var(--font-base);
+    display:block;
+    position:relative;
+    min-height:0;
+    min-width:0;
+    flex:1;
+  }
+  .syntax-markdown { margin:16px; }
+  .syntax-area :is(.syntax-layer,textarea,.sb-markdown-editor) {
+    display:block;
+    position:absolute;
+    inset:0;
+    width:100%;
+    height:100%;
+    min-height:0;
+    margin:0;
+    padding:var(--syntax-padding);
+    border:0;
+    outline:0;
+    background:transparent;
+    font:var(--syntax-font)!important;
+    font-variant-ligatures:none;
+    white-space:pre-wrap;
+    overflow-wrap:break-word;
+    tab-size:2;
+    caret-color:var(--accent);
+  }
+  .sb-stage .syntax-area .sb-markdown-editor,
+  .syntax-area textarea { color:transparent; }
+  .syntax-area .syntax-layer { color:var(--text); user-select:none; pointer-events:none; overflow:hidden; }
+  .syntax-layer::after { content:"\200b"; }
+  .syntax-area textarea::placeholder { color:var(--muted); opacity:1; }
+  .syntax-area textarea::selection { color:transparent; background:var(--syntax-selection); }
+  .syntax-layer .token-blue { color:var(--link); }
+  .syntax-layer .token-violet { color:var(--violet); }
+  .syntax-layer .token-green { color:var(--green); }
+  .syntax-layer .token-cyan { color:var(--cyan); }
+  .syntax-layer .token-sand { color:var(--warning); }
+  .syntax-layer .token-muted { color:var(--muted); }
+}

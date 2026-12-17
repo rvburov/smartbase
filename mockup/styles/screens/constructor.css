@@ -1,0 +1,335 @@
+/* Конструктор: таблица коллекции, подвал с листанием.
+   Программа: Views/ConstructorDb/ConstructorControllerView.axaml, Controls/DrawnGrid/, Controls/Components/Footer/FooterConstructor.axaml.
+   Слой: раздел — только своя разметка, общее берется из components/.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+/* Конструктор: Navbar56 / Grid* / Footer56. */
+
+.sb-stage .sb-constructor-screen {
+  flex-direction:row;
+}
+
+.sb-stage .sb-collection-pane {
+  min-width:0;
+  min-height:0;
+  flex:1;
+  display:flex;
+  flex-direction:column;
+}
+
+.sb-stage .sb-collection-content {
+  flex:1;
+  min-height:0;
+  overflow:hidden;
+  display:flex;
+}
+
+.sb-stage .sb-constructor-table-scroll {
+  flex:1;
+  min-width:0;
+  overflow:auto;
+}
+
+.sb-stage .sb-constructor-table {
+  table-layout:fixed;
+  border-collapse:separate;
+  border-spacing:0;
+  width:1476px;
+  font-size:var(--font-size-base,12px);
+  color:var(--text);
+}
+
+.sb-stage .sb-constructor-table th {
+  height:36px;
+  padding:0;
+  background:var(--surface-3);
+  font-weight:400;
+  border-right:1px solid var(--border);
+  border-bottom:1px solid var(--border);
+  position:sticky;
+  top:0;
+  z-index:1;
+  text-align:left;
+}
+
+.sb-stage .sb-column-heading {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  width:100%;
+  height:35px;
+  margin:0;
+  padding:0 7px;
+  border:0;
+  border-radius:0;
+  background:transparent;
+  color:var(--muted);
+  text-align:left;
+}
+
+.sb-stage .sb-column-heading:hover {
+  background:var(--hover);
+}
+
+.sb-stage .sb-column-heading > span {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  flex:1;
+}
+
+.sb-stage .sb-column-heading > svg {
+  flex-shrink:0;
+}
+
+.sb-stage .sb-primary-column > svg:first-child {
+  color:var(--link);
+}
+
+.sb-stage .sb-constructor-table td {
+  height:37px;
+  padding:0;
+  border-right:1px solid var(--border);
+  border-bottom:1px solid var(--border);
+  overflow:hidden;
+  white-space:nowrap;
+}
+
+.sb-stage .sb-number-cell {
+  text-align:center!important;
+  color:var(--muted);
+  background:var(--surface-3);
+}
+
+.sb-stage .sb-number-cell button,
+.sb-stage .sb-add-row td:first-child button {
+  width:100%;
+  height:36px;
+  padding:0;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  border:0;
+  border-radius:0;
+  background:transparent;
+  color:var(--muted);
+}
+
+.sb-stage .sb-number-cell button:hover,
+.sb-stage .sb-add-row td:first-child button:hover {
+  color:var(--accent);
+  background:var(--accent-soft);
+}
+
+.sb-stage .sb-cell-input {
+  width:100%;
+  height:36px;
+  padding:0 6px;
+  border:1px solid transparent;
+  border-radius:0;
+  outline:none;
+  background:transparent;
+  color:var(--text);
+  text-overflow:ellipsis;
+  font-weight:400;
+  cursor:default;
+}
+
+.sb-stage .sb-cell-input:focus {
+  border-color:var(--accent);
+}
+
+.sb-stage .sb-cell-input:not([readonly]) {
+  cursor:text;
+  background:var(--field);
+}
+
+.sb-stage .sb-number-value input {
+  text-align:right;
+}
+
+.sb-stage .sb-file-cell {
+  display:flex;
+  align-items:center;
+  width:100%;
+  height:36px;
+  padding:0 6px;
+  gap:6px;
+  border:0;
+  border-radius:0;
+  background:transparent;
+  text-align:left;
+}
+
+.sb-stage .sb-file-cell span {
+  min-width:0;
+  flex:1;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+.sb-stage .sb-file-cell svg {
+  flex-shrink:0;
+  color:var(--muted);
+}
+
+.sb-stage .sb-file-link {
+  color:var(--link);
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+
+.sb-stage .sb-empty-file {
+  color:var(--muted);
+}
+
+.sb-stage .sb-add-row {
+  background:var(--bg);
+}
+
+.sb-stage .sb-constructor-footer {
+  height:56px;
+  flex:0 0 56px;
+  border-top:1px solid var(--border);
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  padding:0 16px;
+}
+
+.sb-stage .sb-pager {
+  display:flex;
+  align-items:center;
+  gap:2px;
+  margin-right:8px;
+}
+
+.sb-stage .sb-pager > span {
+  color:var(--muted);
+  font-size:var(--font-size-small,10px);
+  margin:0 8px;
+}
+
+.sb-stage .sb-constructor-list {
+  width:100%;
+  min-height:0;
+  overflow:auto;
+}
+
+.sb-stage .sb-constructor-list-row {
+  width:100%;
+  height:38px;
+  display:flex;
+  gap:8px;
+  align-items:center;
+  padding:0 12px;
+  border:0;
+  border-bottom:1px solid var(--border);
+  border-radius:0;
+  text-align:left;
+  background:transparent;
+}
+
+.sb-stage .sb-constructor-list-row > span:first-child {
+  flex:1;
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+.sb-stage .sb-constructor-list-add {
+  height:38px;
+  width:100%;
+  padding:0 12px;
+  text-align:left;
+  border:0;
+  border-bottom:1px solid var(--border);
+  border-radius:0;
+  background:transparent;
+  color:var(--muted);
+}
+
+.sb-stage .sb-constructor-table tbody tr:hover:not(.sb-add-row) { background:var(--hover); }
+
+.sb-stage .sb-constructor-table tr:focus-within > td:first-child {
+  color:var(--accent);
+  background:var(--accent-soft);
+}
+
+/* Запись, открытая в карточке справа. */
+.sb-stage .sb-record-open .sb-current-record { background:var(--accent-soft); }
+.sb-stage .sb-record-open .sb-current-record .sb-number-cell { box-shadow:inset 2px 0 var(--accent); }
+.sb-stage .sb-record-open .sb-current-record .sb-number-cell button { color:var(--link); }
+
+/* Сортировка и отбор (js/studio/table-menu.js): порядок строк меняет order, ключи полей прежние. */
+.sb-stage .sb-constructor-table .sb-column-heading:is([aria-expanded=true],.filtered) {
+  color:var(--accent);
+  background:var(--accent-soft);
+}
+.sb-stage .sb-constructor-table.ordered { display:block; }
+.sb-constructor-table.ordered thead { display:block; position:sticky; top:0; z-index:2; }
+.sb-constructor-table.ordered tbody { display:flex; flex-direction:column; }
+.sb-constructor-table.ordered tr { display:grid; }
+.sb-constructor-table.ordered th:first-child { line-height:35px; }
+.sb-constructor-table.ordered .sb-add-row { order:999999; }
+
+/* Меню столбца открывается вне сцены, поэтому селекторы по id. */
+#column-menu {
+  position:fixed;
+  z-index:24;
+  width:258px;
+  max-width:calc(100vw - 16px);
+  padding:8px;
+  border:1px solid var(--border-strong);
+  border-radius:var(--radius-medium);
+  background:var(--surface-2);
+  color:var(--text);
+  box-shadow:0 6px 22px var(--shadow-popup);
+  font:var(--font-size-base)/1.4 var(--font-base);
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  overflow:auto;
+}
+#column-menu button {
+  height:30px;
+  min-height:30px;
+  padding:0 9px;
+  border:0;
+  border-radius:var(--radius-base);
+  background:transparent;
+  color:inherit;
+  text-align:left;
+}
+#column-menu :is(button:hover,button[aria-pressed=true]) { background:var(--hover); color:var(--accent); }
+#column-menu :is(input[type=search],fieldset) {
+  width:100%;
+  min-width:0;
+  min-height:30px;
+  margin:5px 0 0;
+  padding:6px 8px;
+  border:1px solid var(--control-line);
+  border-radius:var(--radius-base);
+  outline:none;
+  background:var(--field);
+  color:var(--text);
+}
+#column-menu input[type=search]:focus { border-color:var(--accent); }
+#column-menu fieldset { max-height:222px; overflow:auto; flex-shrink:0; }
+#column-menu label { display:flex; gap:7px; align-items:center; padding:3px 0; min-height:24px; cursor:pointer; }
+#column-menu label:first-child { border-bottom:1px solid var(--border); margin-bottom:3px; padding-bottom:6px; }
+#column-menu label span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#column-menu label small { color:var(--muted); }
+#column-menu input[type=checkbox] { width:15px; height:15px; margin:0; accent-color:var(--accent); }
+#column-menu button[type=submit] {
+  width:110px;
+  margin-top:5px;
+  align-self:flex-end;
+  text-align:center;
+  color:var(--on-accent-fill);
+  background:var(--accent-fill);
+}
+#column-menu button[type=submit]:hover { background:var(--accent-fill-hover); color:var(--on-accent-fill); }

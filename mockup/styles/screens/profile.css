@@ -1,0 +1,177 @@
+/* Профиль и служебные таблицы.
+   Программа: Views/Profile/.
+   Слой: раздел — только своя разметка, общее берется из components/.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+/* ProfileView: те же SettingRows, служебная таблица и SecretsInventory. */
+
+.sb-stage .sb-profile-content {
+  flex:1;
+  min-height:0;
+  overflow:auto;
+}
+
+.sb-stage .sb-profile-settings {
+  margin:0 16px 32px;
+}
+
+.sb-stage .sb-profile-setting-row {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:16px 0;
+  border-bottom:1px solid var(--border);
+  min-height:63px;
+}
+
+.sb-stage .sb-profile-setting-copy {
+  flex:1;
+  min-width:0;
+  margin-right:32px;
+}
+
+.sb-stage .sb-profile-setting-title {
+  font-size:var(--font-size-base,12px);
+  line-height:16px;
+  font-weight:400;
+}
+
+.sb-stage .sb-profile-setting-desc,
+.sb-stage .sb-profile-setting-state {
+  color:var(--muted);
+  font-size:var(--font-size-small,10px);
+  line-height:13.5px;
+  margin-top:4px;
+}
+
+.sb-stage .sb-profile-setting-control {
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  gap:10px;
+  flex-shrink:0;
+}
+
+.sb-stage .sb-profile-input {
+  width:240px;
+}
+
+.sb-stage .sb-machine-value {
+  display:flex;
+  flex-direction:column;
+  align-items:flex-end;
+  gap:4px;
+}
+
+.sb-stage .sb-machine-value small {
+  font-size:var(--font-size-small,10px);
+  color:var(--muted);
+}
+
+.sb-stage .sb-secret-row {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  padding:16px 0;
+  border-bottom:1px solid var(--border);
+}
+
+.sb-stage .sb-secret-row > div:nth-child(2) {
+  min-width:0;
+  flex:1;
+}
+
+.sb-stage .sb-secret-row .sb-profile-setting-desc {
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+.sb-stage .sb-secret-icon {
+  flex-shrink:0;
+  color:var(--muted);
+}
+
+.sb-stage .sb-secret-actions {
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+
+.sb-stage .sb-service-table-scroll {
+  position:relative;
+  min-height:0;
+  height:100%;
+  overflow:auto;
+}
+
+.sb-stage .sb-service-table {
+  width:100%;
+  min-width:660px;
+  border-collapse:separate;
+  border-spacing:0;
+  table-layout:fixed;
+  font-size:var(--font-size-base,12px);
+}
+
+.sb-stage .sb-service-table th {
+  position:sticky;
+  top:0;
+  z-index:1;
+  height:36px;
+  padding:0 7px;
+  background:var(--surface-3);
+  color:var(--muted);
+  font-weight:400;
+  border-right:1px solid var(--border);
+  border-bottom:1px solid var(--border);
+  text-align:left;
+  white-space:nowrap;
+}
+
+.sb-stage .sb-service-table th > svg {
+  vertical-align:middle;
+  margin-right:6px;
+}
+
+.sb-stage .sb-service-table th > svg:last-child {
+  float:right;
+  margin:2px 0 0;
+}
+
+.sb-stage .sb-service-table th > span {
+  display:inline-block;
+  vertical-align:middle;
+  max-width:calc(100% - 42px);
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+.sb-stage .sb-service-table td {
+  height:37px;
+  padding:0 6px;
+  border-right:1px solid var(--border);
+  border-bottom:1px solid var(--border);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+.sb-stage .sb-service-empty {
+  font-size:var(--font-size-small,10px);
+  color:var(--muted);
+  text-align:center;
+  margin:48px 0 0;
+}
+
+.sb-stage .sb-users-table {
+  width:4070px;
+}
+
+.sb-stage .sb-permission-cell {
+  text-align:center;
+}
+
+.sb-stage .sb-permission-cell input {
+  accent-color:var(--accent);
+}

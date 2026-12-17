@@ -1,0 +1,151 @@
+/* Рабочие панели окна: навигация, рабочая область, карточка записи, оглавление.
+   Панели скруглены и разделены зазором, размеры меняют разделители (js/studio/panes.js).
+   В программе панели разделены линиями без зазоров (Views/MainWindow.axaml) —
+   это новый вид, который сначала согласуется в макете.
+   Слой: компонент. Цвета — через переменные tokens.css. Подключается после разделов. */
+
+.sb-stage.sb-panes {
+  /* Начальные размеры; дальше их ведет js/studio/panes.js. */
+  --pane-side:252px; --pane-record:384px; --pane-properties:300px; --pane-guide:280px; --pane-allday:40px;
+  --panel-radius:9px; --gap:6px; --pane-rail:50px;
+  --panel-lift:0 0 0 1px var(--pane-edge),0 2px 5px var(--pane-shadow);
+  padding:var(--gap);
+  grid-template-columns:calc(var(--pane-rail) + var(--pane-side)) var(--gap) minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr);
+  background:var(--pane-bed);
+}
+.sb-stage.sb-panes.sidebar-hidden { grid-template-columns:var(--pane-rail) var(--gap) minmax(0,1fr); }
+.sb-stage.sb-panes::before { content:none; }
+.sb-panes > * { grid-row:1; min-width:0; min-height:0; }
+/* Значки и дерево занимают один блок. Меняется только ширина дерева. */
+.sb-panes > .pane-navigation { grid-column:1; display:flex; }
+.sb-panes .pane-navigation > .sb-activity { flex:0 0 var(--pane-rail); }
+.sb-panes:not(.sidebar-hidden) .sb-activity { box-shadow:inset -1px 0 var(--border); }
+.sb-panes .pane-navigation > .sb-sidebar { flex:1; border:0; }
+.sb-panes > [data-split=side] { grid-column:2; }
+.sb-panes.sidebar-hidden :is(.sb-sidebar,[data-split=side]) { display:none; }
+.sb-stage.sb-panes > .sb-main { grid-column:3; background:transparent; overflow:visible; }
+
+.sb-panes > .pane-navigation,
+.sb-panes .sb-main > .sb-screen:not(.sb-constructor-screen,.sb-guide-screen),
+.sb-panes :is(.sb-collection-pane,.sb-record-pane,.sb-settings-guide-toc) {
+  border-radius:var(--panel-radius);
+  overflow:hidden;
+  box-shadow:var(--panel-lift);
+  isolation:isolate;
+}
+.sb-panes .sb-sidebar :is(.sb-tree-row,.sb-sidebar-option) { padding-right:10px; }
+.sb-panes .sb-sidebar .sb-tree-toolbar { padding-inline:11px; }
+.sb-panes .sb-sidebar .sb-tree-row > span:last-child { min-width:0; }
+.sb-panes .sb-activity :is(.sb-activity-top,.sb-activity-bottom) {
+  left:0; right:0; align-items:center; gap:7px;
+}
+.sb-panes .sb-activity .sb-activity-top { top:8px; }
+.sb-panes .sb-activity .sb-activity-bottom { bottom:8px; }
+.sb-panes .sb-activity .sb-activity-rule { width:calc(100% - 20px); margin:0; }
+.sb-panes .sb-activity .sb-activity-button { width:34px; height:40px; border-radius:8px; }
+.sb-panes .sb-activity .sb-activity-button svg { width:28px; height:28px; }
+
+/* Общая рамка и фон у свойств и описания, прокрутка у каждой части своя. */
+.sb-stage.sb-panes .sb-screen:is(.sb-constructor-screen,.sb-guide-screen) { background:transparent; overflow:visible; }
+.sb-panes .sb-constructor-screen > .sb-collection-pane { background:var(--bg); }
+.sb-panes .sb-constructor-screen > .sb-record-pane {
+  flex:0 0 var(--pane-record); width:var(--pane-record); margin-left:0; border-left:0;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:var(--pane-properties) var(--gap) minmax(0,1fr);
+}
+.sb-panes .sb-screen.sb-record-expanded > .sb-record-pane { flex:1; width:auto; }
+.sb-panes .sb-record-expanded > [data-split=record] { display:none; }
+.sb-stage.sb-panes .sb-record-pane::before { content:none; }
+.sb-panes .sb-record-pane > :is(.pane-details,.pane-description) {
+  min-height:0; display:flex; flex-direction:column;
+}
+.sb-stage.sb-panes .sb-record-pane :is(.sb-record-description,.syntax-markdown,.sb-markdown-editor) {
+  background:transparent;
+}
+.sb-panes .sb-record-pane [data-split=properties] {
+  --rule:linear-gradient(var(--border),var(--border));
+  background:var(--rule) left center, var(--rule) right center;
+  background-size:calc(50% - 14px) 1px;
+  background-repeat:no-repeat;
+}
+.sb-panes .sb-record-pane .sb-record-properties { margin-bottom:6px; padding-bottom:4px; }
+.sb-panes .sb-record-pane .sb-property-crumb { margin-top:10px; }
+.sb-panes .sb-record-pane :is(.sb-record-properties,.sb-record-description) { flex:1; min-height:0; }
+.sb-panes .sb-record-pane .sb-record-footer { flex:0 0 52px; }
+.sb-panes .sb-property-label { flex-basis:clamp(104px,40%,150px); }
+.sb-panes .sb-property-card { padding-inline:9px; }
+.sb-panes .sb-property-card .sb-property-value input { min-width:0; }
+.sb-panes .sb-collection-pane .sb-screen-heading { overflow:hidden; text-overflow:ellipsis; }
+.sb-panes .sb-collection-pane .sb-navbar-actions { min-width:0; }
+/* Ширина первой колонки следует за панелью, остальные доступны прокруткой. */
+.sb-panes .sb-constructor-table-scroll { container-type:inline-size; }
+.sb-panes .sb-constructor-table {
+  --date-column:200px;
+  --name-column:clamp(185px,calc(100cqw - 482px - var(--date-column)),350px);
+  width:calc(1122px + var(--date-column) + var(--name-column));
+}
+.sb-panes .sb-record-open .sb-constructor-table { --name-column:clamp(165px,calc(100cqw - 322px),340px); }
+.sb-panes .sb-constructor-table col:nth-child(2) { width:var(--name-column) !important; }
+.sb-panes .sb-constructor-table col:nth-child(3) { width:148px !important; }
+.sb-panes .sb-constructor-table col:nth-child(4) { width:138px !important; }
+.sb-panes .sb-constructor-table col:nth-child(6) { width:var(--date-column) !important; }
+.sb-panes .sb-constructor-table.ordered tr {
+  grid-template-columns:36px var(--name-column) 148px 138px 160px var(--date-column) repeat(4,160px);
+}
+@container (max-width:460px) {
+  .sb-panes .sb-constructor-table .sb-column-heading { padding-inline:6px; }
+}
+
+/* Оглавление остается внутри настроек для обработки ссылок и прокрутки. */
+.sb-stage.sb-panes .sb-guide-screen {
+  display:grid; grid-template-columns:minmax(0,1fr) var(--gap) var(--pane-guide);
+  grid-template-rows:56px minmax(0,1fr);
+}
+.sb-stage.sb-panes .sb-guide-screen > .sb-screen-navbar {
+  grid-area:1 / 1; width:auto; border-radius:var(--panel-radius) var(--panel-radius) 0 0;
+}
+.sb-stage.sb-panes .sb-guide-screen :is(.sb-settings-body,.sb-settings-guide-layout) { display:contents; }
+.sb-stage.sb-panes .sb-guide-screen .sb-settings-guide {
+  grid-area:2 / 1; min-height:0; min-width:0; padding:16px;
+  border-radius:0 0 var(--panel-radius) var(--panel-radius); background:var(--bg);
+}
+.sb-stage.sb-panes .sb-guide-screen .sb-settings-guide-toc {
+  position:static; grid-area:1 / 3 / -1; width:auto; min-height:0; border:0;
+}
+.sb-panes .sb-guide-screen [data-split=guide] { grid-area:1 / 2 / -1; }
+.sb-stage.sb-panes :is(.sb-week-all-day,.sb-extra-all-day) {
+  flex:0 0 var(--pane-allday); height:var(--pane-allday); min-height:0;
+  grid-template-rows:minmax(0,1fr); border:0;
+}
+.sb-panes :is(.sb-week-all-day,.sb-extra-all-day) > div { overflow:auto; scrollbar-width:thin; }
+.sb-panes :is(.sb-week,.sb-extra-day) > [data-split=allday] { background:var(--pane-bed); }
+
+/* У трех точек область захвата шире самого зазора. */
+.sb-panes .pane-handle {
+  position:relative; z-index:4; display:flex; align-items:center; justify-content:center;
+  cursor:col-resize; touch-action:none; user-select:none; outline:0;
+  flex:0 0 var(--gap); width:var(--gap); height:100%; min-width:0; min-height:0;
+}
+.sb-panes .pane-handle[aria-orientation=horizontal] { width:100%; height:var(--gap); cursor:row-resize; }
+.sb-panes .pane-handle::before { content:""; position:absolute; width:16px; height:48px; }
+.sb-panes .pane-handle[aria-orientation=horizontal]::before { width:48px; height:16px; }
+.sb-panes .pane-handle::after {
+  content:""; flex:none; width:3px; height:3px; border-radius:50%;
+  color:var(--pane-grip); background:currentColor; box-shadow:0 -6px,0 6px;
+  pointer-events:none; transition:color .12s,transform .12s;
+}
+.sb-panes .pane-handle[aria-orientation=horizontal]::after { box-shadow:-6px 0,6px 0; }
+.sb-panes .pane-handle:is(:hover,:focus-visible,[data-dragging])::after {
+  color:var(--accent); transform:scale(1.25);
+}
+.sb-panes .pane-handle:focus-visible::before { outline:2px solid var(--accent); border-radius:6px; }
+.sb-panes .pane-handle[data-dragging] { z-index:7; }
+.sb-panes:has(.pane-handle[data-dragging]) { user-select:none; }
+@media (any-pointer:coarse) {
+  .sb-panes .pane-handle::before { width:30px; height:68px; }
+  .sb-panes .pane-handle[aria-orientation=horizontal]::before { width:68px; height:30px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .sb-panes .pane-handle::after { transition:none; }
+}

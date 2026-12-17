@@ -1,0 +1,40 @@
+/* Навбар раздела: заголовок 56 px и кнопки справа.
+   Программа: Controls/Components/Navbar/Navbar.axaml.
+   Слой: компонент — переиспользуется разделами и окнами.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+.sb-stage .sb-screen-navbar {
+  flex:0 0 56px;
+  min-width:0;
+  height:56px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:0 16px;
+  border-bottom:1px solid var(--border);
+  background:var(--bg);
+}
+
+.sb-stage .sb-screen-heading {
+  font:600 var(--font-size-large,20px)/1.3 var(--font-base,'Helvetica Neue',Arial,sans-serif);
+  color:var(--heading);
+  margin:0;
+  min-width:0;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  overflow:hidden;
+}
+
+.sb-stage .sb-navbar-actions {
+  display:flex;
+  align-items:center;
+  flex-shrink:0;
+  gap:8px;
+}
+
+.sb-stage .sb-navbar-small {
+  color:var(--muted);
+  font-size:var(--font-size-small,10px);
+  white-space:nowrap;
+}

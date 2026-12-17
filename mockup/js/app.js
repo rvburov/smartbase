@@ -4,6 +4,12 @@ import { esc, sourceLink } from './ui.js';
 import * as screens from './screens.js';
 import { dialogCatalog, renderDialog, bindDialog } from './windows.js';
 import { foundationCatalog, renderFoundation } from './catalog.js';
+import { startDialogFocus } from './dialog-extras.js';
+import { startViewer } from './studio/viewer.js';
+import { startWindow } from './studio/window.js';
+import { startPanes } from './studio/panes.js';
+import { startTableMenu } from './studio/table-menu.js';
+import { startSyntax } from './studio/syntax.js';
 
 const $ = id => document.getElementById(id);
 const modules = [
@@ -70,7 +76,7 @@ function activity(name) {
 }
 function source(entry) {
   const files = [...new Set(['Views/MainWindow.axaml',entry.source].filter(Boolean))];
-  $('source-info').innerHTML = `<p><strong>HTML/CSS-макет:</strong> отдельные DOM-элементы, поля и кнопки. Файлы макета: <code>mockup/js/screens.js</code>, <code>mockup/js/dialogs.js</code>, <code>mockup/styles/</code>.</p><p>Разметка программы: ${files.map(sourceLink).join(' · ')}</p>${entry.caller?`<p>Место вызова: <code>${esc(entry.caller)}</code></p>`:''}${entry.context?`<p>${esc(entry.context)}</p>`:''}<p>Шрифты: ${esc(tokens.values.FontFamilyBase)}. Системная рамка ОС в макет не входит.</p><details><summary>Ресурсы и SHA-256</summary>${Object.entries(tokens.sourceHashes||{}).map(([name,sha])=>`<p>${sourceLink(name)}<br><code>${esc(sha)}</code></p>`).join('')}</details>`;
+  $('source-info').innerHTML = `<p><strong>HTML/CSS-макет:</strong> отдельные DOM-элементы, поля и кнопки. Файлы макета: <code>mockup/js/screens.js</code>, <code>mockup/js/dialogs.js</code>, <code>mockup/styles/</code>.</p><p>Разметка программы: ${files.map(sourceLink).join(' · ')}</p>${entry.caller?`<p>Место вызова: <code>${esc(entry.caller)}</code></p>`:''}${entry.context?`<p>${esc(entry.context)}</p>`:''}<p>Шрифты: ${esc(tokens.values.FontFamilyBase)}. Заголовок окна воспроизводит оформление Windows.</p><details><summary>Ресурсы и SHA-256</summary>${Object.entries(tokens.sourceHashes||{}).map(([name,sha])=>`<p>${sourceLink(name)}<br><code>${esc(sha)}</code></p>`).join('')}</details>`;
 }
 function fillPicker() {
   const groups=[['screen','Разделы'],['dialog','Окна'],['foundation','Система дизайна']];
@@ -99,7 +105,7 @@ function render() {
   if(!entry){state.key='screen/constructor';entry=entryFor(state.key);}
   const root=$('prototype-root');
   if(entry.kind==='screen') {
-    root.innerHTML=`<div class="sb-stage ${state.sidebar?'':'sidebar-hidden'}" data-view="${esc(entry.id)}" data-source="Views/MainWindow.axaml">${activity(entry.id)}<div class="sb-divider"></div><aside class="sb-sidebar">${screens.renderSidebar(entry.id)}</aside><section class="sb-main">${screens.renderScreen(entry.id)}</section><div class="sb-resize-grip" data-action="resize-sidebar" aria-label="Ширина боковой панели"><i></i><i></i><i></i></div></div>`;
+    root.innerHTML=`<div class="sb-stage ${state.sidebar?'':'sidebar-hidden'}" data-view="${esc(entry.id)}" data-source="Views/MainWindow.axaml">${activity(entry.id)}<aside class="sb-sidebar">${screens.renderSidebar(entry.id)}</aside><section class="sb-main">${screens.renderScreen(entry.id)}</section></div>`;
     state.viewDispose=screens.bindScreen?.(root.querySelector('.sb-main'),entry.id);
   } else if(entry.kind==='dialog') {
     root.innerHTML=renderDialog(entry.id);
@@ -188,27 +194,6 @@ function init() {
   document.addEventListener('dialog:submit',()=>{if(!$('modal-layer').hidden)closeModal();status('Изменения показаны только в макете.');});
   document.addEventListener('dialog:operation',()=>status('Демонстрация действия в макете. Рабочие операции выполняются в приложении.'));
   document.addEventListener('prototype:status',event=>status(event.detail?.message??event.detail));
-  let sidebarDrag=null;
-  document.addEventListener('pointerdown',event=>{
-    const grip=event.target instanceof Element&&event.target.closest('.sb-resize-grip');
-    if(!grip||event.button!==0)return;
-    const stage=grip.closest('.sb-stage');
-    sidebarDrag={stage,grip,x:event.clientX,width:stage.querySelector('.sb-sidebar').offsetWidth,scale:stage.getBoundingClientRect().width/stage.offsetWidth};
-    grip.setPointerCapture(event.pointerId);event.preventDefault();
-  });
-  document.addEventListener('pointermove',event=>{
-    if(!sidebarDrag)return;
-    const width=Math.round(Math.min(500,Math.max(180,sidebarDrag.width+(event.clientX-sidebarDrag.x)/sidebarDrag.scale)));
-    sidebarDrag.current=width;sidebarDrag.stage.style.setProperty('--prototype-sidebar-width',width+'px');
-  });
-  const finishSidebar=()=>{
-    if(!sidebarDrag)return;
-    const drag=sidebarDrag;sidebarDrag=null;
-    if(drag.current){$('css-source').value+='\n.sb-stage { --prototype-sidebar-width: '+drag.current+'px; }';applyCSS();}
-    drag.stage.style.removeProperty('--prototype-sidebar-width');
-  };
-  document.addEventListener('pointerup',finishSidebar);
-  document.addEventListener('pointercancel',finishSidebar);
   document.addEventListener('keydown',event=>{
     if($('modal-layer').hidden)return;
     if(event.key==='Escape'){event.preventDefault();closeModal();}
@@ -220,9 +205,9 @@ function init() {
     }
   });
   document.addEventListener('change',event=>{
-    const key=event.target.dataset?.colorToken;if(!key)return;
+    const {colorToken:key,colorTheme:theme}=event.target.dataset||{};if(!key)return;
     const property='--'+key.replace(/([a-z0-9])([A-Z])/g,'$1-$2').toLowerCase();
-    $('css-source').value+='\n:root { '+property+': '+event.target.value+'; }';applyCSS();
+    $('css-source').value+='\n:root[data-theme="'+theme+'"] { '+property+': '+event.target.value+'; }';applyCSS();
   });
   document.addEventListener('input',event=>{if($('prototype-root').contains(event.target))remember();});
   document.addEventListener('change',event=>{if($('prototype-root').contains(event.target))remember();});
@@ -231,5 +216,9 @@ function init() {
   observer.observe($('stage-viewport'));
   observer.observe($('prototype-root'));
   render();
+  // Значок окна хранится один раз — в ссылке на значок страницы.
+  for(const image of document.querySelectorAll('[data-app-icon]'))image.src=document.querySelector('link[rel="icon"]').href;
+  // Страница просмотра навешивается на уже собранный экран и работает через его поля.
+  startPanes();startTableMenu();startDialogFocus();startViewer();startWindow();startSyntax();
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();

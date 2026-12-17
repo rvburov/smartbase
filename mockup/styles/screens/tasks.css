@@ -1,0 +1,405 @@
+/* Задачи.
+   Программа: Views/Tasks/.
+   Слой: раздел — только своя разметка, общее берется из components/.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+.sb-stage .sb-list-stage {
+  border-radius:var(--radius-x-s);
+  padding:1px 8px;
+  font-size:var(--font-size-small,10px);
+  background:var(--accent-soft);
+  color:var(--accent);
+}
+
+/* TaskQuickEntry и TaskListView — без дополнительных вкладок или аватаров. */
+
+.sb-stage .sb-task-filter {
+  position:relative;
+  height:30px;
+  width:210px;
+  flex-shrink:0;
+  display:flex;
+  align-items:center;
+}
+
+.sb-stage .sb-task-filter .sb-screen-select {
+  padding-left:36px;
+  padding-right:52px;
+}
+
+.sb-stage .sb-task-filter-icon {
+  position:absolute;
+  left:10px;
+  top:6px;
+  color:var(--text);
+  pointer-events:none;
+}
+
+.sb-stage .sb-task-filter-count {
+  position:absolute;
+  right:30px;
+  top:6px;
+  min-width:19px;
+  height:18px;
+  padding:1px 5px;
+  border-radius:9px;
+  background:var(--hover);
+  color:var(--text);
+  line-height:16px;
+  text-align:center;
+  font-size:var(--font-size-small,10px);
+  pointer-events:none;
+}
+
+.sb-stage .sb-task-filter > svg {
+  position:absolute;
+  right:10px;
+  top:9px;
+  color:var(--combo-glyph);
+  pointer-events:none;
+}
+
+.sb-stage .sb-tasks-body {
+  flex:1;
+  min-height:0;
+  padding:8px 0 0 16px;
+  display:flex;
+  flex-direction:column;
+}
+
+.sb-stage .sb-task-quick {
+  flex:0 0 auto;
+  border:1px solid var(--border);
+  border-radius:var(--radius-medium);
+  margin:0 16px 12px 0;
+  padding:8px 12px;
+}
+
+.sb-stage .sb-quick-title {
+  display:block;
+  width:100%;
+  min-width:0;
+  height:34px;
+  padding:0 10px;
+  border:1px solid var(--control-line);
+  border-radius:var(--radius-base);
+  color:var(--text);
+  background:var(--field);
+  outline:none;
+}
+
+.sb-stage .sb-quick-title::placeholder {
+  color:var(--muted);
+}
+
+.sb-stage .sb-quick-controls {
+  display:flex;
+  flex-wrap:wrap;
+  gap:0;
+  margin-top:8px;
+  align-items:center;
+}
+
+.sb-stage .sb-quick-controls > label {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  margin-right:12px;
+  margin-bottom:8px;
+}
+
+.sb-stage .sb-quick-controls .sb-screen-input {
+  height:34px;
+}
+
+.sb-stage .sb-quick-controls .sb-select-wrap,
+.sb-stage .sb-quick-controls .sb-screen-select {
+  height:34px;
+}
+
+.sb-stage .sb-quick-controls .sb-select-wrap > svg {
+  top:11px;
+}
+
+.sb-stage .sb-quick-date {
+  width:130px;
+  padding:0 8px;
+}
+
+.sb-stage .sb-quick-time {
+  width:90px;
+  padding:0 8px;
+}
+
+.sb-stage .sb-quick-add {
+  margin-left:auto;
+  height:34px;
+  padding:0 14px;
+  margin:0 0 8px auto;
+  border:0;
+  border-radius:17px;
+  background:var(--accent-fill);
+  color:var(--on-accent-fill);
+}
+
+.sb-stage .sb-quick-add:hover {
+  background:var(--accent-fill-hover);
+}
+
+.sb-stage .sb-task-list-scroll {
+  flex:1;
+  min-height:0;
+  overflow:auto;
+  padding:0 16px 16px 0;
+}
+
+.sb-stage .sb-task-group-heading {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  padding:2px 0;
+  margin-bottom:8px;
+  gap:12px;
+  height:31px;
+}
+
+.sb-stage .sb-task-group-heading > button {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  border:0;
+  border-radius:0;
+  padding:0;
+  background:transparent;
+  color:var(--text);
+  font-size:var(--font-size-large,20px);
+  font-weight:600;
+  min-width:0;
+}
+
+.sb-stage .sb-task-group-heading > button > span {
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+.sb-stage .sb-task-group-heading > button > svg {
+  flex-shrink:0;
+}
+
+.sb-stage .sb-task-progress {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  color:var(--muted);
+  flex-shrink:0;
+}
+
+.sb-stage .sb-task-progress > span {
+  display:block;
+  width:96px;
+  height:8px;
+  border-radius:var(--radius-x-s);
+  background:var(--surface-2);
+  overflow:hidden;
+}
+
+.sb-stage .sb-task-progress i {
+  display:block;
+  height:8px;
+  border-radius:var(--radius-x-s);
+  background:var(--muted);
+}
+
+.sb-stage .sb-task-progress small {
+  font-size:var(--font-size-base,12px);
+}
+
+.sb-stage .sb-task-card {
+  display:flex;
+  align-items:stretch;
+  gap:12px;
+  border:1px solid var(--border);
+  border-radius:var(--radius-medium);
+  min-height:68px;
+  margin-bottom:8px;
+  padding:10px 14px;
+  outline:none;
+  cursor:pointer;
+  background:var(--bg);
+}
+
+.sb-stage .sb-task-card:hover {
+  border-color:var(--accent);
+  background:var(--hover);
+}
+
+.sb-stage .sb-task-card:focus-visible {
+  outline:1px solid var(--accent);
+  outline-offset:-1px;
+}
+
+.sb-stage .sb-task-stripe {
+  flex:0 0 4px;
+  width:4px;
+  border-radius:2px;
+  background:var(--muted);
+}
+
+.sb-stage .sb-task-active .sb-task-stripe {
+  background:var(--muted);
+}
+
+.sb-stage .sb-task-done .sb-task-stripe {
+  background:var(--muted);
+}
+
+.sb-stage .sb-task-text {
+  flex:1;
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  gap:4px;
+}
+
+.sb-stage .sb-task-title {
+  display:block;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  font-weight:600;
+  color:var(--heading);
+}
+
+.sb-stage .sb-task-done .sb-task-title {
+  text-decoration:line-through;
+  color:var(--muted);
+}
+
+.sb-stage .sb-task-people {
+  display:block;
+  color:var(--muted);
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  overflow:hidden;
+}
+
+.sb-stage .sb-task-people b {
+  font-weight:400;
+}
+
+.sb-stage .sb-task-right {
+  display:flex;
+  flex-direction:column;
+  align-items:flex-end;
+  justify-content:center;
+  gap:6px;
+  flex-shrink:0;
+}
+
+.sb-stage .sb-task-due {
+  font-size:var(--font-size-base,12px);
+}
+
+.sb-stage .sb-task-chips {
+  display:flex;
+  gap:8px;
+  align-items:center;
+}
+
+.sb-stage .sb-task-stage,
+.sb-stage .sb-task-remaining {
+  font-size:var(--font-size-base,12px);
+  font-weight:600;
+  line-height:16px;
+  padding:3px 10px;
+  border:0;
+  border-radius:99px;
+  white-space:nowrap;
+  color:var(--muted);
+  background:var(--surface-2);
+}
+
+.sb-stage .sb-task-stage:hover {
+  filter:brightness(.97);
+}
+
+.sb-stage .sb-task-active .sb-task-stage {
+  color:var(--link);
+  background:var(--accent-soft);
+}
+
+.sb-stage .sb-task-done .sb-task-stage {
+  color:var(--green);
+  background:var(--green-light);
+}
+
+.sb-stage .sb-task-remaining.sb-overdue {
+  color:var(--red);
+  background:var(--red-light);
+}
+
+.sb-stage .sb-quick-controls > label {
+  color:var(--muted);
+}
+
+.sb-stage .sb-quick-field {
+  display:flex;
+  align-items:center;
+  height:34px;
+  min-width:0;
+  background:var(--field);
+  border:1px solid var(--control-line);
+  border-radius:var(--radius-base);
+  padding:0 8px 0 10px;
+  gap:4px;
+}
+
+.sb-stage .sb-quick-field:focus-within {
+  border-color:var(--accent);
+}
+
+.sb-stage .sb-quick-field input {
+  width:100%;
+  min-width:0;
+  padding:0;
+  border:0;
+  outline:0;
+  background:transparent;
+}
+
+.sb-stage .sb-quick-field input::placeholder {
+  color:var(--muted);
+}
+
+.sb-stage .sb-quick-field button {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:0;
+  border:0;
+  background:transparent;
+  color:var(--muted);
+}
+
+.sb-stage .sb-quick-field > span {
+  display:flex;
+}
+
+.sb-stage .sb-task-selected {
+  background:var(--accent-soft);
+  border-color:var(--accent);
+}
+
+/* На выделенной карточке плашка «В работе» того же цвета, что фон, — отделяем ее. */
+.sb-stage .sb-task-selected.sb-task-active .sb-task-stage { background:var(--bg); }
+
+.sb-stage .sb-tasks-empty {
+  text-align:center;
+  color:var(--muted);
+  margin:32px 16px 16px 0;
+  font-size:var(--font-size-base,12px);
+}
+
+.sb-stage .sb-quick-title:focus { border-color:var(--accent); }

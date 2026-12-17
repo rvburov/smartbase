@@ -1,0 +1,63 @@
+/* Кнопки: квадратная кнопка навбара (navbtn), текстовая кнопка.
+   Программа: Assets/Styles/Controls.axaml — Button.navbtn, Button.dialog.
+   Слой: компонент — переиспользуется разделами и окнами.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+.sb-stage .sb-nav-button {
+  width:var(--control-height);
+  height:var(--control-height);
+  min-width:var(--control-height);
+  padding:0;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  border:1px solid var(--control-line);
+  border-radius:var(--radius-medium);
+  color:var(--muted);
+  background:var(--surface-2);
+  line-height:1;
+  flex-shrink:0;
+}
+
+.sb-stage .sb-nav-button:hover:not(:disabled) {
+  border-color:var(--accent);
+  color:var(--accent);
+  background:var(--hover);
+}
+
+.sb-stage .sb-text-button {
+  height:var(--control-height);
+  width:110px;
+  padding:0 10px;
+  border:1px solid var(--control-line);
+  border-radius:var(--radius-medium);
+  color:var(--text);
+  background:var(--surface-2);
+  font-weight:400;
+  white-space:nowrap;
+}
+
+.sb-stage .sb-text-button:hover {
+  border-color:var(--accent);
+  background:var(--hover);
+}
+
+.sb-stage .sb-auto-button {
+  width:auto;
+  min-width:110px;
+  padding:0 14px;
+}
+
+.sb-stage .sb-today-button {
+  width:80px;
+}
+
+/* Недоступная navbtn (листание таблицы на первой и последней строке) — как остальные
+   недоступные кнопки. В программе ее рисует тема Fluent серой плашкой без рамки:
+   расхождение записано в docs/ROADMAP.md. */
+.sb-stage button.sb-nav-button:disabled {
+  border-color:var(--disabled-stroke);
+  background:var(--disabled-face);
+  color:var(--disabled-label);
+  opacity:1;
+}

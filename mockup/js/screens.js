@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { esc } from './ui.js';
+import { esc, comboGlyph } from './ui.js';
 import { records as seedRecords, settingsCategories, profileCategories, profileRows, extensions } from './data.js';
 import { renderSettings, bindSettings } from './settings.js';
 
@@ -17,7 +17,7 @@ const source = path => `data-source="${esc(path)}"`;
 const act = (name, extra = '') => `data-sb-action="${name}" ${extra}`;
 const smallButton = (name, label, attrs = '', extra = '') => `<button type="button" class="sb-nav-button ${extra}" aria-label="${esc(label)}" title="${esc(label)}" ${attrs}>${icon(name)}</button>`;
 const textButton = (text, attrs = '', extra = '') => `<button type="button" class="sb-text-button ${extra}" ${attrs}>${esc(text)}</button>`;
-const select = (label, options, selected, attrs = '', width = 130) => `<span class="sb-select-wrap" style="width:${width}px"><select class="sb-screen-select" aria-label="${esc(label)}" ${attrs}>${options.map(item => `<option ${item === selected ? 'selected' : ''}>${esc(item)}</option>`).join('')}</select>${icon('IconChevronDown', 12)}</span>`;
+const select = (label, options, selected, attrs = '', width = 130) => `<span class="sb-select-wrap" style="width:${width}px"><select class="sb-screen-select" aria-label="${esc(label)}" ${attrs}>${options.map(item => `<option ${item === selected ? 'selected' : ''}>${esc(item)}</option>`).join('')}</select>${comboGlyph()}</span>`;
 const search = (label, value, attrs = '') => `<label class="sb-screen-search"><input type="search" aria-label="${esc(label)}" placeholder="Поиск..." value="${esc(value)}" ${attrs}></label>`;
 const heading = (text, attrs = '') => `<h1 class="sb-screen-heading" ${attrs}>${esc(text)}</h1>`;
 const navbar = (title, actions = '', attrs = '', titleAttrs = '') => `<header class="sb-screen-navbar" ${attrs}>${heading(title,titleAttrs)}<div class="sb-navbar-actions">${actions}</div></header>`;
@@ -26,6 +26,7 @@ const settingsId = name => name === 'settings' ? 'general' : name.replace(/^sett
 const profileId = name => name === 'profile' ? 'general' : name.replace(/^profile-/, '');
 const extensionId = name => name === 'extensions' ? extensions[0].id : name.replace(/^extensions-/, '');
 const calendarViews = [['schedule','Расписание','ListView.axaml'],['journal','Журнал','JournalView.axaml'],['day','День','DayView.axaml'],['week','Неделя','WeekView.axaml'],['month','Месяц','MonthView.axaml'],['year','Год','YearView.axaml'],['diagram','Диаграмма','DiagramView.axaml']];
+export const recordById = id => state.records.find(row => row.id === id);
 const selectedRecord = () => state.records.find(row => row.id === state.selected) || state.records[0];
 
 export const screenCatalog = [
@@ -50,8 +51,8 @@ export function renderSidebar(name) {
   return `<div class="sb-tree-sidebar" ${source('Controls/Components/Sidebar/SidebarTree.axaml')}>
     <div class="sb-tree-toolbar">${smallButton('IconPlus', 'Создать', 'data-dialog="create-item"')}${smallButton(state.expandedAll[treeKey] ? 'IconCollapseAll' : 'IconExpandAll', state.expandedAll[treeKey] ? 'Свернуть все' : 'Развернуть все', act('tree-expand'))}${smallButton(state.sort === 2 ? 'IconSortDesc' : 'IconSortAsc', ['Сортировка по имени', 'А → Я', 'Я → А'][state.sort], act('tree-sort'))}${constructor ? '' : smallButton('IconSquareCheck', 'Выбрать все коллекции', act('tree-check'))}${smallButton('IconDownload', 'Импорт/Экспорт', 'data-dialog="import-standard"')}</div>
     <div class="sb-tree-scroll"><div class="sb-tree-items">
-      <button class="sb-tree-row sb-tree-db" ${act('database-expand')} aria-expanded="${state.databaseOpen}"><span class="sb-tree-chevron">${icon(state.databaseOpen ? 'IconChevronDown' : 'IconChevronRight', 12)}</span>${icon('IconDatabase')}<span>Демонстрационная база</span></button>
-      ${state.databaseOpen ? `<button class="sb-tree-row sb-tree-group" ${act('group-expand')} aria-expanded="${expanded}"><span class="sb-tree-chevron">${icon(expanded ? 'IconChevronDown' : 'IconChevronRight', 12)}</span>${icon('IconFolder')}<span>Рабочий проект</span></button><div class="sb-tree-collections" ${expanded ? '' : 'hidden'}>${collectionRows(constructor)}</div>` : ''}
+      <button class="sb-tree-row sb-tree-db" ${act('database-expand')} aria-expanded="${state.databaseOpen}"><span class="sb-tree-chevron">${icon(state.databaseOpen ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconDatabase')}<span>Демонстрационная база</span></button>
+      ${state.databaseOpen ? `<button class="sb-tree-row sb-tree-group" ${act('group-expand')} aria-expanded="${expanded}"><span class="sb-tree-chevron">${icon(expanded ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconFolder')}<span>Рабочий проект</span></button><div class="sb-tree-collections" ${expanded ? '' : 'hidden'}>${collectionRows(constructor)}</div>` : ''}
     </div></div>
   </div>`;
 }
@@ -120,7 +121,7 @@ function calendarTitle(view) {
   if (view === 'Диаграмма' && state.calendarDiagramScale) { const span=[0,1,5,10][state.calendarDiagramScale], year=state.calendarDate.getFullYear();return span===1?String(year):`${year-year%span}–${year-year%span+span-1}`;}
   if (view === 'Неделя') {
     const start = monday(state.calendarDate), end = new Date(start); end.setDate(end.getDate() + 6);
-    const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const mon = ['янв.', 'февр.', 'мар.', 'апр.', 'мая', 'июн.', 'июл.', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.'];
     return `${start.getDate()} ${mon[start.getMonth()]} – ${end.getDate()} ${mon[end.getMonth()]} ${end.getFullYear()}`;
   }
   return state.calendarDate.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }).replace(/ г\.$/, '');
@@ -128,7 +129,7 @@ function calendarTitle(view) {
 function calendarBar(row, extra = '') { return `<button type="button" class="sb-calendar-event ${extra}" data-calendar-open="${row.id}" data-calendar-select="${row.id}" data-record-id="${row.id}" title="${esc(row.title)}">${row.time ? `<span class="sb-event-time">${row.time} </span>` : ''}<strong>${esc(row.title)}</strong></button>`; }
 function renderCalendar(view) {
   state.calendarView = view;
-  return `<section class="sb-screen sb-calendar-screen" ${source('Views/ConstructorDb/Calendar/CalendarControllerView.axaml')}><header class="sb-screen-navbar sb-calendar-navbar" ${source('Controls/Components/Navbar/NavbarCalendar.axaml')}><div class="sb-calendar-nav">${smallButton('IconPlus', 'Новая запись', 'data-dialog="calendar-record"')}${textButton('Сегодня', act('calendar-today'), 'sb-today-button')}${smallButton('IconArrowLeft', 'Предыдущий период', act('calendar-prev'))}${smallButton('IconArrowRight', 'Следующий период', act('calendar-next'))}</div>${heading(calendarTitle(view), view === 'Расписание' ? `style="color:${sameDay(state.calendarDate,new Date(2026,11,3))?'var(--red,#ff3b30)':state.calendarDate<new Date(2026,11,3)?'var(--muted,#8e8e93)':'var(--text,#1c1c1e)'}"` : '')}<div class="sb-navbar-actions">${search('Поиск в календаре', state.calendarSearch, 'data-sb-calendar-search')}${select('Вид календаря', ['Расписание', 'Журнал', 'День', 'Неделя', 'Месяц', 'Год', 'Диаграмма'], view, 'data-sb-calendar-view', 140)}</div></header>${view === 'Неделя' ? renderWeek() : view === 'Месяц' ? renderMonth() : `<div class="sb-calendar-extra-host" data-calendar-view="${calendarViews.find(item=>item[1]===view)?.[0]}">${renderCalendarExtra(view,{...state,records:state.enabledCollections.calendar?state.records:[]},{esc,icon,calendarEvents,calendarBar})}</div>`}</section>`;
+  return `<section class="sb-screen sb-calendar-screen" ${source('Views/ConstructorDb/Calendar/CalendarControllerView.axaml')}><header class="sb-screen-navbar sb-calendar-navbar" ${source('Controls/Components/Navbar/NavbarCalendar.axaml')}><div class="sb-calendar-nav">${smallButton('IconPlus', 'Новая запись', 'data-dialog="calendar-record"')}${textButton('Сегодня', act('calendar-today'), 'sb-today-button')}${smallButton('IconArrowLeft', 'Предыдущий период', act('calendar-prev'))}${smallButton('IconArrowRight', 'Следующий период', act('calendar-next'))}</div>${heading(calendarTitle(view), view === 'Расписание' ? `style="color:${sameDay(state.calendarDate,new Date(2026,11,3))?'var(--accent)':state.calendarDate<new Date(2026,11,3)?'var(--muted)':'var(--text)'}"` : '')}<div class="sb-navbar-actions">${search('Поиск в календаре', state.calendarSearch, 'data-sb-calendar-search')}${select('Вид календаря', ['Расписание', 'Журнал', 'День', 'Неделя', 'Месяц', 'Год', 'Диаграмма'], view, 'data-sb-calendar-view', 140)}</div></header>${view === 'Неделя' ? renderWeek() : view === 'Месяц' ? renderMonth() : `<div class="sb-calendar-extra-host" data-calendar-view="${calendarViews.find(item=>item[1]===view)?.[0]}">${renderCalendarExtra(view,{...state,records:state.enabledCollections.calendar?state.records:[]},{esc,icon,calendarEvents,calendarBar})}</div>`}</section>`;
 }
 function renderMonth() {
   const first = new Date(state.calendarDate.getFullYear(), state.calendarDate.getMonth(), 1), start = monday(first), today = new Date(2026, 11, 3);
@@ -136,7 +137,7 @@ function renderMonth() {
 }
 function renderWeek() {
   const start = monday(state.calendarDate), dates = Array.from({ length: 7 }, (_, index) => { const date = new Date(start); date.setDate(start.getDate() + index); return date; });
-  return `<div class="sb-week" data-calendar-view="week" ${source('Views/ConstructorDb/Calendar/WeekView.axaml')}><div class="sb-week-heading"><div></div>${dates.map((date, i) => `<div class="${sameDay(date, new Date(2026, 11, 3)) ? 'sb-week-today' : ''} ${i > 4 ? 'sb-weekend' : ''}">${date.getDate()} ${weekDays[i]}</div>`).join('')}<div></div></div><div class="sb-week-all-day"><span>весь день</span>${dates.map(date => `<div>${calendarEvents(date).filter(row => row.allDay).map(row => calendarBar(row)).join('')}</div>`).join('')}<div></div></div><div class="sb-week-scroll"><div class="sb-week-hours">${Array.from({ length: 24 }, (_, hour) => `<div style="top:${hour * 60}px">${String(hour).padStart(2, '0')}:00</div>`).join('')}</div><div class="sb-week-slots">${dates.map((date, i) => `<div class="sb-week-column ${i > 4 ? 'sb-weekend-column' : ''}" data-calendar-day="${date.toISOString().slice(0, 10)}">${calendarEvents(date).filter(row => !row.allDay).map(row => `<button class="sb-week-event" data-calendar-open="${row.id}" data-calendar-select="${row.id}" style="top:${Number(row.time.slice(0, 2)) * 60}px;height:60px"><strong>${esc(row.title)}</strong><span>${row.time} – ${String(Number(row.time.slice(0, 2)) + 1).padStart(2, '0')}:00</span></button>`).join('')}${sameDay(date, new Date(2026, 11, 3)) ? '<div class="sb-time-now" style="top:650px"></div>' : ''}</div>`).join('')}</div></div></div>`;
+  return `<div class="sb-week" data-calendar-view="week" ${source('Views/ConstructorDb/Calendar/WeekView.axaml')}><div class="sb-week-heading"><div></div>${dates.map((date, i) => `<div class="${sameDay(date, new Date(2026, 11, 3)) ? 'sb-week-today' : ''} ${i > 4 ? 'sb-weekend' : ''}">${weekDays[i]} ${date.getDate()}</div>`).join('')}<div></div></div><div class="sb-week-all-day"><span>весь день</span>${dates.map(date => `<div>${calendarEvents(date).filter(row => row.allDay).map(row => calendarBar(row)).join('')}</div>`).join('')}<div></div></div><div class="sb-week-scroll"><div class="sb-week-hours">${Array.from({ length: 24 }, (_, hour) => `<div style="top:${hour * 60}px">${String(hour).padStart(2, '0')}:00</div>`).join('')}</div><div class="sb-week-slots">${dates.map((date, i) => `<div class="sb-week-column ${i > 4 ? 'sb-weekend-column' : ''}" data-calendar-day="${date.toISOString().slice(0, 10)}">${calendarEvents(date).filter(row => !row.allDay).map(row => `<button class="sb-week-event" data-calendar-open="${row.id}" data-calendar-select="${row.id}" style="top:${Number(row.time.slice(0, 2)) * 60}px;height:60px"><strong>${esc(row.title)}</strong><span>${row.time} – ${String(Number(row.time.slice(0, 2)) + 1).padStart(2, '0')}:00</span></button>`).join('')}${sameDay(date, new Date(2026, 11, 3)) ? '<div class="sb-time-now" style="top:650px"></div>' : ''}</div>`).join('')}</div></div></div>`;
 }
 
 // Задачи: реальный TaskQuickEntry (создание без неиспользуемого TaskDialog).
@@ -153,7 +154,7 @@ function taskCard(row) {
 }
 function renderTasks() {
   const rows = visibleTasks(), done = rows.filter(row => row.status === 'Выполнено').length;
-  const filter = `<span class="sb-task-filter"><span class="sb-task-filter-icon">${icon('IconSquareCheck')}</span><select class="sb-screen-select" aria-label="Фильтр задач" data-sb-task-filter>${taskFilters.map(item => `<option ${item === state.taskFilter ? 'selected' : ''}>${item}</option>`).join('')}</select><span class="sb-task-filter-count">${rows.length}</span>${icon('IconChevronDown', 12)}</span>`;
+  const filter = `<span class="sb-task-filter"><span class="sb-task-filter-icon">${icon('IconSquareCheck')}</span><select class="sb-screen-select" aria-label="Фильтр задач" data-sb-task-filter>${taskFilters.map(item => `<option ${item === state.taskFilter ? 'selected' : ''}>${item}</option>`).join('')}</select><span class="sb-task-filter-count">${rows.length}</span>${comboGlyph()}</span>`;
   return `<section class="sb-screen sb-tasks-screen" ${source('Views/Tasks/TasksControllerView.axaml')}>${navbar('Задачи', search('Поиск задач', state.taskSearch, 'data-sb-task-search') + filter + select('Вид задач', ['Список'], state.taskView, 'data-sb-task-view', 140), source('Controls/Components/Navbar/NavbarTasks.axaml'))}<div class="sb-tasks-body" ${source('Views/Tasks/TaskListView.axaml')}><form class="sb-task-quick" data-sb-task-quick><input class="sb-quick-title" name="title" aria-label="Название новой задачи" placeholder="Новая задача — название и Enter" autocomplete="off"><div class="sb-quick-controls"><label><span>Срок</span><span class="sb-quick-field sb-quick-date"><input name="date" aria-label="Срок новой задачи" placeholder="дд.мм.гггг" inputmode="numeric"><button type="button" aria-label="Выбрать дату задачи" ${act('quick-date')}>${icon('IconCalendarDate',16)}</button></span><span class="sb-quick-field sb-quick-time"><input name="time" value="18:00" aria-label="Время новой задачи" inputmode="numeric"><span>${icon('IconClock',16)}</span></span></label><label><span>Исполнитель</span>${select('Исполнитель новой задачи', ['Иванов Алексей Сергеевич', 'Петрова Мария Андреевна'], 'Иванов Алексей Сергеевич', 'name="executor"', 150)}</label><label><span>Коллекция</span>${select('Коллекция новой задачи', ['Рабочие материалы', 'Справочник материалов'], 'Рабочие материалы', 'name="collection"', 150)}</label><button class="sb-quick-add" type="submit">Добавить</button></div></form><div class="sb-task-list-scroll"><header class="sb-task-group-heading" ${rows.length ? '' : 'hidden'}><button ${act('task-group')} aria-expanded="${state.taskGroupOpen}">${icon(state.taskGroupOpen ? 'IconChevronDown' : 'IconChevronRight', 16)}<span>Рабочие материалы</span></button><div class="sb-task-progress"><span><i style="width:${rows.length ? done / rows.length * 100 : 0}%"></i></span><small>${done} из ${rows.length}</small></div></header><div class="sb-task-cards" ${state.taskGroupOpen ? '' : 'hidden'}>${rows.map(taskCard).join('')}</div>${rows.length ? '' : `<div class="sb-tasks-empty">${state.taskSearch.trim()?'Ничего не найдено':state.taskFilter!=='Все задачи'?'Нет задач: '+esc(state.taskFilter.toLowerCase()):!state.enabledCollections.tasks?'Отметьте коллекции в боковой панели':'Нет задач'}</div>`}</div></div></section>`;
 }
 
@@ -195,12 +196,23 @@ function renderExtension(id) {
 function inlineMarkdown(text) { return esc(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>'); }
 function markdown(text) {
   const lines = String(text || '').replace(/\r/g, '').split('\n');
-  let output = '', paragraph = [], list = null, code = false;
+  let output = '', paragraph = [], list = null, code = false, table = [];
   const flush = () => { if (paragraph.length) { output += `<p>${inlineMarkdown(paragraph.join(' '))}</p>`; paragraph = []; } };
-  const closeList = () => { if (list) { output += `</${list}>`; list = null; } };
+  const closeList = () => {
+    if (list) { output += `</${list}>`; list = null; }
+    if (table.length) {
+      output += `<table>${table.map((cells, row) => { const tag = row ? 'td' : 'th'; return `<tr>${cells.map(cell => `<${tag}>${inlineMarkdown(cell)}</${tag}>`).join('')}</tr>`; }).join('')}</table>`;
+      table = [];
+    }
+  };
   for (const line of lines) {
     if (/^\s*```/.test(line)) { flush(); closeList(); output += code ? '</code></pre>' : '<pre><code>'; code = !code; continue; }
     if (code) { output += esc(line) + '\n'; continue; }
+    if (line.startsWith('|')) {
+      flush(); if (list) closeList();
+      if (!/^\|[\s:|-]+\|?$/.test(line)) table.push(line.trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim()));
+      continue;
+    }
     const title = /^(#{1,6})\s+(.+)/.exec(line), bullet = /^\s*(?:[-*]|\d+\.)\s+(.+)/.exec(line);
     if (title) { flush(); closeList(); output += `<h${title[1].length}>${inlineMarkdown(title[2])}</h${title[1].length}>`; }
     else if (bullet) { flush(); const kind = /^\s*\d/.test(line) ? 'ol' : 'ul'; if (list !== kind) { closeList(); output += `<${kind}>`; list = kind; } output += `<li>${inlineMarkdown(bullet[1])}</li>`; }
@@ -298,7 +310,7 @@ export function bindScreen(root, name) {
     }
   };
   let settingsCleanup;
-  function initialize() { const scroll = main.querySelector('.sb-week-scroll,.sb-extra-day-scroll'); if (scroll) scroll.scrollTop = 480; const journal=main.querySelector('.sb-extra-journal');if(journal){const date=state.calendarDate.toISOString().slice(0,10), day=journal.querySelector(`[data-calendar-create-day="${date}"]`);if(day)journal.scrollTop=day.offsetTop-journal.offsetTop;} }
+  function initialize() { const scroll = main.querySelector('.sb-week-scroll,.sb-extra-day-scroll'); if (scroll) scroll.scrollTop = 470; const journal=main.querySelector('.sb-extra-journal');if(journal){const date=state.calendarDate.toISOString().slice(0,10), day=journal.querySelector(`[data-calendar-create-day="${date}"]`);if(day)journal.scrollTop=day.offsetTop-journal.offsetTop;} }
   initialize();
   if (name.startsWith('settings')) settingsCleanup = bindSettings(main, settingsId(name));
   stage.addEventListener('click', click); stage.addEventListener('input', input); stage.addEventListener('change', change); stage.addEventListener('dblclick', dblclick); stage.addEventListener('focusout', focusout); stage.addEventListener('keydown', keydown); stage.addEventListener('submit', submit); stage.addEventListener('toggle',toggle,true);
@@ -319,7 +331,7 @@ function renderCalendarExtra(view, state, helpers) {
   const ordered=list=>[...list].sort((a,b)=>(a.allDay?-1:b.allDay?1:0)||(a.time||'').localeCompare(b.time||'')||a.title.localeCompare(b.title,'ru'));
   const endTime=row=>row.endTime||`${String((Number((row.time||'00:00').split(':')[0])+1)%24).padStart(2,'0')}:${(row.time||'00:00').split(':')[1]}`;
   const timeText=row=>row.allDay?'Весь день':`${row.time} – ${endTime(row)}`;
-  const displayColor=row=>row.color&&row.color!=='#007AFF'?row.color:'#8E8E93';
+  const displayColor=row=>row.color&&row.color!=='#007AFF'?row.color:'var(--event-line)';
   const source=name=>`data-source="Views/ConstructorDb/Calendar/${name}" data-caller="Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs"`;
   const rowHTML=(row,date)=>`<button type="button" class="sb-extra-list-row ${date<today&&!equal(date,today)?'sb-extra-past':''}" data-record-id="${row.id}" data-calendar-select="${row.id}" data-calendar-open="${row.id}" style="--calendar-event-color:${esc(displayColor(row))}" title="${esc(row.title)}"><span class="sb-extra-color-strip"></span><span class="sb-extra-list-copy"><span>${esc(row.title)}</span><span class="sb-extra-row-time">${esc(timeText(row))}</span></span></button>`;
   if(view==='Расписание'){

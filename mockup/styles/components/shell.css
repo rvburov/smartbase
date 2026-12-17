@@ -1,0 +1,42 @@
+/* Каркас главного окна: панель разделов, разделитель, сайдбар, рабочая область.
+   Программа: Views/MainWindow.axaml, Controls/Components/ActivityBar.axaml.
+   Слой: компонент — переиспользуется разделами и окнами.
+   Цвета, шрифты и размеры — только через переменные tokens.css. */
+
+/* DOM-перенос исходных областей SmartBase. Размеры: MainWindow, Navbar*, Sidebar*, GridMetrics. */
+
+.sb-stage .sb-screen {
+  height:100%;
+  min-height:0;
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  background:var(--bg);
+  color:var(--text);
+  font:var(--font-size-base,12px)/1.35 var(--font-base,'Helvetica Neue',Arial,sans-serif);
+}
+
+.sb-stage .sb-screen button,
+.sb-stage .sb-list-sidebar button,
+.sb-stage .sb-tree-sidebar button,
+.sb-stage .sb-screen input,
+.sb-stage .sb-screen textarea,
+.sb-stage .sb-screen select {
+  font-family:inherit;
+  font-size:var(--font-size-base,12px);
+}
+
+.sb-stage .sb-screen button:disabled {
+  cursor:default;
+  opacity:.45;
+}
+
+.sb-stage [data-sb-title] {
+  cursor:text;
+}
+
+.sb-stage [data-sb-title][contenteditable=true] {
+  outline:none;
+  box-shadow:inset 0 -1px var(--accent);
+}

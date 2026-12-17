@@ -3,46 +3,158 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>Редактируемый макет SmartBase</title>
-  <link rel="icon" href="data:,">
+  <title>SmartBase · Макет приложения</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAARGVYSWZNTQAqAAAACAABh2kABAAAAAEAAAAaAAAAAAADoAEAAwAAAAEAAQAAoAIABAAAAAEAAAAQoAMABAAAAAEAAAAQAAAAADRVcfIAAAHNaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAAA8eDp4bXBtZXRhIHhtbG5zOng9ImFkb2JlOm5zOm1ldGEvIiB4OnhtcHRrPSJYTVAgQ29yZSA2LjAuMCI+CiAgIDxyZGY6UkRGIHhtbG5zOnJkZj0iaHR0cDovL3d3dy53My5vcmcvMTk5OS8wMi8yMi1yZGYtc3ludGF4LW5zIyI+CiAgICAgIDxyZGY6RGVzY3JpcHRpb24gcmRmOmFib3V0PSIiCiAgICAgICAgICAgIHhtbG5zOmV4aWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20vZXhpZi8xLjAvIj4KICAgICAgICAgPGV4aWY6Q29sb3JTcGFjZT4xPC9leGlmOkNvbG9yU3BhY2U+CiAgICAgICAgIDxleGlmOlBpeGVsWERpbWVuc2lvbj4xMDI0PC9leGlmOlBpeGVsWERpbWVuc2lvbj4KICAgICAgICAgPGV4aWY6UGl4ZWxZRGltZW5zaW9uPjEwMjQ8L2V4aWY6UGl4ZWxZRGltZW5zaW9uPgogICAgICA8L3JkZjpEZXNjcmlwdGlvbj4KICAgPC9yZGY6UkRGPgo8L3g6eG1wbWV0YT4Kwe07qQAAArRJREFUOBFNU7tuFEEQrNmd29f5JFtYGMc4hMCSSYA/IEIQIdlCSEgI8QF8CIEDIgInCAICIjKLAAKHJAg/dMbGnO17sLt3+5huao6ElVoz09NdU9XdC1U152PdKiud0LSY0aaifv+/5TPRwvtq1bzWyXnebvlcM8x1s9fFm6YBxAEmAPJiijRNEAYG84/L3JfEMMYwxiDuAKMCW0EWYTtk1GAE/B4CaUQQOKQdnZ8PTuljsEf363BicMFYn8OYbfPusyqgaLn4B7MUqKsCQZRANOCNIkmAlj7tpJiSqWNsSDAShll72vCkiGKh0cH9xnWg1zXYO25RC8GNYqVboV9alCJgKTAjsAtV+JDAMlmY6C831gw2bzvcWCnx5E6A3Dk0EIL8MyZBKM9mQEyzSoe1JMO1JuqgYLhaXMws9o8LNJQhpNqScEuNPDKewiih5tmqFSz2GnQ6gilx4tji7V6JhURxb72HT/0xEiYgdFhaIIDfW6Ai0JmEsBIITqlNAs9AsCotHmxkOBkrjoY17q930U0Nxo3g/UHFIhKATOE746WIaUiLDlqH9uWnw68Pf9hnxY/C4PXDJXw/L3BrJcaMM7CzXyFhD9Wbl+O0gldpWGmlRQQJmXxEjgXZfbtscfNahogJ3wZDUCECJgpb7o2KKvTYhTgShL7CBLiSsWyRQdIqFkl/93CEteUU66sxzvoTJLwrCXJJFWTQYFA6yIyUCMe6sE2CfmXQY/Jy1GJ5NUHROuz2hzhpyYBMfSH5fGCdTHPYYAGBm/8H1DOX4mmOasXjj4fUy04lBqPIwrJ4fjqVAapuEmjYPvM9VQKI4STQpq5h19kTFtiwnWBykhlq9zPiY/zccGqlec4ywFx9+fUR2/IKoSyyumJIz0+mHzLO1LxSxkvjnr5ArRnx5sVk8+7OX8I8jkdDTW0PAAAAAElFTkSuQmCC">
+  <!-- Тема ставится до первой отрисовки: выгруженный файл → прошлый выбор → ?theme=. -->
+  <script>
+    (() => {
+      const root = document.documentElement;
+      let theme = root.dataset.theme;
+      try { theme ||= localStorage.getItem('smartbase-preview-theme'); } catch {}
+      const requested = new URLSearchParams(location.search).get('theme');
+      if (requested === 'dark' || requested === 'light') theme = requested;
+      root.dataset.theme = theme === 'light' ? 'light' : 'dark';
+    })();
+  </script>
+  <!-- 1. Токены: создаются scripts/sync-tokens.py из tokens/tokens.json -->
   <link rel="stylesheet" href="./styles/tokens.css">
+  <!-- 2. Общие сбросы и страница просмотра вокруг макета -->
   <link rel="stylesheet" href="./styles/base.css">
-  <link rel="stylesheet" href="./styles/screens.css">
-  <link rel="stylesheet" href="./styles/settings.css">
+  <link rel="stylesheet" href="./styles/studio.css">
+  <!-- 3. Компоненты: общие для разделов и окон -->
+  <link rel="stylesheet" href="./styles/components/stage.css">
+  <link rel="stylesheet" href="./styles/components/controls.css">
+  <link rel="stylesheet" href="./styles/components/shell.css">
+  <link rel="stylesheet" href="./styles/components/buttons.css">
+  <link rel="stylesheet" href="./styles/components/fields.css">
+  <link rel="stylesheet" href="./styles/components/navbar.css">
+  <link rel="stylesheet" href="./styles/components/sidebar.css">
+  <link rel="stylesheet" href="./styles/components/markdown.css">
+  <link rel="stylesheet" href="./styles/components/scrollbar.css">
+  <!-- 4. Разделы главного окна -->
+  <link rel="stylesheet" href="./styles/screens/constructor.css">
+  <link rel="stylesheet" href="./styles/screens/record.css">
+  <link rel="stylesheet" href="./styles/screens/calendar.css">
+  <link rel="stylesheet" href="./styles/screens/tasks.css">
+  <link rel="stylesheet" href="./styles/screens/profile.css">
+  <link rel="stylesheet" href="./styles/screens/settings-page.css">
+  <link rel="stylesheet" href="./styles/screens/settings.css">
+  <link rel="stylesheet" href="./styles/screens/extensions.css">
+  <link rel="stylesheet" href="./styles/components/panes.css">
+  <!-- 5. Окна -->
   <link rel="stylesheet" href="./styles/dialogs.css">
   <link rel="stylesheet" href="./styles/extension-windows.css">
+  <!-- 6. Листы каталога системы дизайна -->
+  <link rel="stylesheet" href="./styles/catalog.css">
   <style id="design-overrides"></style>
   <script id="prototype-edits" type="application/json">{}</script>
   <script id="prototype-script" src="./build/prototype.js" defer></script>
 </head>
 <body>
-  <header class="workbench-header">
-    <div class="workbench-brand"><strong>SmartBase</strong><span>Редактируемый HTML/CSS-макет</span></div>
-    <label class="workbench-picker">Экран <select id="view-picker" aria-label="Выбрать экран"></select></label>
-    <label class="workbench-picker">Масштаб <select id="scale-picker" aria-label="Масштаб макета"><option value="fit">По размеру</option><option value="1">100%</option><option value="1.25">125%</option></select></label>
-    <button type="button" id="toggle-editor" aria-expanded="false">Редактор CSS</button>
-    <button type="button" id="export-prototype">Сохранить HTML</button>
-  </header>
-  <div class="workbench-layout">
-    <main id="preview" aria-label="Макет интерфейса">
-      <div class="preview-caption"><h1 id="view-title"></h1><span id="view-size"></span><button id="show-source" type="button" aria-expanded="false">Исходники</button></div>
-      <section id="source-info" hidden></section>
-      <div id="stage-viewport"><div id="stage-sizer"><div id="prototype-root"></div></div></div>
-      <p class="workbench-note">Элементы макета можно нажимать и редактировать. Данные вымышлены, действия выполняются только внутри макета. Размеры указаны для масштаба 100%. Рамка операционной системы не имитируется.</p>
-      <p id="workbench-status" role="status" aria-live="polite"></p>
-    </main>
-    <aside id="css-editor" aria-label="Редактор CSS макета" hidden>
-      <h2>CSS макета</h2>
-      <p>Правила применяются только к HTML-макету. Основной код приложения остается отдельным.</p>
-      <label for="css-source">Дополнительные правила</label>
-      <textarea id="css-source" spellcheck="false" placeholder=".sb-stage { --font-size-base: 12px; }"></textarea>
-      <div class="editor-actions"><button id="apply-css" type="button">Применить</button><button id="reset-css" type="button">Сбросить</button></div>
-      <p>«Сохранить HTML» включает внесенные CSS-правки и текущий экран в самостоятельный файл.</p>
-      <details><summary>Как устроен макет</summary><p>Структура находится в js/screens.js и js/dialogs.js, оформление — в styles/. Цвета и размеры экспортируются из ресурсов программы в tokens.css. Изменения из макета переносятся в приложение отдельно.</p></details>
-    </aside>
+<header class="studio-bar studio">
+  <div class="wordmark">
+    <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+      <defs><linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#3560ff"/><stop offset="1" stop-color="#00a8c8"/></linearGradient></defs>
+      <rect width="40" height="40" rx="10" fill="url(#brand)"/>
+      <path d="M14 1v38M27 1v38M1 9h38M1 27h38" stroke="#fff" stroke-opacity=".27"/>
+      <path d="M18 13c0-5-10-5-10 0 0 4.8 10 2.7 10 7.4 0 5.5-10 5.5-10 0M22 18v14h5.6c6.1 0 6.1-7 0-7H22h5c5.7 0 5.7-7 0-7Z" fill="none" stroke="white" stroke-width="3.3" stroke-linejoin="round"/>
+    </svg>
+    <strong>SmartBase</strong>
   </div>
-  <div id="modal-layer" hidden></div>
-  <noscript>Для переключения экранов и редактирования нужен JavaScript.</noscript>
+  <span class="studio-rule"></span>
+  <div class="switcher">
+    <button id="browse" aria-haspopup="dialog" aria-expanded="false" aria-controls="library" title="Выбрать экран (Ctrl + K)">
+      <span data-glyph="grid"></span><span id="view-title"></span><span data-glyph="down"></span>
+    </button>
+    <select class="offscreen-select" id="view-picker" tabindex="-1" aria-label="Выбрать экран"></select>
+    <section id="library" role="dialog" aria-label="Каталог макета" hidden>
+      <div class="search-line"><span data-glyph="search"></span><input type="search" autocomplete="off" id="filter" placeholder="Найти экран или окно" aria-label="Поиск в каталоге"><kbd>Esc</kbd></div>
+      <div id="kinds" aria-label="Разделы каталога" role="group">
+        <button data-kind="screen">Экраны</button><button data-kind="dialog">Окна</button><button data-kind="foundation">Компоненты</button>
+      </div>
+      <div id="matches"></div>
+    </section>
+  </div>
+  <div class="studio-actions">
+    <button id="theme-toggle" role="switch" aria-checked="false" aria-label="Темная тема" title="Включить темную тему">
+      <span data-glyph="sun"></span><span data-glyph="moon"></span>
+    </button>
+    <button id="show-source" aria-label="Сведения о макете" aria-expanded="false" title="Сведения о макете"><span data-glyph="info"></span></button>
+    <button id="toggle-editor" aria-label="Редактор CSS" aria-expanded="false" title="Редактор CSS"><span data-glyph="code"></span><span>Редактор CSS</span></button>
+    <button class="primary" id="export-prototype" title="Сохранить автономный HTML" aria-label="Сохранить HTML"><span data-glyph="download"></span><span>Сохранить HTML</span></button>
+  </div>
+</header>
+<div id="workspace">
+  <main id="preview" aria-label="Макет интерфейса">
+    <div id="surface" data-state="loading">
+      <div id="stage-viewport" inert>
+        <div id="app-window">
+          <div id="window-caption">
+            <img data-app-icon width="16" height="16" draggable="false" alt="">
+            <span id="window-title">SmartBase</span>
+            <button id="window-min" title="Свернуть" aria-label="Свернуть"><svg width="10" height="10" aria-hidden="true"><path d="M0 5.5h10"/></svg></button>
+            <button id="window-max" title="Развернуть" aria-label="Развернуть"><svg width="10" height="10" aria-hidden="true"><path d="M.5 .5h9v9h-9z"/></svg></button>
+            <button id="window-close" title="Закрыть" aria-label="Закрыть"><svg width="10" height="10" aria-hidden="true"><path d="m0 0 10 10M10 0 0 10"/></svg></button>
+          </div>
+          <div id="stage-sizer"><div id="prototype-root"></div></div>
+        </div>
+      </div>
+      <div id="startup">
+        <section id="splash" aria-label="Запуск SmartBase">
+          <header><b>SmartBase</b><small>Версия 2.0.1</small></header>
+          <div class="splash-body">
+            <span>Запуск приложения</span>
+            <strong id="startup-status" role="status">Подготовка…</strong>
+            <div class="startup-progress">
+              <div role="progressbar" id="startup-track" aria-label="Загрузка SmartBase" aria-valuenow="0"><div></div></div>
+              <span id="startup-percent">0%</span>
+            </div>
+          </div>
+        </section>
+        <button id="startup-back" hidden>Вернуться к макету</button>
+      </div>
+      <button id="window-open" hidden><img data-app-icon alt="" width="16" height="16"><span></span></button>
+    </div>
+    <footer class="studio studio-footer">
+      <span id="view-size"></span>
+      <div id="dock" role="toolbar" aria-label="Навигация и масштаб">
+        <button id="prev" title="Предыдущий экран" aria-label="Предыдущий экран"><span data-glyph="left"></span></button>
+        <button id="position" title="Открыть каталог" aria-label="Открыть каталог"></button>
+        <button id="next" title="Следующий экран" aria-label="Следующий экран"><span data-glyph="right"></span></button>
+        <span class="studio-rule"></span>
+        <button id="smaller" title="Уменьшить" aria-label="Уменьшить"><span data-glyph="minus"></span></button>
+        <label class="zoom"><span id="percent"></span><span data-glyph="down"></span><select id="scale-picker" aria-label="Масштаб макета">
+          <option value="fit">По размеру окна</option><option value=".25">25%</option><option value=".5">50%</option><option value=".75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option>
+        </select></label>
+        <button id="larger" title="Увеличить" aria-label="Увеличить"><span data-glyph="plus"></span></button>
+        <span class="studio-rule"></span>
+        <button id="fit-view" aria-label="По размеру окна" title="По размеру окна"><span data-glyph="fit"></span></button>
+        <button id="present" aria-label="Скрыть панели" title="Скрыть панели (F)"><span data-glyph="expand"></span></button>
+      </div>
+      <span id="demo">Демонстрационные данные</span>
+    </footer>
+    <button class="studio" id="return-tools" title="Показать панели (Esc)" aria-label="Показать панели" hidden><span data-glyph="collapse"></span></button>
+    <div id="workbench-status" role="status" aria-live="polite"></div>
+  </main>
+  <aside id="css-editor" class="studio" aria-label="Редактор CSS макета" hidden>
+    <div class="panel-title"><h2>Редактор CSS</h2><button aria-label="Закрыть редактор" data-close="toggle-editor"><span data-glyph="close"></span></button></div>
+    <p>Правила действуют на весь макет. Сохраните HTML, чтобы открыть его с вашими изменениями.</p>
+    <label for="css-source">Дополнительные стили</label>
+    <textarea id="css-source" autocomplete="off" spellcheck="false" placeholder=".sb-stage {&#10;  --font-size-base: 14px;&#10;}"></textarea>
+    <div class="studio-actions"><button id="apply-css" class="primary">Применить</button><button id="reset-css">Сбросить</button></div>
+  </aside>
+  <aside id="info-panel" class="studio" hidden>
+    <div class="panel-title"><h2>О макете</h2><button aria-label="Закрыть сведения" data-close="show-source"><span data-glyph="close"></span></button></div>
+    <p>Все данные вымышлены. Изменения остаются на странице до перезагрузки. Подключения к базам, обработка файлов и расчеты имитируются.</p>
+    <p>Дважды нажмите на ячейку таблицы, чтобы изменить ее, или на событие календаря, чтобы открыть его.</p>
+    <p>Кнопка над значками скрывает и открывает боковую панель. Тяните за три точки справа от нее, чтобы изменить ширину. В карточке записи так можно изменить высоту списка свойств. Двойной щелчок вернет исходный размер. С клавиатуры используйте стрелки, для сброса нажмите Enter.</p>
+    <button id="replay-startup"><span data-glyph="play"></span>Показать окно загрузки</button>
+    <div class="hotkeys"><span>Каталог</span><kbd>Ctrl / ⌘ K</kbd><span>Скрыть панели</span><kbd>F</kbd><span>Вернуть панели</span><kbd>Esc</kbd></div>
+    <details><summary>Исходники экрана</summary><section id="source-info" hidden></section></details>
+  </aside>
+</div>
+<div id="modal-layer" hidden></div>
+<noscript>Для работы макета включите JavaScript в браузере.</noscript>
 </body>
 </html>

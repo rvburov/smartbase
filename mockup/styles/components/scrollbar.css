@@ -1,0 +1,83 @@
+/* Полоса прокрутки — одна на всю программу, как глобальный стиль ScrollBar.
+   Программа: Assets/Styles/Controls.axaml — ScrollBar, Thumb, ScrollLineButton.
+   Слой: компонент — действует в каждой прокручиваемой области сцены и окон
+   (окна расширений тоже лежат в .sb-dialog).
+   Классическая полоса: дорожка видна всегда, стрелки на концах, ползунок-пилюля
+   с полями по 2 px поперек прокрутки (радиус 5 у пилюли → 7 с учетом полей).
+   Селекторы — простым списком: с :is() браузер не рисует кнопки-стрелки. */
+
+.sb-stage ::-webkit-scrollbar,
+.sb-dialog ::-webkit-scrollbar {
+  width: var(--scroll-bar-thickness);
+  height: var(--scroll-bar-thickness);
+  background: var(--scroll-track);
+}
+
+.sb-stage ::-webkit-scrollbar-track,
+.sb-dialog ::-webkit-scrollbar-track,
+.sb-stage ::-webkit-scrollbar-corner,
+.sb-dialog ::-webkit-scrollbar-corner {
+  background: var(--scroll-track);
+}
+
+/* Ползунок: длина не меньше 28 (MinHeight/MinWidth у Thumb). */
+.sb-stage ::-webkit-scrollbar-thumb,
+.sb-dialog ::-webkit-scrollbar-thumb {
+  min-width: 28px;
+  min-height: 28px;
+  border: 2px solid transparent;
+  border-radius: 7px;
+  background: var(--scroll-thumb) padding-box;
+}
+.sb-stage ::-webkit-scrollbar-thumb:vertical,
+.sb-dialog ::-webkit-scrollbar-thumb:vertical {
+  border-width: 0 2px;
+}
+.sb-stage ::-webkit-scrollbar-thumb:horizontal,
+.sb-dialog ::-webkit-scrollbar-thumb:horizontal {
+  border-width: 2px 0;
+}
+.sb-stage ::-webkit-scrollbar-thumb:hover,
+.sb-dialog ::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scroll-thumb-hover);
+}
+.sb-stage ::-webkit-scrollbar-thumb:active,
+.sb-dialog ::-webkit-scrollbar-thumb:active {
+  background-color: var(--scroll-thumb-pressed);
+}
+
+/* Кнопки-стрелки: квадрат толщины полосы, шеврон 12×6 (6×12) — Viewbox шаблона.
+   Картинки --scroll-arrow-* собирает sync-tokens.py для каждой темы. */
+.sb-stage ::-webkit-scrollbar-button:single-button,
+.sb-dialog ::-webkit-scrollbar-button:single-button {
+  display: block;
+  width: var(--scroll-bar-thickness);
+  height: var(--scroll-bar-thickness);
+  background-color: var(--scroll-track);
+  background-repeat: no-repeat;
+  background-position: center;
+}
+.sb-stage ::-webkit-scrollbar-button:single-button:vertical,
+.sb-dialog ::-webkit-scrollbar-button:single-button:vertical {
+  background-size: 12px 6px;
+}
+.sb-stage ::-webkit-scrollbar-button:single-button:horizontal,
+.sb-dialog ::-webkit-scrollbar-button:single-button:horizontal {
+  background-size: 6px 12px;
+}
+.sb-stage ::-webkit-scrollbar-button:single-button:vertical:decrement,
+.sb-dialog ::-webkit-scrollbar-button:single-button:vertical:decrement {
+  background-image: var(--scroll-arrow-up);
+}
+.sb-stage ::-webkit-scrollbar-button:single-button:vertical:increment,
+.sb-dialog ::-webkit-scrollbar-button:single-button:vertical:increment {
+  background-image: var(--scroll-arrow-down);
+}
+.sb-stage ::-webkit-scrollbar-button:single-button:horizontal:decrement,
+.sb-dialog ::-webkit-scrollbar-button:single-button:horizontal:decrement {
+  background-image: var(--scroll-arrow-left);
+}
+.sb-stage ::-webkit-scrollbar-button:single-button:horizontal:increment,
+.sb-dialog ::-webkit-scrollbar-button:single-button:horizontal:increment {
+  background-image: var(--scroll-arrow-right);
+}

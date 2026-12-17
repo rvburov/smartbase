@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""Экспорт ресурсов AXAML в HTML-макет; --check ничего не записывает и выявляет устаревший экспорт."""
+"""Токены системы дизайна: mockup/tokens/tokens.json <-> ресурсы AXAML программы.
+
+Команды:
+  build  собрать styles/tokens.css, js/tokens.js и js/icons.js из tokens.json;
+  push   записать значения tokens.json в AXAML программы, затем build;
+  pull   забрать значения из AXAML программы в tokens.json, затем build;
+  adopt  принять новую светлую тему: themes.light становится значениями программы в
+         tokens.json (все или только названные ресурсы). AXAML меняет следующий push;
+  check  ничего не записывает: код 1, если tokens.json и AXAML расходятся
+         или сгенерированные файлы устарели.
+
+themes.light — новая светлая тема: она видна в макете, но push ее не переносит, пока
+владелец не решил (adopt). Тема «dark» живет только в макете: в программе темной темы нет.
+"""
 import argparse
 import hashlib
 import json
@@ -11,6 +24,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / 'mockup'
+TOKENS = DEST / 'tokens' / 'tokens.json'
 KEY = '{http://schemas.microsoft.com/winfx/2006/xaml}Key'
 SOURCES = tuple('Assets/Styles/' + name + '.axaml' for name in (
     'Colors', 'Typography', 'Controls', 'WindowMetrics', 'Icons',
@@ -22,38 +36,12 @@ SOURCES = tuple('Assets/Styles/' + name + '.axaml' for name in (
     'Controls/Widgets/NoticeBanner.axaml', 'Controls/Components/ActivityBar.axaml',
     'Views/MainWindow.axaml',
 )
-RESOURCE_TYPES = {'Color', 'Double', 'FontFamily', 'FontWeight', 'CornerRadius', 'Thickness', 'StreamGeometry'}
+# Типы ресурсов-значений. SolidColorBrush попадает сюда, только если цвет записан
+# прямо в атрибуте (кисти полос прокрутки); кисть-ссылка на Color — не токен.
+VALUE_TYPES = {'Color', 'Double', 'FontFamily', 'FontWeight', 'CornerRadius', 'Thickness'}
 NUMBER = r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)'
 RESOURCE = re.compile(r'^\{(?:Static|Dynamic)Resource\s+(\w+)\}$')
-LABELS = {
-    'ColorBg': 'Основной фон', 'ColorSecondaryBg': 'Фон полей',
-    'ColorInactiveBg': 'Неактивная область', 'ColorActivityBar': 'Панель разделов',
-    'ColorSeparator': 'Разделители', 'ColorLineStrong': 'Контрастная линия',
-    'ColorPrimaryText': 'Основной текст', 'ColorSecondaryText': 'Вторичный текст',
-    'ColorAccent': 'Акцент', 'ColorAccentLight': 'Акцентная подложка',
-    'ColorRed': 'Ошибка и удаление', 'ColorGreen': 'Успех', 'ColorOrange': 'Предупреждение',
-    'ColorRedLight': 'Подложка ошибки', 'ColorGreenLight': 'Подложка успеха',
-    'ColorTextSelection': 'Выделение текста', 'ColorCode': 'Код в тексте',
-    'ColorHighlight': 'Подсветка', 'ColorHover': 'Наведение',
-    'FontSizeSmall': 'Подпись', 'FontSizeBase': 'Основной текст', 'FontSizeH3': 'Подзаголовок',
-    'FontSizeMedium': 'Заголовок блока', 'FontSizeLarge': 'Заголовок окна', 'FontSizeMono': 'Код',
-    'ControlHeightStandard': 'Высота поля и кнопки', 'RowHeightStandard': 'Высота строки',
-    'PopupContentWidth': 'Ширина списка', 'DialogWidthCompact': 'Компактное окно',
-    'DialogWidthBase': 'Обычное окно', 'DialogWidthWide': 'Широкое окно', 'DialogWidthData': 'Окно с данными',
-}
-ALIASES = {
-    'bg': 'ColorBg', 'surface': 'ColorBg', 'surface-2': 'ColorSecondaryBg',
-    'surface-3': 'ColorInactiveBg', 'page-bg': 'ColorInactiveBg',
-    'text': 'ColorPrimaryText', 'muted': 'ColorSecondaryText',
-    'accent': 'ColorAccent', 'accent-soft': 'ColorAccentLight', 'accent-ink': 'SystemAccentColorDark1',
-    'border': 'ColorSeparator', 'border-strong': 'ColorLineStrong', 'hover': 'ColorHover',
-    'danger': 'ColorRed', 'danger-soft': 'ColorRedLight', 'success': 'ColorGreen',
-    'success-soft': 'ColorGreenLight', 'warning': 'ColorOrange', 'warning-soft': 'ColorHighlight',
-    'font-base': 'FontFamilyBase', 'font-mono': 'FontFamilyMono',
-    'font-weight-normal': 'FontWeightNormal', 'font-weight-bold': 'FontWeightBold',
-    'radius-sm': 'RadiusXS', 'radius': 'RadiusBase', 'radius-md': 'RadiusMedium', 'radius-lg': 'RadiusLarge',
-    'control-height': 'ControlHeightStandard', 'font-size': 'FontSizeBase',
-}
+COLOR = re.compile(r'^#(?:[\da-fA-F]{6}|[\da-fA-F]{8})$')
 ICON_ALIASES = {
     'calendar': 'IconCalendarDate', 'table': 'IconCollection', 'document': 'IconFileText',
     'file': 'IconFileText', 'columns': 'IconMoveHorizontal', 'import': 'IconDownload',
@@ -66,6 +54,14 @@ ICON_ALIASES = {
     'x': 'IconClose', 'upload': 'IconOpenExternal', 'circle-check': 'IconCheckCheck',
     'checkCircle': 'IconCheckCheck',
 }
+WEIGHTS = {'Thin': '100', 'ExtraLight': '200', 'UltraLight': '200', 'Light': '300',
+           'Normal': '400', 'Regular': '400', 'Medium': '500', 'SemiBold': '600',
+           'DemiBold': '600', 'Bold': '700', 'ExtraBold': '800', 'UltraBold': '800',
+           'Black': '900', 'Heavy': '900'}
+
+
+class TokenError(Exception):
+    pass
 
 
 def local(tag):
@@ -83,24 +79,24 @@ def numbers(value):
     return [part.strip() for part in value.split(',')]
 
 
+def css_color(value):
+    # Avalonia: AARRGGBB; CSS: RRGGBBAA.
+    return '#' + value[3:] + value[1:3] if len(value) == 9 else value
+
+
 def css_value(kind, name, value):
     if kind == 'StreamGeometry':
         return None
     if kind == 'FontWeight':
-        weights = {'Thin': '100', 'ExtraLight': '200', 'UltraLight': '200', 'Light': '300',
-                   'Normal': '400', 'Regular': '400', 'Medium': '500', 'SemiBold': '600',
-                   'DemiBold': '600', 'Bold': '700', 'ExtraBold': '800', 'UltraBold': '800',
-                   'Black': '900', 'Heavy': '900'}
-        if value not in weights and not value.isdigit():
-            raise ValueError('Неизвестный вес шрифта: ' + value)
-        return weights.get(value, value)
-    if kind == 'Color' and re.fullmatch(r'#[\da-fA-F]{8}', value):
-        # Avalonia: AARRGGBB; CSS: RRGGBBAA.
-        return '#' + value[3:] + value[1:3]
+        if value not in WEIGHTS and not value.isdigit():
+            raise TokenError('Неизвестный вес шрифта: ' + value)
+        return WEIGHTS.get(value, value)
+    if kind in ('Color', 'SolidColorBrush'):
+        return css_color(value)
     if kind in ('Double', 'Thickness', 'CornerRadius'):
         parts = numbers(value)
         if parts is None:
-            raise ValueError('Нечисловой ресурс ' + name + ': ' + value)
+            raise TokenError('Нечисловой ресурс ' + name + ': ' + value)
         if kind == 'Thickness':
             if len(parts) == 2:
                 parts = [parts[1], parts[0]]
@@ -110,6 +106,138 @@ def css_value(kind, name, value):
         return ' '.join(part + ('' if unitless else 'px') for part in parts)
     return value
 
+
+def validate(kind, name, value):
+    if kind in ('Color', 'SolidColorBrush') and not COLOR.match(value):
+        raise TokenError(f'{name}: цвет пишется как #RRGGBB или #AARRGGBB, получено {value!r}')
+    if kind in ('Double', 'Thickness', 'CornerRadius') and numbers(value) is None:
+        raise TokenError(f'{name}: нужно число или числа через запятую, получено {value!r}')
+    css_value(kind, name, value)
+
+
+# ── AXAML ────────────────────────────────────────────────────────────────────
+
+def read_axaml(root=ROOT):
+    """Все ресурсы-значения и геометрии из исходных AXAML."""
+    result = {'values': {}, 'types': {}, 'locations': {}, 'paths': {}, 'rules': {}, 'documents': {},
+              'hashes': {source: hashlib.sha256((root / source).read_bytes()).hexdigest() for source in SOURCES}}
+    for source in SOURCES:
+        document = result['documents'][source] = ET.parse(root / source).getroot()
+        for element in document.iter():
+            name, kind = element.get(KEY), local(element.tag)
+            if not name:
+                continue
+            if kind == 'SolidColorBrush' and COLOR.match(element.get('Color') or ''):
+                value = element.get('Color')
+            elif kind in VALUE_TYPES or kind == 'StreamGeometry':
+                value = ' '.join((element.text or '').split())
+            else:
+                continue
+            if not value:
+                continue
+            if name in result['values'] and (result['values'][name] != value or result['types'][name] != kind):
+                raise TokenError('Неоднозначный ресурс: ' + name)
+            result['values'][name], result['types'][name], result['locations'][name] = value, kind, source
+            if kind == 'StreamGeometry':
+                prefix = re.match(r'^F([01])\s*', value)
+                result['rules'][name] = 'nonzero' if prefix and prefix[1] == '1' else 'evenodd'
+                result['paths'][name] = re.sub(r'^F[01]\s*', '', value)
+    # Шеврон ComboBox — геометрия прямо в шаблоне, а не ресурс: берем ее оттуда же.
+    for element in result['documents']['Assets/Styles/ComboBoxTheme.axaml'].iter():
+        if local(element.tag) == 'PathIcon' and element.get('Name', element.get('{http://schemas.microsoft.com/winfx/2006/xaml}Name')) == 'DropDownGlyph':
+            result['paths']['ComboBoxDropDownGlyph'] = element.get('Data')
+            result['rules']['ComboBoxDropDownGlyph'] = 'evenodd'
+    if 'ComboBoxDropDownGlyph' not in result['paths']:
+        raise TokenError('В ComboBoxTheme.axaml не найден PathIcon DropDownGlyph')
+    return result
+
+
+def write_axaml_value(text, kind, name, value):
+    """Меняет одно значение в тексте AXAML, не трогая разметку и комментарии."""
+    key = re.escape(name)
+    if kind == 'SolidColorBrush':
+        pattern = re.compile(rf'(<SolidColorBrush\b[^>]*\bx:Key="{key}"[^>]*\bColor=")([^"]*)(")'
+                             rf'|(<SolidColorBrush\b[^>]*\bColor=")([^"]*)("[^>]*\bx:Key="{key}")')
+        def swap(match):
+            return (match[1] + value + match[3]) if match[1] else (match[4] + value + match[6])
+    else:
+        pattern = re.compile(rf'(<(?:x:)?{kind}\b[^>]*\bx:Key="{key}"[^>]*>)([^<]*)(</(?:x:)?{kind}>)')
+        def swap(match):
+            return match[1] + value + match[3]
+    result, count = pattern.subn(swap, text)
+    if count != 1:
+        raise TokenError(f'{name}: в AXAML найдено {count} мест вместо одного')
+    return result
+
+
+# ── tokens.json ──────────────────────────────────────────────────────────────
+
+def load_tokens(path=TOKENS):
+    if not path.exists():
+        raise TokenError(f'Нет {path.relative_to(ROOT)}: создайте его командой pull')
+    data = json.loads(path.read_text(encoding='utf-8'))
+    for name, item in data['resources'].items():
+        validate(item['type'], name, item['value'])
+    for theme, values in data.get('themes', {}).items():
+        for name, value in values.items():
+            item = data['resources'].get(name)
+            if not item:
+                raise TokenError(f'Тема {theme}: нет ресурса {name}')
+            if item['type'] not in ('Color', 'SolidColorBrush'):
+                raise TokenError(f'Тема {theme}: {name} не цвет — темы меняют только цвета')
+            validate(item['type'], name, value)
+    for theme, values in data.get('mockupOnly', {}).items():
+        for name, value in values.items():
+            if not COLOR.match(value):
+                raise TokenError(f'mockupOnly.{theme}.{name}: нужен цвет #RRGGBB или #AARRGGBB')
+    for alias, name in data.get('aliases', {}).items():
+        if name not in data['resources'] and name not in data.get('mockupOnly', {}).get('light', {}):
+            raise TokenError(f'Псевдоним {alias}: нет токена {name}')
+    return data
+
+
+def dump_tokens(data):
+    return json.dumps(data, ensure_ascii=False, indent=2) + '\n'
+
+
+def tokens_from_axaml(axaml, previous=None):
+    previous = previous or {}
+    old = previous.get('resources', {})
+    resources = {}
+    for name, value in axaml['values'].items():
+        kind = axaml['types'][name]
+        if kind == 'StreamGeometry':
+            continue
+        item = {'type': kind, 'value': value, 'source': axaml['locations'][name]}
+        if old.get(name, {}).get('label'):
+            item['label'] = old[name]['label']
+        resources[name] = item
+    data = {key: value for key, value in previous.items() if key != 'resources'}
+    data.setdefault('$comment', 'Источник значений системы дизайна. Правка: mockup/README.md, раздел «Токены».')
+    data['resources'] = resources
+    data.setdefault('themes', {'dark': {}})
+    data.setdefault('mockupOnly', {'light': {}, 'dark': {}})
+    data.setdefault('aliases', {})
+    return data
+
+
+def differences(data, axaml):
+    """Расхождения tokens.json и AXAML: (ключ, в json, в AXAML)."""
+    result = []
+    names = [name for name, kind in axaml['types'].items() if kind != 'StreamGeometry']
+    for name in names:
+        item = data['resources'].get(name)
+        if item is None:
+            result.append((name, None, axaml['values'][name]))
+        elif item['value'] != axaml['values'][name] or item['type'] != axaml['types'][name]:
+            result.append((name, item['value'], axaml['values'][name]))
+    for name, item in data['resources'].items():
+        if name not in axaml['values']:
+            result.append((name, item['value'], None))
+    return result
+
+
+# ── сборка макета ────────────────────────────────────────────────────────────
 
 def icon_metadata(documents, values, paths, rules):
     result = {name: {'viewBox': '0 0 24 24', 'fillRule': rules[name], 'filled': False} for name in paths}
@@ -157,23 +285,27 @@ def icon_metadata(documents, values, paths, rules):
     return result
 
 
-def render():
-    values, types, locations, paths, rules, documents = {}, {}, {}, {}, {}, {}
-    source_hashes = {source: hashlib.sha256((ROOT / source).read_bytes()).hexdigest() for source in SOURCES}
-    for source in SOURCES:
-        document = documents[source] = ET.parse(ROOT / source).getroot()
-        for element in document.iter():
-            name, kind = element.get(KEY), local(element.tag)
-            value = ' '.join((element.text or '').split())
-            if not name or not value or kind not in RESOURCE_TYPES:
-                continue
-            if name in values and (values[name] != value or types[name] != kind):
-                raise ValueError('Неоднозначный ресурс: ' + name)
-            values[name], types[name], locations[name] = value, kind, source
-            if kind == 'StreamGeometry':
-                prefix = re.match(r'^F([01])\s*', value)
-                rules[name] = 'nonzero' if prefix and prefix[1] == '1' else 'evenodd'
-                paths[name] = re.sub(r'^F[01]\s*', '', value)
+def scroll_arrows(paths, color):
+    """Стрелки полосы прокрутки готовыми картинками: в url() переменная цвета не подставляется.
+    Холст 16×8 (8×16) и обводка 2 — как в шаблоне ScrollBar (Controls.axaml)."""
+    lines = ['', '  /* Стрелки полосы прокрутки: IconScroll* цветом BrushScrollbarArrow */']
+    for side, key, box in (('up', 'IconScrollUp', '16 8'), ('down', 'IconScrollDown', '16 8'),
+                           ('left', 'IconScrollLeft', '8 16'), ('right', 'IconScrollRight', '8 16')):
+        if key not in paths:
+            continue
+        svg = (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {box}'><path d='{paths[key]}' fill='none' "
+               f"stroke='{color}' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>")
+        lines.append(f'  --scroll-arrow-{side}: url("data:image/svg+xml,{svg.replace("#", "%23")}");')
+    return lines
+
+
+def render(data, axaml):
+    resources = data['resources']
+    values = {name: item['value'] for name, item in resources.items()}
+    types = {name: item['type'] for name, item in resources.items()}
+    locations = {name: item['source'] for name, item in resources.items()}
+    paths, rules, documents = axaml['paths'], axaml['rules'], axaml['documents']
+    extra = data.get('mockupOnly', {})
 
     spacing_sources, style_values = {}, []
     for source, document in documents.items():
@@ -193,14 +325,18 @@ def render():
                         spacing_sources.setdefault(format(float(part), 'g'), set()).add(source)
 
     def items(names):
-        return [{'key': name, 'value': values[name], 'label': LABELS.get(name, name),
-                 'source': locations[name], 'cssValue': css_value(types[name], name, values[name])}
+        return [{'key': name, 'value': values[name], 'label': resources[name].get('label', name),
+                 'source': locations[name], 'cssValue': css_value(types[name], name, values[name]),
+                 **{theme: css_color(theme_values[name]) for theme, theme_values in data.get('themes', {}).items() if name in theme_values}}
                 for name in names if name in values]
 
     spacing = [{'key': 'space-' + value.replace('.', '-'), 'value': value, 'label': value + ' DIP', 'sources': sorted(sources)}
                for value, sources in sorted(spacing_sources.items(), key=lambda item: float(item[0]))]
+    themes = {theme: {name: css_color(value) for name, value in theme_values.items()}
+              for theme, theme_values in data.get('themes', {}).items()}
     tokens = {
-        'palette': items(name for name in values if name.startswith('Color') and types[name] == 'Color'),
+        'palette': items(name for name in values if types[name] == 'Color' and name.startswith('Color'))
+                   + items(name for name in values if types[name] == 'SolidColorBrush'),
         'fontSizes': items(['FontSizeSmall', 'FontSizeBase', 'FontSizeMono', 'FontSizeH3', 'FontSizeMedium', 'FontSizeLarge']),
         'fontFamilies': items(name for name in values if types[name] == 'FontFamily'),
         'fontWeights': items(name for name in values if types[name] == 'FontWeight'),
@@ -210,31 +346,54 @@ def render():
                           'DialogHeightWide', 'DialogHeightData', 'DialogPadding']),
         'widths': items(name for name in values if types[name] == 'Double' and 'Width' in name),
         'spacing': spacing, 'values': values, 'types': types, 'resourceSources': locations,
-        'styleValues': style_values, 'sources': list(SOURCES), 'sourceHashes': source_hashes,
-        'metadata': {'schemaVersion': 2, 'units': 'Avalonia DIP; 1 DIP = 1 CSS px at scale 1',
+        'themes': themes, 'mockupOnly': extra, 'aliases': data.get('aliases', {}),
+        'styleValues': style_values, 'sources': list(SOURCES), 'sourceHashes': axaml['hashes'],
+        'metadata': {'schemaVersion': 3, 'units': 'Avalonia DIP; 1 DIP = 1 CSS px at scale 1',
                      'generator': 'mockup/scripts/sync-tokens.py',
                      'generatorSha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                     'sourceDigest': hashlib.sha256(json.dumps(source_hashes, sort_keys=True).encode()).hexdigest()},
+                     'tokensSha256': hashlib.sha256(dump_tokens(data).encode()).hexdigest(),
+                     'sourceDigest': hashlib.sha256(json.dumps(axaml['hashes'], sort_keys=True).encode()).hexdigest()},
     }
-    css = ['/* Создано mockup/scripts/sync-tokens.py из AXAML. Не редактировать вручную. */',
-           '/* source-sha256: ' + tokens['metadata']['sourceDigest'] + ' */', ':root {']
+
+    # Переменные темы объявлены на корне документа: псевдонимы (var(--…)) вычисляются там же
+    # и подхватывают значения выбранной темы. Тему ставит атрибут <html data-theme="dark">.
+    css = ['/* Создано mockup/scripts/sync-tokens.py из mockup/tokens/tokens.json. Не редактировать вручную. */',
+           '/* tokens-sha256: ' + tokens['metadata']['tokensSha256'] + ' */',
+           '', '/* Ресурсы программы */', ':root {']
     for name, value in values.items():
         rendered = css_value(types[name], name, value)
-        if rendered is None:
-            continue
         css.append(f'  --{css_name(name)}: {rendered};')
         css.append(f'  --{name}: var(--{css_name(name)});')
         css.append(f'  --{name[0].lower() + name[1:]}: var(--{css_name(name)});')
-    for alias, name in ALIASES.items():
-        if name not in values:
-            raise ValueError('Нет исходного ресурса для alias: ' + name)
-        if alias != css_name(name):
-            css.append(f'  --{alias}: var(--{css_name(name)});')
-        css.append(f'  --sb-{alias}: var(--{css_name(name)});')
+    css.append('')
+    css.append('  /* Токены только макета */')
+    for name, value in extra.get('light', {}).items():
+        css.append(f'  --{name}: {css_color(value)};')
+    css.append('')
+    css.append('  /* Смысловые псевдонимы: стили компонентов пишутся через них */')
+    for alias, name in data.get('aliases', {}).items():
+        target = css_name(name) if name in values else name
+        if alias != target:
+            css.append(f'  --{alias}: var(--{target});')
+        css.append(f'  --sb-{alias}: var(--{target});')
+    css.append('')
+    css.append('  /* Шаг отступов, найденный в разметке */')
     for item in spacing:
         css.append(f'  --{item["key"]}: {item["value"]}px;')
         css.append(f'  --sb-{item["key"]}: var(--{item["key"]});')
+    css.extend(scroll_arrows(paths, css_value('SolidColorBrush', '', values.get('BrushScrollbarArrow', '#7A7A80'))))
     css.extend(['}', ''])
+    for theme, theme_values in themes.items():
+        css.append(f'/* Тема «{theme}»: только цвета, остальное — из ресурсов программы */')
+        css.append(f':root[data-theme="{theme}"] {{')
+        css.append(f'  color-scheme: {"dark" if theme == "dark" else "light"};')
+        for name, value in theme_values.items():
+            css.append(f'  --{css_name(name)}: {value};')
+        for name, value in extra.get(theme, {}).items():
+            css.append(f'  --{name}: {css_color(value)};')
+        if 'BrushScrollbarArrow' in theme_values:
+            css.extend(scroll_arrows(paths, theme_values['BrushScrollbarArrow']))
+        css.extend(['}', ''])
 
     icon_aliases = {}
     for name in paths:
@@ -247,9 +406,10 @@ def render():
             icon_aliases[css_name(alias)] = name
     metrics = icon_metadata(documents, values, paths, rules)
     icon_js = '// Геометрии и метрики из AXAML. Создано mockup/scripts/sync-tokens.py.\n'
-    for name, data in [('icons', paths), ('iconMetrics', metrics), ('iconAliases', icon_aliases),
-                       ('iconSourceHashes', source_hashes), ('iconTokens', {name: value for name, value in values.items() if name.startswith(('IconSize', 'IconStroke'))})]:
-        icon_js += 'export const ' + name + ' = ' + json.dumps(data, ensure_ascii=False, indent=2) + ';\n'
+    for name, value in [('icons', paths), ('iconMetrics', metrics), ('iconAliases', icon_aliases),
+                        ('iconSourceHashes', axaml['hashes']),
+                        ('iconTokens', {name: value for name, value in values.items() if name.startswith(('IconSize', 'IconStroke'))})]:
+        icon_js += 'export const ' + name + ' = ' + json.dumps(value, ensure_ascii=False, indent=2) + ';\n'
     icon_js += r'''
 const escapeAttribute = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 export function icon(name, size = 18, extraClass = '') {
@@ -272,24 +432,122 @@ export function icon(name, size = 18, extraClass = '') {
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--check', action='store_true')
-    args = parser.parse_args()
-    outputs = render()
-    stale = []
+def write(outputs):
     for path, content in outputs.items():
-        if args.check:
-            if not path.exists() or path.read_text(encoding='utf-8') != content:
-                stale.append(str(path.relative_to(ROOT)))
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding='utf-8')
-    if stale:
-        print('Нужно обновить экспорт: ' + ', '.join(stale), file=sys.stderr)
-        return 1
-    print('Ресурсы макета актуальны.' if args.check else 'Ресурсы макета обновлены.')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+
+
+def show(value):
+    return '—' if value is None else value
+
+
+# ── команды ──────────────────────────────────────────────────────────────────
+
+def command_build():
+    write(render(load_tokens(), read_axaml()))
+    print('Макет собран из tokens.json.')
     return 0
+
+
+def command_pull():
+    axaml = read_axaml()
+    previous = json.loads(TOKENS.read_text(encoding='utf-8')) if TOKENS.exists() else {}
+    before = previous.get('resources', {})
+    data = tokens_from_axaml(axaml, previous)
+    changed = [name for name, item in data['resources'].items() if before.get(name, {}).get('value') != item['value']]
+    TOKENS.parent.mkdir(parents=True, exist_ok=True)
+    TOKENS.write_text(dump_tokens(data), encoding='utf-8')
+    data = load_tokens()
+    write(render(data, axaml))
+    print(f'Из AXAML забрано изменений: {len(changed)}.' + (' ' + ', '.join(changed[:20]) if changed else ''))
+    return 0
+
+
+def command_adopt(names):
+    data = load_tokens()
+    light = data.get('themes', {}).get('light', {})
+    unknown = [name for name in names if name not in light]
+    if unknown:
+        raise TokenError('В themes.light нет: ' + ', '.join(unknown))
+    accepted = [name for name in light if not names or name in names]
+    if not accepted:
+        raise TokenError('Принимать нечего: themes.light пуста')
+    for name in accepted:
+        before, data['resources'][name]['value'] = data['resources'][name]['value'], light.pop(name)
+        print(f'  {name}: {before} → {data["resources"][name]["value"]}')
+    TOKENS.write_text(dump_tokens(data), encoding='utf-8')
+    write(render(load_tokens(), read_axaml()))
+    print(f'Принято значений: {len(accepted)}. Программа еще не менялась: перенести — push.')
+    return 0
+
+
+def command_push():
+    data = load_tokens()
+    axaml = read_axaml()
+    diff = differences(data, axaml)
+    missing = [name for name, _, actual in diff if actual is None]
+    if missing:
+        raise TokenError('В AXAML нет ресурсов: ' + ', '.join(missing) + '. Новый ресурс сначала заводится в AXAML.')
+    texts = {}
+    for name, wanted, actual in diff:
+        if wanted is None:
+            continue  # ресурс есть только в AXAML: его забирает pull
+        source = axaml['locations'][name]
+        text = texts.get(source) or (ROOT / source).read_text(encoding='utf-8')
+        texts[source] = write_axaml_value(text, axaml['types'][name], name, wanted)
+        print(f'  {name}: {actual} → {wanted}  ({source})')
+    for source, text in texts.items():
+        (ROOT / source).write_text(text, encoding='utf-8')
+    axaml = read_axaml()
+    rest = differences(data, axaml)
+    if rest:
+        raise TokenError('После записи остались расхождения: ' + ', '.join(name for name, *_ in rest))
+    write(render(data, axaml))
+    print(f'В AXAML программы записано значений: {sum(1 for _, wanted, _ in diff if wanted is not None)}.'
+          ' Темы light (до adopt) и dark остаются только в макете.')
+    return 0
+
+
+def command_check():
+    data = load_tokens()
+    axaml = read_axaml()
+    problems = 0
+    diff = differences(data, axaml)
+    if diff:
+        problems += 1
+        print('tokens.json и AXAML расходятся (push — перенести в программу, pull — забрать из нее):', file=sys.stderr)
+        for name, wanted, actual in diff:
+            print(f'  {name}: tokens.json {show(wanted)} | AXAML {show(actual)}', file=sys.stderr)
+    stale = [str(path.relative_to(ROOT)) for path, content in render(data, axaml).items()
+             if not path.exists() or path.read_text(encoding='utf-8') != content]
+    if stale:
+        problems += 1
+        print('Нужно обновить экспорт (build): ' + ', '.join(stale), file=sys.stderr)
+    if problems:
+        return 1
+    print('Ресурсы макета актуальны.')
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('command', nargs='?', choices=('build', 'push', 'pull', 'adopt', 'check'))
+    parser.add_argument('names', nargs='*', metavar='ресурс', help='для adopt: только эти ресурсы')
+    parser.add_argument('--check', action='store_true', help='то же, что команда check')
+    args = parser.parse_args()
+    command = 'check' if args.check else args.command
+    if args.names and command != 'adopt':
+        parser.error('Имена ресурсов принимает только adopt.')
+    if not command:
+        parser.print_help()
+        return 2
+    try:
+        return {'build': command_build, 'push': command_push, 'pull': command_pull, 'check': command_check,
+                'adopt': lambda: command_adopt(args.names)}[command]()
+    except TokenError as error:
+        print('Ошибка: ' + str(error), file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':

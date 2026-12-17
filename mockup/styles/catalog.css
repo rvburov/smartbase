@@ -1,0 +1,190 @@
+/* Листы каталога системы дизайна (js/catalog.js). В программе таких окон нет:
+   это витрина токенов и компонентов. */
+
+/* Демонстрационные листы компонентов не являются окнами программы. */
+
+.sb-catalog {
+  width: 1130px;
+  min-height: 813px;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+  font: var(--font-size-base)/1.5 var(--font-base);
+}
+
+.sb-catalog h2 {
+  margin: 0 0 20px;
+  font-size: var(--font-size-large);
+  font-weight: 600;
+}
+
+.sb-component-row {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  align-items: center;
+  gap: 24px;
+  min-height: 72px;
+  border-bottom: 1px solid var(--border);
+  padding: 14px 0;
+}
+
+.sb-component-row > span {
+  color: var(--muted);
+}
+
+.sb-component-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+}
+
+.sb-swatch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  font-size: 11px;
+}
+
+.sb-swatch i {
+  width: 42px;
+  height: 24px;
+  border: 1px solid var(--border);
+}
+
+.sb-palette-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 24px;
+}
+
+.sb-icons-grid {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 16px 20px;
+}
+
+.sb-icons-grid > div {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 10px;
+}
+
+/* Лист каталога — не окно 1331 × 813, а длинная страница: сбрасываем сетку сцены. */
+.sb-stage.sb-catalog {
+  display: block;
+  height: auto;
+  overflow: visible;
+}
+
+.sb-catalog-heading {
+  margin: 28px 0 10px;
+  font-size: var(--font-size-h3);
+  font-weight: var(--font-weight-bold);
+}
+
+.sb-catalog-note,
+.sb-catalog-footnote {
+  color: var(--muted);
+}
+
+.sb-catalog-footnote {
+  margin-top: 24px;
+  font-size: var(--font-size-small);
+}
+
+.sb-catalog-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.sb-catalog-table th {
+  text-align: left;
+  font-weight: var(--font-weight-normal);
+  color: var(--muted);
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.sb-catalog-table td {
+  padding: 5px 10px 5px 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.sb-catalog-table td:nth-child(4) {
+  white-space: normal;
+}
+
+.sb-catalog-swatch {
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  margin-right: 8px;
+  vertical-align: middle;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-x-s);
+}
+
+.sb-catalog-value {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-mono);
+}
+
+.sb-catalog-value input[type=color] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  vertical-align: middle;
+  background: transparent;
+}
+
+.sb-catalog-muted {
+  color: var(--muted);
+}
+
+.sb-catalog-aliases {
+  line-height: 1.8;
+  column-width: 260px;
+}
+
+.sb-catalog-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 120px;
+  height: 40px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+}
+
+.sb-catalog-bar {
+  display: inline-block;
+  height: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+}
+
+/* Образцы сайдбара и прокрутки в натуральную ширину колонки. */
+.sb-catalog-sidebar {
+  overflow: hidden;
+  width: 220px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.sb-catalog-scroll {
+  width: 220px;
+  height: 90px;
+  overflow: scroll;
+  border: 1px solid var(--border);
+}
+
+.sb-catalog-scroll > div {
+  width: 600px;
+  height: 260px;
+}

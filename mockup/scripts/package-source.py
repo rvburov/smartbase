@@ -18,8 +18,9 @@ def main():
     args = parser.parse_args()
     subprocess.run([sys.executable, str(MOCKUP / 'scripts/package-preview.py'), '--bundle-only'], check=True)
     files = [MOCKUP / 'index.html', MOCKUP / 'README.md', MOCKUP / 'package.json', MOCKUP / 'package-lock.json', MOCKUP / 'playwright.config.mjs']
-    for folder in ['js', 'styles', 'scripts', 'tests', 'build']:
-        files.extend(path for path in (MOCKUP / folder).iterdir() if path.is_file() and path.suffix in {'.js', '.css', '.py', '.mjs'})
+    for folder in ['js', 'styles', 'scripts', 'tests', 'build', 'tokens']:
+        files.extend(path for path in (MOCKUP / folder).rglob('*')
+                     if path.is_file() and path.suffix in {'.js', '.css', '.py', '.mjs', '.json'} and '__pycache__' not in path.parts)
     match = re.search(r'export const tokens = (\{.*\});\s*$', (MOCKUP / 'js/tokens.js').read_text(encoding='utf-8'), re.S)
     tokens = json.loads(match.group(1))
     # Эти AXAML — копии для проверки экспорта токенов, не исполняемый проект приложения.
@@ -32,7 +33,9 @@ def main():
         archive.writestr('README.txt', '''Редактируемый HTML/CSS-макет SmartBase
 
 Откройте mockup/index.html для просмотра подготовленной локальной сборки.
-Стили находятся в mockup/styles/, HTML-шаблоны — в mockup/js/.
+Токены — mockup/tokens/tokens.json, компоненты — mockup/styles/components/,
+разделы — mockup/styles/screens/, HTML-шаблоны — mockup/js/.
+После правки tokens.json: python3 mockup/scripts/sync-tokens.py build
 После правок JS из этой папки выполните:
 python3 mockup/scripts/package-preview.py --bundle-only
 
