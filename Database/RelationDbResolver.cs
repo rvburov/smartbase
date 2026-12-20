@@ -28,6 +28,7 @@ public static class RelationDbResolver
     internal const string KnownBasesKey = "relation.bases";
 
     private static Workspace? _ws;
+    private static bool _mountedOnly;
     [ThreadStatic] private static Func<int, ConstructorRepository?>? _scoped;
     [ThreadStatic] private static Func<ConstructorRepository, int>? _scopedIdentity;
     internal static bool HasScopedResolver => _scoped is not null;
@@ -38,8 +39,9 @@ public static class RelationDbResolver
     public static bool IsLinkId(int id) => id >= MinLinkId;
 
     /// <summary>Подключить рабочее пространство окна (null — отключить, стенды и тесты).</summary>
-    public static void Configure(Workspace? ws)
+    public static void Configure(Workspace? ws, bool mountedOnly = false)
     {
+        _mountedOnly = mountedOnly;
         _ws = ws;
         RegistryByLink.Clear();
         if (ws is null) return;
@@ -51,8 +53,26 @@ public static class RelationDbResolver
     /// (файл базы скопировали) не перебивает прежнюю: связи из других баз ведут в оригинал.</summary>
     public static void Remember(DatabaseManager manager)
     {
-        var linkId = manager.Constructor.RelationBaseId;
+        var linkId = LinkId(manager);
         if (IsLinkId(linkId)) RegistryByLink.TryAdd(linkId, manager.DbId);
+    }
+
+    private static int LinkId(DatabaseManager manager) =>
+        _mountedOnly ? manager.Constructor.MountedBaseId : manager.Constructor.RelationBaseId;
+
+    // Только уже открытые базы. Снимок не обращается ни к реестру, ни к файлам.
+    internal static Dictionary<int, string> MountedPaths()
+    {
+        var paths = new Dictionary<int, string>();
+        if (_ws is null) return paths;
+        foreach (var manager in _ws.Mounted.OrderBy(m => m.DbId))
+        {
+            var id = manager.Constructor.MountedBaseId;
+            if (!IsLinkId(id)) continue;
+            if (!paths.ContainsKey(id) || RegistryByLink.TryGetValue(id, out var known) && known == manager.DbId)
+                paths[id] = manager.Constructor.DbPath;
+        }
+        return paths;
     }
 
     /// <summary>Сохранить известные номера в app_settings. Пары удаленных из реестра баз
@@ -61,7 +81,9 @@ public static class RelationDbResolver
     public static void SaveKnownBases()
     {
         if (_ws is null) return;
-        var registered = _ws.Registry.GetAll().Select(d => d.Id).ToHashSet();
+        var entries = _ws.Registry.GetAll();
+        var registered = entries.Select(d => d.Id).ToHashSet();
+        _ws.SaveSqliteIds(entries.Where(d => !d.IsPostgres).Select(d => d.Id).ToHashSet());
         foreach (var (linkId, registryId) in RegistryByLink.ToArray())
             if (!registered.Contains(registryId)) RegistryByLink.TryRemove(linkId, out _);
         foreach (var manager in _ws.Mounted) Remember(manager);
@@ -89,6 +111,7 @@ public static class RelationDbResolver
     public static int DbIdFor(ConstructorRepository repo)
     {
         if (_scopedIdentity is not null) return _scopedIdentity(repo);
+        if (_mountedOnly && repo.MountedBaseId > 0) return repo.MountedBaseId;
         return repo.RelationBaseId;
     }
 
@@ -116,6 +139,7 @@ public static class RelationDbResolver
         if (_scoped is not null) return dbId > 0 ? _scoped(dbId) : null;
         if (_ws is null || !IsLinkId(dbId)) return null;
         if (MountedManagerFor(dbId) is { } mounted) return mounted.Constructor;
+        if (_mountedOnly) return null;
         if (!RegistryByLink.TryGetValue(dbId, out var registryId)) return null;
         var entry = _ws.Registry.GetAll().FirstOrDefault(d => d.Id == registryId);
         var manager = entry is null ? null : _ws.Mount(entry);
@@ -134,7 +158,7 @@ public static class RelationDbResolver
     private static DatabaseManager? MountedManagerFor(int linkId)
     {
         if (_ws is null) return null;
-        var matches = _ws.Mounted.Where(m => m.Constructor.RelationBaseId == linkId).ToList();
+        var matches = _ws.Mounted.Where(m => LinkId(m) == linkId).ToList();
         if (matches.Count <= 1) return matches.FirstOrDefault();
         return RegistryByLink.TryGetValue(linkId, out var registryId) && matches.FirstOrDefault(m => m.DbId == registryId) is { } known
             ? known : matches.MinBy(m => m.DbId);
@@ -148,8 +172,8 @@ public static class RelationDbResolver
         var list = new List<(int, string)>();
         foreach (var entry in _ws.Registry.GetAll())
         {
-            var linkId = _ws.Get(entry.Id)?.Constructor.RelationBaseId
-                         ?? RegistryByLink.FirstOrDefault(p => p.Value == entry.Id).Key;
+            var linkId = _ws.Get(entry.Id) is { } db ? LinkId(db)
+                         : RegistryByLink.FirstOrDefault(p => p.Value == entry.Id).Key;
             if (!IsLinkId(linkId) || list.Any(d => d.Item1 == linkId)) continue;
             list.Add((linkId, string.IsNullOrWhiteSpace(entry.Name) ? "База данных" : entry.Name));
         }
@@ -193,7 +217,7 @@ public static class RelationDbResolver
     {
         if (_ws is null || registryId <= 0) return null;
         var mgr = _ws.Get(registryId);
-        if (mgr is null)
+        if (mgr is null && !_mountedOnly)
         {
             var entry = _ws.Registry.GetAll().FirstOrDefault(d => d.Id == registryId);
             if (entry is not null) mgr = _ws.Mount(entry);
@@ -209,13 +233,16 @@ public static class RelationDbResolver
     public static IReadOnlyList<(int DbId, ConstructorRepository Repo)> MountedReposExcept(int excludeDbId)
     {
         if (_ws is null) return [];
-        var list = new List<(int, ConstructorRepository)>();
-        foreach (var manager in _ws.Mounted.OrderBy(m => m.DbId))
+        var best = new Dictionary<int, DatabaseManager>();
+        foreach (var manager in _ws.Mounted)
         {
-            var linkId = manager.Constructor.RelationBaseId;
-            if (!IsLinkId(linkId) || linkId == excludeDbId || list.Any(p => p.Item1 == linkId)) continue;
-            if (MountedManagerFor(linkId) == manager) list.Add((linkId, manager.Constructor));
+            var linkId = LinkId(manager);
+            if (!IsLinkId(linkId) || linkId == excludeDbId) continue;
+            var known = RegistryByLink.GetValueOrDefault(linkId);
+            if (!best.TryGetValue(linkId, out var prev) || manager.DbId == known ||
+                prev.DbId != known && manager.DbId < prev.DbId)
+                best[linkId] = manager;
         }
-        return list;
+        return best.OrderBy(p => p.Value.DbId).Select(p => (p.Key, p.Value.Constructor)).ToList();
     }
 }

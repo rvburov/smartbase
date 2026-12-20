@@ -853,6 +853,7 @@ public partial class SettingsView : UserControl
             return;
         }
 
+        if (win is MainWindow main && !await main.ConfirmDraftsAsync()) return;
         try
         {
             // Запускаем апдейтер: на macOS это внутренний бинарь temp-бандла, иначе сам temp-файл.
@@ -1086,7 +1087,7 @@ public partial class SettingsView : UserControl
                            Func<int, (string Text, bool Failed)?>? queueStatus = null,
                            Func<int, DatabaseManager.StorageStats?>? storage = null,
                            Func<int, bool>? isDbAdmin = null,
-                           Func<IReadOnlyList<string>>? taskStages = null,
+                           Func<Task<IReadOnlyList<string>>>? taskStages = null,
                            Func<IReadOnlyList<DatabaseManager>>? databases = null)
     {
         _registry    = registry;
@@ -1215,20 +1216,52 @@ public partial class SettingsView : UserControl
     // Создать новую БД: собственное русское окно (имя + папка) вместо системного
     // save-диалога — тот говорит на языке ОС и предлагает ПЕРЕЗАПИСАТЬ существующий
     // файл; здесь занятое имя дает ошибку «уже существует», перезаписи нет в принципе.
-    // Схема создается при монтировании.
+    // Готовый файл регистрируем после создания схемы в фоне.
     private async void OnCreateDatabaseClick(object? sender, RoutedEventArgs e)
     {
         if (_registry is null || VisualRoot is not Window win) return;
 
         // Стартовая папка — «Документы» (или домашняя, если «Документов» нет).
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (string.IsNullOrEmpty(docs) || !Directory.Exists(docs))
-            docs = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments,
+                                             Environment.SpecialFolderOption.DoNotVerify);
+        if (string.IsNullOrEmpty(docs))
+            docs = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile,
+                                             Environment.SpecialFolderOption.DoNotVerify);
 
         var path = await new CreateDatabaseDialog(docs).ShowDialog<string?>(win);
         if (path is null) return;
+        await CreateAndRegisterAsync(win, path);
+    }
 
-        RegisterDatabase(path);
+    internal async Task CreateAndRegisterAsync(Window win, string path)
+    {
+        if (_registry is null) return;
+        if (_registry.GetAll().Any(d => !d.IsPostgres && string.Equals(d.Path, System.IO.Path.GetFullPath(path),
+                System.StringComparison.OrdinalIgnoreCase)))
+        {
+            await ConfirmDialog.Info("Этот путь уже используется подключенной базой. Выберите другое имя файла.")
+                .ShowDialog(win);
+            return;
+        }
+        // Скрытое в трей окно продолжает работать. Только после его закрытия
+        // реестр может быть уже освобожден, когда вернется сетевая операция.
+        var closed = false;
+        void OnClosed(object? sender, EventArgs e) => closed = true;
+        win.Closed += OnClosed;
+        try
+        {
+            await Task.Run(() => DatabaseManager.CreateSqliteFile(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Data.Common.DbException
+                                       or InvalidOperationException)
+        {
+            if (!closed && win.IsVisible)
+                await ConfirmDialog.Info("Создать базу не удалось. Проверьте доступность папки, права на запись " +
+                                         "и не занято ли имя файла.").ShowDialog(win);
+            return;
+        }
+        finally { win.Closed -= OnClosed; }
+        if (!closed) RegisterDatabase(path);
     }
 
     // Подключить существующий .db-файл (например, общий в сетевой папке).

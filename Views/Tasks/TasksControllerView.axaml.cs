@@ -177,8 +177,10 @@ public partial class TasksControllerView : UserControl
     }
 
     // Обновить набор смонтированных БД (live add/remove) без переподписки обработчиков.
-    public void SetDatabases(IReadOnlyList<DatabaseManager> databases)
+    public void SetDatabases(IReadOnlyList<DatabaseManager> databases,
+                             Dictionary<int, HashSet<int>>? activeByDb = null)
     {
+        if (activeByDb is not null) _activeByDb = activeByDb;
         SetDatabaseList(databases);
         RefreshCurrent();
     }
@@ -265,9 +267,17 @@ public partial class TasksControllerView : UserControl
     private async Task LoadAsync(bool quiet = false)
     {
         DataStamp = ChangeBus.Now();
-        if (_dbs.Count == 0) { _loaded = []; ApplyToList(); return; }
-
         var gen       = ++_gen;
+        _viewGen++;
+        _countGen++;
+        if (_dbs.Count == 0)
+        {
+            LoadingOverlay.IsVisible = false;
+            _loaded = []; _stats = []; _metadata = [];
+            UpdateChrome();
+            ApplyToList();
+            return;
+        }
         var oldOffset = TaskList.ScrollOffset;
         // Порог медленности: чтение раздела по всем допущенным базам дольше Diag.UiOpen — в журнал.
         using var slow = Logging.Diag.Measure("загрузка раздела «Задачи»", Logging.Diag.UiOpen, $"баз {_dbs.Count}");
@@ -322,34 +332,41 @@ public partial class TasksControllerView : UserControl
                         bool TasksRead)>
         LoadAllAsync(long gen)
     {
-        // Размеры всех баз — параллельно: у каждой свое подключение, и ждать приходится самую
-        // медленную базу, а не сумму всех (на четырех базах это половина времени открытия).
-        var stats = new Dictionary<(int DbId, int ColId), ConstructorRepository.TaskCollectionStats>();
-        var perDb = await Task.WhenAll(_dbs.ToList().Select(async d =>
-        {
-            ISet<int>? active = _activeByDb is not null && _activeByDb.TryGetValue(d.DbId, out var s) ? s : null;
-            return (d.DbId, Stats: await d.Repo.GetTaskCollectionStatsAsync(active));
-        }));
-        // Устаревшая загрузка дальше не идет: ее результат все равно не покажут.
+        var databases = _dbs.Select(d =>
+            (d.DbId, d.Name, d.Repo, Active: _activeByDb?.GetValueOrDefault(d.DbId)?.ToHashSet())).ToList();
+        var perDb = await Task.WhenAll(databases.Select(async d =>
+            (d.DbId, Data: await SectionRead.RunAsync(d.Repo, d.Name, () =>
+                SectionRead.Isolated(d.Repo, repo => new TaskMetadata(repo.GetAllCollections(),
+                    repo.GetTaskStages(d.Active), repo.GetUserOptions(), repo.GetTaskCollectionStats(d.Active)))))));
         if (gen != _gen) throw new OperationCanceledException();
-        foreach (var (dbId, part) in perDb)
-            foreach (var (colId, one) in part)
+        var metadata = perDb.Where(d => d.Data is not null).ToDictionary(d => d.DbId, d => d.Data!);
+        var stats = new Dictionary<(int DbId, int ColId), ConstructorRepository.TaskCollectionStats>();
+        foreach (var (dbId, data) in metadata)
+            foreach (var (colId, one) in data.Stats)
                 stats[(dbId, colId)] = one;
 
         var needTasks = TaskLoadPlan.NeedsTaskRead(stats.Values.Sum(s => s.Total), TaskLoadCap);
-        if (!needTasks) return ([], stats, false);
-
         var result = new List<TaskRecord>();
-        foreach (var (dbId, _, repo) in _dbs.ToList())
+        if (needTasks)
         {
-            ISet<int>? active = _activeByDb is not null && _activeByDb.TryGetValue(dbId, out var s) ? s : null;
-            var part = await repo.LoadTasksAsync(active, TaskLoadCap);
+            var cards = await Task.WhenAll(databases.Where(d => metadata.ContainsKey(d.DbId)).Select(async d =>
+                (d.DbId, Part: await SectionRead.RunAsync(d.Repo, d.Name,
+                    () => d.Repo.LoadTasksAsync(d.Active, TaskLoadCap)))));
             if (gen != _gen) throw new OperationCanceledException();
-            foreach (var t in part) t.DbId = dbId;
-            result.AddRange(part);
+            foreach (var (dbId, part) in cards)
+            {
+                if (part is null) continue;
+                foreach (var t in part) t.DbId = dbId;
+                result.AddRange(part);
+            }
         }
-        return (result, stats, true);
+        _metadata = metadata;
+        return (result, stats, needTasks);
     }
+
+    private sealed record TaskMetadata(List<DbCollection> Collections, List<string> Stages, List<string> Users,
+        Dictionary<int, ConstructorRepository.TaskCollectionStats> Stats);
+    private Dictionary<int, TaskMetadata> _metadata = [];
 
     // Карточки не читались: виду они были не нужны. Понадобятся — перезагрузимся (см. ApplyToList).
     private bool _loadedStale;
@@ -364,8 +381,8 @@ public partial class TasksControllerView : UserControl
         // Position), чтобы группы списка шли как строки дерева; цвет идет на индикатор.
         var collections = new Dictionary<(int DbId, int ColId), (int Order, string Color, string Name)>();
         var options     = new List<QuickCollectionOption>();
-        foreach (var (dbId, dbName, repo) in _dbs)
-            foreach (var c in repo.GetAllCollections())
+        foreach (var (dbId, dbName, _) in _dbs)
+            foreach (var c in _metadata.GetValueOrDefault(dbId)?.Collections ?? [])
                 if (c.Id is int cid)
                 {
                     collections[(dbId, cid)] = (collections.Count, c.Color ?? EventColors.Default, c.Name);
@@ -381,10 +398,9 @@ public partial class TasksControllerView : UserControl
         // Стадии для группы фильтра: пункты поля «Статус» отмеченных коллекций всех баз, без
         // повторов и в порядке полей. Хвост списка навбара пересобирается только при смене набора.
         var stages = new List<string>();
-        foreach (var (dbId, _, repo) in _dbs)
+        foreach (var (dbId, _, _) in _dbs)
         {
-            ISet<int>? active = _activeByDb is not null && _activeByDb.TryGetValue(dbId, out var s) ? s : null;
-            foreach (var stage in repo.GetTaskStages(active))
+            foreach (var stage in _metadata.GetValueOrDefault(dbId)?.Stages ?? [])
                 if (!stages.Contains(stage)) stages.Add(stage);
         }
         _stages = stages;
@@ -409,7 +425,7 @@ public partial class TasksControllerView : UserControl
     // «Исполнитель» — пользователи базы, в которой заведется задача.
     // Умолчание задает настройка (я / не назначен).
     private void UpdateQuickUserOptions(int dbId) =>
-        TaskList.SetUserOptions(RepoFor(dbId)?.GetUserOptions() ?? [],
+        TaskList.SetUserOptions(_metadata.GetValueOrDefault(dbId)?.Users ?? [],
                                 TaskSettings.QuickExecutorMe ? CurrentUser.DisplayName : "");
 
     // Стадия новой задачи: из настроек, если она есть среди пунктов коллекции; иначе первая из
@@ -483,18 +499,18 @@ public partial class TasksControllerView : UserControl
         // Пилюли досчитываются фоном рядом с уже показанным списком — порог фоновый.
         using var slow = Logging.Diag.Measure("счетчики фильтров «Задач»", Logging.Diag.Background, $"баз {_dbs.Count}");
 
-        foreach (var (dbId, _, repo) in _dbs.ToList())
+        var jobs = _dbs.Select(d =>
         {
-            var byCol = StatsOfDb(dbId);
-            if (byCol.Count == 0) continue;
-
-            var meVariants = MeVariants(repo, me);
+            var byCol = StatsOfDb(d.DbId);
+            var meVariants = MeVariants(d.DbId, me);
             var views      = filters.Select(f => ViewFor(f, search, meVariants, now)).ToList();
-            Dictionary<string, int> part;
-            try { part = await repo.CountTaskViewsAsync(byCol, views, cap); }
-            catch { continue; }   // фон: недоступная БД не валит счетчики остальных
-
+            return byCol.Count == 0 ? Task.FromResult<Dictionary<string, int>?>(null)
+                : SectionRead.RunAsync(d.Repo, d.Name, () => d.Repo.CountTaskViewsAsync(byCol, views, cap));
+        }).ToArray();
+        foreach (var part in await Task.WhenAll(jobs))
+        {
             if (gen != _countGen) { slow.Discard(); return; }
+            if (part is null) continue;
             foreach (var f in filters)
                 totals[f] += part.GetValueOrDefault(f.Key);
         }
@@ -515,15 +531,11 @@ public partial class TasksControllerView : UserControl
     // Чем текущий пользователь может быть записан в поле-исполнителе. В памяти сравнение идет
     // без учета регистра, а SQLite так кириллицу не сравнивает — поэтому берем имена
     // пользователей базы, совпавшие с текущим без учета регистра, и сверяемся с ними точно.
-    private static List<string> MeVariants(ConstructorRepository repo, string me)
+    private List<string> MeVariants(int dbId, string me)
     {
         var set = new HashSet<string>(StringComparer.Ordinal) { me };
-        try
-        {
-            foreach (var name in repo.GetUserOptions())
-                if (name.Equals(me, StringComparison.CurrentCultureIgnoreCase)) set.Add(name);
-        }
-        catch { /* нет прав на список пользователей — сверяемся с одним точным именем */ }
+        foreach (var name in _metadata.GetValueOrDefault(dbId)?.Users ?? [])
+            if (name.Equals(me, StringComparison.CurrentCultureIgnoreCase)) set.Add(name);
         return [.. set];
     }
 
@@ -556,19 +568,17 @@ public partial class TasksControllerView : UserControl
         using var slow = Logging.Diag.Measure("вид раздела «Задачи»", Logging.Diag.UiQuery,
                                               $"{_filter.Key}{(search.Length > 0 ? ", с поиском" : "")}, баз {_dbs.Count}");
 
-        foreach (var (dbId, _, repo) in _dbs.ToList())
+        var jobs = _dbs.Select(d =>
         {
-            var byCol = StatsOfDb(dbId);
-            if (byCol.Count == 0) continue;
-
-            // Вид у каждой базы свой: варианты написания текущего пользователя берутся из ее
-            // списка пользователей.
-            var view = ViewFor(_filter, search, MeVariants(repo, me), now);
-
-            Dictionary<int, ConstructorRepository.TaskViewSize> sizes;
-            try { sizes = await repo.CountTaskViewAsync(byCol, view); }
-            catch { continue; }   // фон: недоступная БД не валит остальные
-
+            var byCol = StatsOfDb(d.DbId);
+            var view = ViewFor(_filter, search, MeVariants(d.DbId, me), now);
+            var work = byCol.Count == 0 ? null : SectionRead.RunAsync(d.Repo, d.Name,
+                () => d.Repo.CountTaskViewAsync(byCol, view));
+            return (d.DbId, d.Repo, byCol, view, work);
+        }).ToList();
+        foreach (var (dbId, repo, byCol, view, work) in jobs)
+        {
+            if (work is null || await work is not { } sizes) continue;
             if (gen != _viewGen) { slow.Discard(); return; }
 
             foreach (var (colId, size) in sizes)
@@ -622,14 +632,14 @@ public partial class TasksControllerView : UserControl
     // умолчанию, и репозиторий создаст «Без названия».
     private (int DbId, int? ColId) ResolveQuickAddTarget()
     {
-        foreach (var (dbId, _, repo) in _dbs)
+        foreach (var (dbId, _, _) in _dbs)
         {
             HashSet<int>? active = _activeByDb is not null && _activeByDb.TryGetValue(dbId, out var s) ? s : null;
-            foreach (var c in repo.GetAllCollections())
+            foreach (var c in _metadata.GetValueOrDefault(dbId)?.Collections ?? [])
                 if (c.Id is int cid && (active is null || active.Contains(cid)))
                     return (dbId, cid);
         }
-        return (_dbs.Count > 0 ? _dbs[0].DbId : 0, null);
+        return (_dbs.FirstOrDefault(d => _metadata.ContainsKey(d.DbId)).DbId, null);
     }
 
     private async Task QuickAdd(QuickAddRequest req)

@@ -121,6 +121,8 @@ public partial class TableView : UserControl
     // Снимок открытия коллекции, прочитанный в фоне (см. Load с snapshot): пока он есть,
     // LoadColumnState берет данные из него, а не ходит в базу с UI-потока.
     private CollectionOpenSnapshot? _snapshot;
+    private int _columnGeneration;
+    private bool _movingColumn;
     private List<TableColumnDef> _colDefs = [];
     // Пользовательские подписи системных колонок: ключ → отображаемое имя.
     private Dictionary<string, string> _systemNames = [];
@@ -503,7 +505,9 @@ public partial class TableView : UserControl
         using var slow = Diag.Measure("открытие коллекции", Diag.UiOpen,
                                       $"{DbErrors.Display(repository.DbPath)}, коллекция {collectionId}");
 
-        var sameCollection = _lastLoadedCollectionId == collectionId;
+        ++_columnGeneration;
+        LastOpenedFilter?.Hide();
+        var sameCollection = _lastLoadedCollectionId == collectionId && ReferenceEquals(repository, _repository);
         ForgetCellEditing();   // набранное в открытом редакторе — в прежнюю строку, пока она жива
         _repository   = repository;
         _collectionId = collectionId;
@@ -535,8 +539,9 @@ public partial class TableView : UserControl
             _manualColResize = colResize;
             _manualRowResize = rowResize;
 
+            CancelDatePeriodQueryRefresh();
             LoadColumnState();
-            _colDefs = BuildColDefs();
+            _colDefs = BuildColDefs(snap.UserOptions);
             // Прежний выбор «цвет сверху» становится отбором по цвету. Уже заданные
             // цветовые галочки сохраняем; обычной сортировки перенос не касается.
             var migratedColorSort = ColorQuery.MigrateSortToFilter(_filters, ref _sortKey, ref _sortAsc);
@@ -591,6 +596,8 @@ public partial class TableView : UserControl
 
     public void Clear()
     {
+        ++_columnGeneration;
+        LastOpenedFilter?.Hide();
         CancelDatePeriodQueryRefresh();
         ForgetCellEditing();   // набранное в открытом редакторе пишем, пока строки живы
         RecordsGrid.Clear();
@@ -677,14 +684,25 @@ public partial class TableView : UserControl
     /// перечитываются: прежние значения уже не соответствуют настройкам. Состояние колонок читается один раз и отдается
     /// сетке — строки и прокрутка остаются, ширины живут по ключам, выделение ячеек и колонок едет
     /// за своими ключами, отбор по удаленной колонке снимается.</summary>
+    internal Task ColumnUpdate { get; private set; } = Task.CompletedTask;
+    internal Task StyleUpdate { get; private set; } = Task.CompletedTask;
+
     public void ReloadColumns()
     {
-        if (_repository is null) return;
-        ForgetCellEditing();   // колонка редактора могла скрыться или уехать
+        if (_repository is { } source) ColumnUpdate = ReloadWrittenColumnsAsync(source, _collectionId);
+    }
+
+    private void ApplyColumns(ColumnSettings settings)
+    {
+        ForgetCellEditing();
         var before = _fields;
-        LoadColumnState();
-        var periodsChanged = DatePeriodCalculationsChanged(before, _fields);
-        _colDefs = BuildColDefs();
+        LoadColumnState(settings);
+        var previous = before.ToDictionary(f => f.Id!.Value);
+        var valuesChanged = DatePeriodCalculationsChanged(before, _fields) || _fields.Any(f =>
+            previous.TryGetValue(f.Id!.Value, out var old)
+                ? f.FieldType != old.FieldType || f.ConfigJson != old.ConfigJson
+                : f.FieldType is "lookup" or "rollup" || f.FieldType == "file" && FileAutoRule.FromConfig(f.ConfigJson) is not null);
+        _colDefs = BuildColDefs(settings.Users);
         ColumnsBuilt?.Invoke(this, _colDefs);
         RecordsGrid.ReloadColumns(_colDefs, _fields, _hiddenColumns, _columnStyles, _colWidths);
 
@@ -695,12 +713,15 @@ public partial class TableView : UserControl
         // Колонки могли переехать или скрыться: рамка и заливка колонок — по новым позициям.
         SyncSelection();
         ApplyColumnSelection();
-        // Отбор по удаленной колонке снимается, строки пересчитываются без него.
-        if (PruneFilters()) ApplyFilters();
+        // Пока читалась раскладка, могла прийти внешняя правка исходной даты.
+        // Отменяем ее пересчет лишь тогда, когда сами запустим новый запрос.
+        var pruned = PruneFilters();
+        if (pruned || valuesChanged) CancelDatePeriodQueryRefresh();
+        if (pruned) ApplyFilters();
         // SetFields меняет только метаданные и оставляет значения загруженных страниц.
         // Новое правило периода требует свежих страниц; обычное переименование и раскладка
         // сохраняют теплый кеш. ReloadRows читает видимое окно, а не все записи коллекции.
-        else if (periodsChanged) ReloadRows();
+        else if (valuesChanged) ReloadRows();
     }
 
     private static bool DatePeriodCalculationsChanged(IReadOnlyList<DbField> before, IReadOnlyList<DbField> after)
@@ -725,25 +746,50 @@ public partial class TableView : UserControl
 
     // Состояние, нужное для построения КОЛОНОК (поля, подписи системных, порядок, скрытые,
     // оформление и ширины). Одна точка чтения на все пути пересборки колонок.
-    private void LoadColumnState()
+    // При перестройке заголовков не загружаем высоты, стили и видимость всех строк.
+    private sealed record ColumnSettings(List<DbField> Fields, Dictionary<string, string> SystemNames,
+        Dictionary<string, int> ColumnOrder, Dictionary<string, (bool Visible, int Level)> ColumnDisplay,
+        Dictionary<string, RowStyle> ColumnStyles, Dictionary<string, double> ColumnWidths, List<string>? Users);
+
+    internal async Task<bool> ReloadWrittenColumnsAsync(ConstructorRepository source, int collection)
     {
-        CancelDatePeriodQueryRefresh();
-        if (_repository is null) return;
+        if (!ReferenceEquals(source, _repository) || _collectionId != collection) return false;
+        var generation = ++_columnGeneration;
+        try
+        {
+            var settings = await source.StructureReadAsync(r =>
+            {
+                if (!r.CanReadRelationCollection(collection) || r.GetCollection(collection) is null) return null;
+                var fields = r.GetFields(collection);
+                return new ColumnSettings(fields, r.GetSystemFieldNames(collection), r.GetColumnOrder(collection),
+                    r.GetColumnDisplay(collection), r.GetColumnStyles(collection), r.GetColumnWidths(collection),
+                    fields.Any(f => f.FieldType == "user") ? r.GetUserOptions() : null);
+            });
+            if (generation != _columnGeneration || settings is null || !ReferenceEquals(source, _repository)
+                || _collectionId != collection || !source.CanReadRelationCollection(collection)) return false;
+            ApplyColumns(settings);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DbErrors.HandleRead(ex, source.DbPath);
+            return false;
+        }
+    }
 
-        // Снимок открытия (прочитан в фоне) — вместо обращений к базе с UI-потока.
-        var snap = _snapshot;
-        _fields = (snap?.Fields ?? _repository.GetFields(_collectionId))
-            .Where(f => f.FieldType != "markdown")
-            .ToList();
-
-        _systemNames = snap?.SystemNames ?? _repository.GetSystemFieldNames(_collectionId);
-        _columnOrder = snap?.ColumnOrder ?? _repository.GetColumnOrder(_collectionId);
-        _hiddenColumns = (snap?.ColumnDisplay ?? _repository.GetColumnDisplay(_collectionId))
+    private void LoadColumnState(ColumnSettings? settings = null)
+    {
+        var snap = settings ?? new ColumnSettings(_snapshot!.Fields, _snapshot.SystemNames, _snapshot.ColumnOrder,
+            _snapshot.ColumnDisplay, _snapshot.ColumnStyles, _snapshot.ColumnWidths, _snapshot.UserOptions);
+        _fields = snap.Fields.Where(f => f.FieldType != "markdown").ToList();
+        _systemNames = snap.SystemNames;
+        _columnOrder = snap.ColumnOrder;
+        _hiddenColumns = snap.ColumnDisplay
             .Where(kv => !kv.Value.Visible)
             .Select(kv => kv.Key)
             .ToHashSet();
-        _columnStyles = snap?.ColumnStyles ?? _repository.GetColumnStyles(_collectionId);
-        _colWidths    = snap?.ColumnWidths ?? _repository.GetColumnWidths(_collectionId);
+        _columnStyles = snap.ColumnStyles;
+        _colWidths    = snap.ColumnWidths;
     }
 
     // ── Точечные изменения набора колонок ─────────────────────────────────────
@@ -757,7 +803,7 @@ public partial class TableView : UserControl
     /// <summary>Изменение свойства (имя/тип/опции) или переименование системного заголовка.</summary>
     public void RebuildColumn(string key) => ReloadColumns();
 
-    private List<TableColumnDef> BuildColDefs()
+    private List<TableColumnDef> BuildColDefs(List<string>? users = null)
     {
         // Движимые колонки: системное «Название» и пользовательские поля (в т.ч. «Описание» —
         // оно обычное поле). Порядок — по эффективной позиции (из column_order, иначе дефолт).
@@ -786,7 +832,7 @@ public partial class TableView : UserControl
                 // базы. Снимок на момент построения колонок; редактор ячейки перечитывает
                 // их сам (состав пользователей меняется, пока таблица открыта).
                 Options     = f.FieldType == "user"
-                    ? _repository?.GetUserOptions() ?? []
+                    ? users ??= _repository?.GetUserOptions() ?? []
                     : ParseSelectOptions(f),
                 // Формат склейки «Мультисписка» (запятая/пробел/«;»/перенос) — из ConfigJson поля.
                 Separator   = MultiSelectValue.SeparatorFromConfig(f.ConfigJson),
@@ -804,7 +850,8 @@ public partial class TableView : UserControl
 
         // Стабильная сортировка по эффективной позиции (OrderBy сохраняет порядок
         // равных — важно, если у пары колонок совпали ключи дефолта).
-        var ordered = movable.OrderBy(EffectiveColumnPosition).ToList();
+        var positions = _fields.ToDictionary(f => f.Id!.Value, f => f.Position);
+        var ordered = movable.OrderBy(d => EffectiveColumnPosition(d, positions)).ToList();
 
         // Ширина «№» здесь стандартная: под самый длинный номер (число записей) ее меряет сетка по
         // точному счету из фона — COUNT на UI-потоке при каждой пересборке колонок ей не нужен.
@@ -825,14 +872,13 @@ public partial class TableView : UserControl
 
     // Эффективная позиция движимой колонки: сохраненная (column_order) или дефолт.
     // Дефолт: Title=1000, Desc=2000, пользовательские = 3000 + DbFields.Position.
-    private int EffectiveColumnPosition(TableColumnDef def)
+    private int EffectiveColumnPosition(TableColumnDef def, Dictionary<int, int> positions)
     {
         if (_columnOrder.TryGetValue(def.Key, out var pos)) return pos;
         if (def.Key == TableRowVm.TitleKey) return 1000;
         if (int.TryParse(def.Key, out var fid))
         {
-            var f = _fields.FirstOrDefault(x => x.Id == fid);
-            if (f is not null) return 3000 + f.Position;
+            if (positions.TryGetValue(fid, out var position)) return 3000 + position;
         }
         return int.MaxValue;
     }
@@ -861,7 +907,7 @@ public partial class TableView : UserControl
     // контроллер — иначе состояние таблицы и БД разъедутся. См. docs/developer/features/constructor/record-page.md.
 
     /// <summary>Порядок свойства: «вверх» в панели = «влево» в таблице (список тот же).</summary>
-    public void MoveProperty(int fieldId, bool up) => MoveColumn(fieldId.ToString(), left: up);
+    public Task<bool> MoveProperty(int fieldId, bool up) => MoveColumn(fieldId.ToString(), left: up);
 
     /// <summary>Есть ли куда двигать — пункт меню в панели неприменимого направления не показывает.</summary>
     public bool CanMoveProperty(int fieldId, bool up) => CanMoveColumn(fieldId.ToString(), left: up);
@@ -876,7 +922,7 @@ public partial class TableView : UserControl
     // Те же операции для системной колонки «Название» — у нее нет id поля, только ключ.
 
     /// <summary>Сдвинуть колонку «Название» (из панели записи: вверх = влево).</summary>
-    public void MoveTitle(bool up) => MoveColumn(TableRowVm.TitleKey, left: up);
+    public Task<bool> MoveTitle(bool up) => MoveColumn(TableRowVm.TitleKey, left: up);
 
     /// <summary>Есть ли куда двигать колонку «Название».</summary>
     public bool CanMoveTitle(bool up) => CanMoveColumn(TableRowVm.TitleKey, left: up);
@@ -893,11 +939,23 @@ public partial class TableView : UserControl
 
     // Перемещение колонки влево/вправо: порядок пишется в БД, дальше — новая раскладка: строки и
     // прокрутка на месте, ширины — по ключам, выделение ячеек и колонок едет за своими ключами.
-    private void MoveColumn(string key, bool left)
+    private async Task<bool> MoveColumn(string key, bool left)
     {
-        if (_repository is null) return;
-        _repository.MoveColumn(_collectionId, key, left, MovableKeysInOrder());
-        ReloadColumns();
+        if (_repository is not { } source || _movingColumn) return false;
+        var collection = _collectionId;
+        var keys = MovableKeysInOrder();
+        _movingColumn = true;
+        try
+        {
+            await source.StructureWriteAsync(r => r.MoveColumn(collection, key, left, keys));
+            return await ReloadWrittenColumnsAsync(source, collection);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            return false;
+        }
+        finally { _movingColumn = false; }
     }
 
     // Можно ли двигать колонку влево/вправо (не крайняя ли она среди движимых).
@@ -919,11 +977,18 @@ public partial class TableView : UserControl
     // Перемещение записи вверх/вниз: порядок пишется в БД, загруженные строки перечитываются НА
     // МЕСТЕ — меняется только ПОРЯДОК записей, не их число, поэтому список не пересоздается: нет
     // мелькания «Загрузка…», прокрутка остается сама.
-    private void MoveRecord(int recordId, bool up)
+    private async void MoveRecord(int recordId, bool up)
     {
-        if (_repository is null) return;
-
-        _repository.MoveRecord(_collectionId, recordId, up);
+        if (_repository is not { } source) return;
+        var collection = _collectionId;
+        var rows = RowsSource;
+        try { await source.StructureWriteAsync(r => r.MoveRecord(collection, recordId, up)); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            return;
+        }
+        if (!ReferenceEquals(source, _repository) || collection != _collectionId || !ReferenceEquals(rows, RowsSource)) return;
         // Выделение записей — по id, за сдвинутой записью следует само; строки перечитываются на месте
         // (в строке редактора оказалась бы другая запись — правку записываем до этого).
         ForgetCellEditing();
@@ -942,6 +1007,15 @@ public partial class TableView : UserControl
     // и заполняем строку на месте, без пересборки таблицы.
     public void RefreshRecordRow(int recordId)
     {
+        if (SharedCellEdits.Applying is { } edit)
+        {
+            if (ReferenceEquals(edit.Repo, _repository) && edit.Record == recordId)
+            {
+                RecordsGrid.Rows?.FindCachedByRecordId(recordId)?.ApplySharedEdit(edit.Field, edit.Receipt);
+                QueueDatePeriodQueryRefresh();
+            }
+            return;
+        }
         // Снимаем правку ячейки — только если правится ЭТА ЖЕ запись. Редакторы даты/выбора задают
         // значение императивно (Storage/SelectedItem ставятся один раз) — открытый редактор показывал
         // бы устаревшее значение, а при коммите еще и затер бы свежее из панели. Правка ДРУГОЙ
@@ -971,8 +1045,12 @@ public partial class TableView : UserControl
 
     // Можно ли двигать запись вверх/вниз (не крайняя ли она в порядке коллекции).
     // O(1)-сик соседа: вызывается при открытии контекстного меню — никаких COUNT'ов.
-    private bool CanMoveRecord(int recordId, bool up) =>
-        _repository is not null && _repository.HasNeighborRecord(_collectionId, recordId, up);
+    private bool CanMoveRecord(int recordId, bool up)
+    {
+        // При открытии меню берем границы из видимой страницы, соседей проверит сама запись.
+        if (RowsSource is not { } rows || rows.FindCachedByRecordId(recordId) is not { } row) return false;
+        return up ? row.RowNumber > 1 : rows.CountIsEstimate || row.RowNumber < rows.DataCount;
+    }
 
     // ── Иконки ────────────────────────────────────────────────────────────────
 
@@ -1096,9 +1174,12 @@ public partial class TableView : UserControl
                 // (присоединился/допущен/отозван), список обязан быть свежим.
                 // Плюс текущее значение остается в опциях, даже если такого
                 // пользователя в базе больше нет (исторический снапшот).
-                var options = def.FieldType == "user" && _repository is not null
-                    ? _repository.GetUserOptions(row[def.Key])
-                    : def.Options;
+                var users = def.FieldType == "user" ? _repository : null;
+                var remote = users is not null && (users.IsPostgres || users.UsesSharedCellQueue);
+                var current = row[def.Key];
+                IReadOnlyList<string> options = remote
+                    ? string.IsNullOrEmpty(current) ? [] : [current]
+                    : users?.GetUserOptions(current) ?? def.Options;
                 // Растягиваем на всю ячейку и центрируем содержимое: копия темы ставит
                 // ComboBox'у VerticalAlignment=Top, и при MinHeight=30 в строке 36px список
                 // висел бы у верхнего края — текст вставал на 3px выше надписи показа.
@@ -1122,10 +1203,37 @@ public partial class TableView : UserControl
                 // (FlushListWhenFocusLeft), а не на каждое изменение: Escape уходит без записи, как
                 // с текстом. Уход фокуса смотрится после самого ухода — фокус в пункты раскрытого
                 // списка уходом не считается.
+                var filling = false;
                 combo.SelectionChanged += (_, _) =>
                 {
-                    if (ReferenceEquals(RecordsGrid.Editor.Editor, combo)) _listDirty = true;
+                    if (!filling && ReferenceEquals(RecordsGrid.Editor.Editor, combo)) _listDirty = true;
                 };
+                if (remote && users is not null)
+                {
+                    var id = row.RecordId;
+                    var collection = _collectionId;
+                    var cancel = new CancellationTokenSource();
+                    combo.DetachedFromVisualTree += (_, _) => cancel.Cancel();
+                    combo.AttachedToVisualTree += async (_, _) =>
+                    {
+                        try
+                        {
+                            var live = await users.RelationWorkAsync(r => r.GetUserOptions(current), cancel.Token);
+                            if (cancel.IsCancellationRequested || !ReferenceEquals(users, _repository) ||
+                                _collectionId != collection || !users.CanReadRelationCollection(collection) ||
+                                !ReferenceEquals(RecordsGrid.Editor.Editor, combo) || row.RecordId != id || _listDirty) return;
+                            // Обновление справочника само не должно записать в ячейку пустую строку.
+                            filling = true;
+                            try { combo.ItemsSource = live; combo.SelectedItem = current; }
+                            finally { filling = false; }
+                        }
+                        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+                        catch (Exception ex) when (ex is not OutOfMemoryException)
+                        {
+                            if (!cancel.IsCancellationRequested) DbErrors.HandleRead(ex, users.DbPath);
+                        }
+                    };
+                }
                 combo.LostFocus += (_, _) => Dispatcher.UIThread.Post(() => FlushListWhenFocusLeft(combo));
                 return combo;
             }
@@ -1502,31 +1610,62 @@ public partial class TableView : UserControl
     private void ApplyRowStyle(List<int> recordIds, StyleAspect aspect, string? value) =>
         ApplyRowStyle(recordIds, [(aspect, value)]);
 
-    private void ApplyRowStyle(List<int> recordIds, IReadOnlyList<(StyleAspect Aspect, string? Value)> changes)
+    private void ApplyRowStyle(List<int> recordIds, IReadOnlyList<(StyleAspect Aspect, string? Value)> changes) =>
+        StyleUpdate = ApplyRowStyleAsync(recordIds, changes);
+
+    private async Task ApplyRowStyleAsync(List<int> recordIds, IReadOnlyList<(StyleAspect Aspect, string? Value)> changes)
     {
         if (_repository is null) return;
         StyleStamps at;
-        try { at = _repository.SetRowStyle(_collectionId, recordIds, changes); }
-        catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath)) { return; }
+        var source = _repository;
+        var collection = _collectionId;
+        var targets = recordIds.ToArray();
+        var values = changes.ToArray();
+        try
+        {
+            at = await source.StructureWriteAsync(r => r.SetRowStyle(collection, targets, values));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            return;
+        }
+        if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
 
         // Сетка держит оформление сама и применяет его при рисовании. Ячейки строк потеряли этот
         // аспект в базе (выставленное последним видно во всей строке) — так же и в загруженных.
-        RecordsGrid.ApplyRowStyle(recordIds, changes, at);
-        var rows = recordIds.ToHashSet();
+        RecordsGrid.ApplyRowStyle(targets, values, at);
+        var rows = targets.ToHashSet();
         RowsSource?.ForEachCachedRow(row =>
         {
-            if (rows.Contains(row.RecordId)) row.DropCellAspects(_ => true, changes);
+            if (rows.Contains(row.RecordId)) row.DropCellAspects(_ => true, values);
         });
     }
 
     private void ApplyCellStyleChange(List<(int RecordId, string Key)> cells,
+                                      IReadOnlyList<(StyleAspect Aspect, string? Value)> changes) =>
+        StyleUpdate = ApplyCellStyleChangeAsync(cells, changes);
+
+    private async Task ApplyCellStyleChangeAsync(List<(int RecordId, string Key)> cells,
                                       IReadOnlyList<(StyleAspect Aspect, string? Value)> changes)
     {
         if (_repository is null) return;
-        try { _repository.SetCellStyle(_collectionId, cells, changes); }
-        catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath)) { return; }
+        var source = _repository;
+        var collection = _collectionId;
+        var targets = cells.ToArray();
+        var values = changes.ToArray();
+        try
+        {
+            await source.StructureWriteAsync(r => r.SetCellStyle(collection, targets, values));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            return;
+        }
+        if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
 
-        foreach (var (recordId, key) in cells)
+        foreach (var (recordId, key) in targets)
         {
             var row = RowsSource?.FindCachedByRecordId(recordId);   // оформление ячеек живет в строке
             if (row is null) continue;
@@ -1535,7 +1674,7 @@ public partial class TableView : UserControl
                 foreach (var (k, v) in existing) next[k] = v;
 
             var updated = next.TryGetValue(key, out var c) ? c : RowStyle.None;
-            foreach (var (aspect, value) in changes) updated = updated.With(aspect, value);
+            foreach (var (aspect, value) in values) updated = updated.With(aspect, value);
             if (updated.IsEmpty) next.Remove(key); else next[key] = updated;
 
             row.SetStyle(next);
@@ -1545,17 +1684,32 @@ public partial class TableView : UserControl
     private void ApplyColumnStyle(List<string> keys, StyleAspect aspect, string? value) =>
         ApplyColumnStyle(keys, [(aspect, value)]);
 
-    private void ApplyColumnStyle(List<string> keys, IReadOnlyList<(StyleAspect Aspect, string? Value)> changes)
+    private void ApplyColumnStyle(List<string> keys, IReadOnlyList<(StyleAspect Aspect, string? Value)> changes) =>
+        StyleUpdate = ApplyColumnStyleAsync(keys, changes);
+
+    private async Task ApplyColumnStyleAsync(List<string> keys, IReadOnlyList<(StyleAspect Aspect, string? Value)> changes)
     {
         if (_repository is null || keys.Count == 0) return;
         StyleStamps at;
-        try { at = _repository.SetColumnStyle(_collectionId, keys, changes); }
-        catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath)) { return; }
+        var source = _repository;
+        var collection = _collectionId;
+        var targets = keys.ToArray();
+        var values = changes.ToArray();
+        try
+        {
+            at = await source.StructureWriteAsync(r => r.SetColumnStyle(collection, targets, values));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            return;
+        }
+        if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
 
-        RecordsGrid.ApplyColumnStyle(keys, changes, at);   // применяется при рисовании
+        RecordsGrid.ApplyColumnStyle(targets, values, at);   // применяется при рисовании
         // Ячейки колонок потеряли этот аспект в базе во всех записях — так же и в загруженных.
-        var columns = keys.ToHashSet();
-        RowsSource?.ForEachCachedRow(row => row.DropCellAspects(columns.Contains, changes));
+        var columns = targets.ToHashSet();
+        RowsSource?.ForEachCachedRow(row => row.DropCellAspects(columns.Contains, values));
 
         // После цвета снимаем выделение колонок: его голубая заливка лежит ПОД полупрозрачным
         // цветом, и на выделенной колонке разницу «покрасил / снял цвет» почти не видно. Выделение
@@ -1563,7 +1717,7 @@ public partial class TableView : UserControl
         // свойств). Расположение текста видно и под выделением, а клавишами его пробуют подряд
         // («по центру», потом «справа») — выделение остается. Выделение СТРОК не трогаем: это
         // основное состояние таблицы.
-        if (changes.Any(c => c.Aspect is StyleAspect.Background or StyleAspect.Text)) ClearColumnSelection();
+        if (values.Any(c => c.Aspect is StyleAspect.Background or StyleAspect.Text)) ClearColumnSelection();
     }
 
     // Удаление из меню записи. Если запись входит в текущее мультивыделение (правый
@@ -1719,14 +1873,14 @@ public partial class TableView : UserControl
         {
             var mi = new MenuItem { Header = MenuIcons.MoveRightHeader() }
                 .WithGesture("table.moveColumnRight", this);
-            mi.Click += (_, _) => MoveColumn(key, left: false);
+            mi.Click += async (_, _) => await MoveColumn(key, left: false);
             menu.Items.Add(mi);
         }
         if (canLeft)
         {
             var mi = new MenuItem { Header = MenuIcons.MoveLeftHeader() }
                 .WithGesture("table.moveColumnLeft", this);
-            mi.Click += (_, _) => MoveColumn(key, left: true);
+            mi.Click += async (_, _) => await MoveColumn(key, left: true);
             menu.Items.Add(mi);
         }
     }
@@ -1864,9 +2018,11 @@ public partial class TableView : UserControl
     // Окно прогресса — только если долго (маленькая коллекция обновляется без мелькания).
     private async void RefreshAutoFileFromMenu(int fieldId)
     {
-        if (_repository is null) return;
+        if (_repository is not { } source) return;
+        var collection = _collectionId;
+        var generation = _columnGeneration;
         var win = VisualRoot as Window;
-
+        bool Current() => ReferenceEquals(source, _repository) && collection == _collectionId && generation == _columnGeneration;
         using var cts = new CancellationTokenSource();
         ProgressDialog? dlg = null;
         var progress = new Progress<double>(f =>
@@ -1874,19 +2030,35 @@ public partial class TableView : UserControl
             if (double.IsNaN(f)) dlg?.SetSaving("Индексирование каталога…");
             else dlg?.SetProgress(f, "Поиск файлов…");
         });
-        var bg = _repository.ResolveAutoFileFieldAsync(fieldId, progress, cts.Token);
-        if (win is not null && await Task.WhenAny(bg, Task.Delay(400)) != bg)
+        ConstructorRepository.FileAutoResolveResult result;
+        try
         {
-            dlg = new ProgressDialog { Title = "Привязка файлов" };
-            dlg.SetSaving("Индексирование каталога…");
-            dlg.EnableCancel(() => cts.Cancel());
-            var closed = dlg.ShowDialog(win);
-            await bg;
-            dlg.Done();
-            await closed;
+            var bg = source.ResolveAutoFileFieldAsync(fieldId, progress, cts.Token);
+            if (win is not null && await Task.WhenAny(bg, Task.Delay(400)) != bg && Current())
+            {
+                dlg = new ProgressDialog { Title = "Привязка файлов" };
+                dlg.SetSaving("Индексирование каталога…");
+                // Драйвер может задержать возврат. После отмены освобождаем окно,
+                // а фактический исход записи по-прежнему получаем от фоновой задачи.
+                dlg.EnableCancel(() => { cts.Cancel(); dlg?.Done(); });
+                var closed = dlg.ShowDialog(win);
+                try { result = await bg; }
+                finally
+                {
+                    if (!closed.IsCompleted) dlg.Done();
+                    dlg = null;
+                    await closed;
+                }
+            }
+            else result = await bg;
         }
-        var result = await bg;
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (Current() && !DbErrors.Handle(ex, source.DbPath)) AppNotifications.Error("Не удалось обновить привязку файлов.");
+            return;
+        }
         if (result == ConstructorRepository.FileAutoResolveResult.Ok) FileProbe.ForgetAll();
+        if (!Current()) return;
         ReloadRows();
         var message = ConstructorRepository.FileAutoFailureMessage(result);
         if (message.Length > 0 && win is not null)
@@ -2022,6 +2194,11 @@ public partial class TableView : UserControl
         // Чтение значений живет не дольше окна: закрытое окно отменяет расчет (у данных из связанных
         // записей он бывает долгим), иначе он доживал бы свое в фоне.
         var windowWork = new CancellationTokenSource();
+        var filterSource = _repository!;
+        var filterCollection = _collectionId;
+        var filterGeneration = _columnGeneration;
+        bool CurrentFilter() => !windowWork.IsCancellationRequested && filterGeneration == _columnGeneration
+            && ReferenceEquals(filterSource, _repository) && filterCollection == _collectionId;
         // Значения действующего фильтра колонки — при открытии они идут первыми (их видно сразу,
         // не листая весь список). Снимок на момент открытия: от щелчков по галочкам строки не прыгают.
         var initialChosen = _filters.TryGetValue(def.Key, out var f0) ? new HashSet<string>(f0) : null;
@@ -2314,17 +2491,19 @@ public partial class TableView : UserControl
                 try
                 {
                     await Task.Delay(250, cts.Token);
-                    var list = await _repository!.GetColumnValueListAsync(_collectionId, def.Key, _filters,
+                    if (!CurrentFilter()) return;
+                    var list = await filterSource.GetColumnValueListAsync(filterCollection, def.Key, _filters,
                                    excludeHidden: AnyHiddenRecords, search: text, ct: cts.Token, reuse: cappedSnapshot);
-                    if (cts.IsCancellationRequested) return;
+                    if (cts.IsCancellationRequested || !CurrentFilter()) return;
                     ShowCapped(list);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
                 {
-                    DbErrors.HandleRead(ex, _repository!.DbPath);
+                    if (cts.IsCancellationRequested || !CurrentFilter()) return;
+                    DbErrors.HandleRead(ex, filterSource.DbPath);
                     Serilog.Log.Warning(ex, "Поиск значений фильтра не выполнен: {Db:l}, коллекция {Collection}, колонка {Column:l}",
-                                        DbErrors.Display(_repository.DbPath), _collectionId, def.Header);
+                                        DbErrors.Display(filterSource.DbPath), filterCollection, def.Header);
                 }
             }
         }
@@ -2364,9 +2543,10 @@ public partial class TableView : UserControl
         {
             try
             {
-                var (distinct, empty) = await _repository!.GetColumnValueTotalsAsync(_collectionId, def.Key, _filters,
+                var (distinct, empty) = await filterSource.GetColumnValueTotalsAsync(filterCollection, def.Key, _filters,
                                                                                     excludeHidden: AnyHiddenRecords,
                                                                                     ct: windowWork.Token, reuse: cappedSnapshot);
+                if (!CurrentFilter()) return;
                 cappedDistinct = distinct;
                 cappedEmpty    = empty;
                 if (!capped!.Searching && cappedList is { } shownList) ShowCapped(shownList);
@@ -2375,9 +2555,10 @@ public partial class TableView : UserControl
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                DbErrors.HandleRead(ex, _repository!.DbPath);
+                if (!CurrentFilter()) return;
+                DbErrors.HandleRead(ex, filterSource.DbPath);
                 Serilog.Log.Warning(ex, "Итоги списка значений фильтра не посчитаны: {Db:l}, коллекция {Collection}, колонка {Column:l}",
-                                    DbErrors.Display(_repository.DbPath), _collectionId, def.Header);
+                                    DbErrors.Display(filterSource.DbPath), filterCollection, def.Header);
             }
         }
 
@@ -2429,6 +2610,7 @@ public partial class TableView : UserControl
 
         void Apply()
         {
+            if (!CurrentFilter()) { close(); return; }
             // Данные еще грузятся — значения применять нечего (их фильтр по колонке не трогаем).
             if (!loaded)
             {
@@ -2464,10 +2646,10 @@ public partial class TableView : UserControl
         // Цвета колонки для подменю — отдельным фоновым запросом: список значений их не ждет.
         void LoadColors()
         {
-            if (windowWork.IsCancellationRequested) return;
+            if (!CurrentFilter()) return;
             colorFilterSection.Loading();
-            var repository = _repository!;
-            var collectionId = _collectionId;
+            var repository = filterSource;
+            var collectionId = filterCollection;
             Task<List<(string Token, int Count)>> load;
             try
             {
@@ -2489,7 +2671,7 @@ public partial class TableView : UserControl
                 }
                 Dispatcher.UIThread.Post(() =>
                 {
-                    if (windowWork.IsCancellationRequested) return;
+                    if (!CurrentFilter()) return;
                     if (t.IsCompletedSuccessfully) colorFilterSection.Fill(t.Result);
                     else colorFilterSection.Failed();
                 });
@@ -2498,24 +2680,25 @@ public partial class TableView : UserControl
         LoadColors();
 
         var countsSlow = Diag.Measure("список значений фильтра", Diag.UiQuery,
-                                      $"{DbErrors.Display(_repository!.DbPath)}, коллекция {_collectionId}, колонка {def.Header}");
+                                      $"{DbErrors.Display(filterSource.DbPath)}, коллекция {filterCollection}, колонка {def.Header}");
         panel.DetachedFromVisualTree += (_, _) => { windowWork.Cancel(); colorFilterSection.Close(); };
-        _repository!.GetColumnValueListAsync(_collectionId, def.Key, _filters,
+        filterSource.GetColumnValueListAsync(filterCollection, def.Key, _filters,
                                              excludeHidden: AnyHiddenRecords, ct: windowWork.Token).ContinueWith(t =>
         {
             countsSlow.Dispose();
             if (t.IsFaulted)
             {
-                // Окно так и останется с «Загрузка…» — без записи причину не найти.
                 var ex = t.Exception?.GetBaseException();
-                if (ex is OperationCanceledException) return;   // окно закрыли
-                if (ex is not null)
+                if (ex is null or OperationCanceledException || windowWork.IsCancellationRequested) return;
+                Dispatcher.UIThread.Post(() =>
                 {
-                    DbErrors.HandleRead(ex, _repository.DbPath);
+                    if (!CurrentFilter()) return;
+                    loadingText.Text = "Не удалось загрузить значения";
+                    DbErrors.HandleRead(ex, filterSource.DbPath);
                     if (!Database.DbHealthMonitor.IsUnavailableError(ex) && !Database.DbHealthMonitor.IsBusyError(ex))
                         Serilog.Log.Warning(ex, "Список значений фильтра не посчитан: {Db:l}, коллекция {Collection}, колонка {Column:l}",
-                                            DbErrors.Display(_repository.DbPath), _collectionId, def.Header);
-                }
+                                            DbErrors.Display(filterSource.DbPath), filterCollection, def.Header);
+                });
                 return;
             }
             if (t.IsCanceled) return;
@@ -2523,6 +2706,7 @@ public partial class TableView : UserControl
             var data = list.Values;
             Dispatcher.UIThread.Post(() =>
             {
+                if (!CurrentFilter()) return;
                 if (list.Capped)
                 {
                     capped = new CappedFilterSelection(_filters.TryGetValue(def.Key, out var cur) ? cur : null);

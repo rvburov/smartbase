@@ -170,25 +170,26 @@ public partial class ConstructorRepository
     {
         ct.ThrowIfCancellationRequested();
         var connections = CaptureAutoConnections(new DbField { CollectionId = collectionId });
-        return Task.Run(() => WithAutoConnections(connections, repo =>
+        return RunRelationJobAsync(connections, repo =>
         {
             var result = repo.SearchRelationRecordsCore(collectionId, fieldKey, query, excludeId, take, ct, condition);
             ct.ThrowIfCancellationRequested();
             return result;
-        }), ct);
+        }, ct);
     }
 
     public Task<RelationPickerData> GetRelationPickerDataAsync(int recordId, RelationConfig cfg,
         string? query, IReadOnlyList<RelationTarget> selected, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        var sourceCollection = CollectionOfRecord(recordId);
-        Demand(PermAction.ViewCollection, sourceCollection);
-        var connections = CaptureAutoConnections(new DbField { CollectionId = sourceCollection ?? 0, FieldType = "relation", ConfigJson = cfg.ToConfigJson() });
+        var connections = CaptureAutoConnections(new DbField { FieldType = "relation", ConfigJson = cfg.ToConfigJson() });
         var targets = selected.ToArray();
-        return Task.Run(() => WithAutoConnections(connections, repo =>
+        return RunRelationJobAsync(connections, repo =>
         {
             ct.ThrowIfCancellationRequested();
+            var sourceCollection = repo.CollectionOfRecord(recordId)
+                ?? throw new DbUpdateConcurrencyException("Запись удалена.");
+            repo.Demand(PermAction.ViewCollection, sourceCollection);
             var target = cfg.TargetDbId == 0 ? repo : RelationDbResolver.RepoFor(cfg.TargetDbId);
             var found = target?.SearchRelationRecordsCore(cfg.TargetCollectionId, cfg.EffectiveSearchField,
                 query, cfg.TargetDbId == 0 ? recordId : 0, 201, ct, cfg) ?? [];
@@ -214,7 +215,7 @@ public partial class ConstructorRepository
                 ? targets.Where(t => t.DbId == cfg.TargetDbId && !verdict.Allowed.Contains(t.RecordId)).ToHashSet()
                 : new HashSet<RelationTarget>();
             return new RelationPickerData(ordered, labels, search, titles, more, verdict.Condition, verdict.Broken, outside);
-        }), ct);
+        }, ct);
     }
 
     private List<RelationPropertyValue> SearchRelationRecordsCore(int collectionId, string fieldKey, string? query,

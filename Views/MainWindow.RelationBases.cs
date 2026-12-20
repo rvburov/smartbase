@@ -7,6 +7,7 @@ namespace SmartBase.Views;
 public partial class MainWindow
 {
     private CancellationTokenSource _relationBaseCancellation = new();
+    private HashSet<DatabaseManager>? _relationBaseMounted;
     private bool _relationBaseRunning;
     private bool _relationBasePending;
     private bool _relationBaseClosed;
@@ -34,6 +35,7 @@ public partial class MainWindow
             Serilog.Log.Warning("Номера баз для связей не сохранены: {ErrorType}", ex.GetType().Name);
         }
         if (_mountQueue.Pending().Any(s => s.State != MountQueue.ItemState.Failed)) return;
+        if (_relationBasePending) return;
         _relationBasePending = true;
         if (!_relationBaseRunning) Dispatcher.UIThread.Post(RunRelationBaseMigration, DispatcherPriority.Background);
     }
@@ -42,13 +44,17 @@ public partial class MainWindow
     {
         if (_relationBaseClosed || _relationBaseRunning || !_relationBasePending) return;
         _relationBasePending = false;
+        if (MountsInProgress()) return;
+        var managers = _workspace.Mounted.ToArray();
+        if (_relationBaseMounted?.SetEquals(managers) == true) return;
+        _relationBaseMounted = managers.ToHashSet();
         _relationBaseRunning = true;
         _relationBaseCancellation.Cancel();
         _relationBaseCancellation = new();
         var token = _relationBaseCancellation.Token;
         // Только адреса и номера; чтение и запись — на своих подключениях в фоне.
-        var mounted = _workspace.Mounted
-            .Select(m => new RelationBaseCandidate(m.DbId, m.Constructor.RelationBaseId, m.Context.DbPath)).ToArray();
+        var mounted = managers
+            .Select(m => new RelationBaseCandidate(m.DbId, m.Constructor.MountedBaseId, m.Context.DbPath)).ToArray();
         var migrated = 0;
         try
         {
@@ -77,8 +83,7 @@ public partial class MainWindow
         if (_relationBaseClosed) return;
         if (migrated > 0)
         {
-            foreach (var dbId in mounted.Select(m => m.RegistryId))
-                ApplyLocalChanges(dbId, structural: true, ChangeBus.Now());
+            RefreshRelationViews(managers, structural: true);
         }
         if (_relationBasePending) Dispatcher.UIThread.Post(RunRelationBaseMigration, DispatcherPriority.Background);
     }

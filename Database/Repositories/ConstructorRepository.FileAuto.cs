@@ -46,17 +46,19 @@ public partial class ConstructorRepository
     public async Task<FileAutoResolveResult> ResolveAutoFileFieldAsync(int fieldId,
         IProgress<double>? progress = null, CancellationToken ct = default)
     {
-        var field = db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fieldId);
-        if (field?.FieldType != "file") return FileAutoResolveResult.NoRule;
-        Demand(PermAction.EditRecord, field.CollectionId);
+        if (ct.IsCancellationRequested) return FileAutoResolveResult.Cancelled;
         var path = DbPath;
         var permissions = AutoFilePermissions;
-        var config = field.ConfigJson;
+        var mounted = UsesSharedCellQueue ? MountedBaseId : (int?)null;
+        if (mounted == 0) return FileAutoResolveResult.Unavailable;
         var result = await Task.Run(() =>
         {
+            // Первое чтение настройки тоже обращается к сетевой папке. Оно, проверка
+            // доступа и повторная сверка правила в транзакции выполняются в фоне.
             using var context = NewIntegrityContext(path, writable: true);
+            context.ExpectedBaseId = mounted ?? 0;
             return new ConstructorRepository(context) { Permissions = permissions }
-                .ResolveAutoFileFieldCore(fieldId, progress, ct, refresh: true, expectedConfig: config);
+                .ResolveAutoFileFieldCore(fieldId, progress, ct, refresh: true);
         });
         if (result == FileAutoResolveResult.Ok)
         {

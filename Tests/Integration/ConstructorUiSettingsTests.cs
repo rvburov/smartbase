@@ -16,7 +16,12 @@ public sealed class ConstructorUiSettingsTests
     {
         private readonly Dictionary<string, string> _d = new();
         public bool Has(string key) => _d.ContainsKey(key);
-        public string? Get(string key) => _d.TryGetValue(key, out var v) ? v : null;
+        public int ViewReads { get; private set; }
+        public string? Get(string key)
+        {
+            if (key == "constructorView") ViewReads++;
+            return _d.GetValueOrDefault(key);
+        }
         public void Set(string key, string value) => _d[key] = value;
         public void Remove(string key) => _d.Remove(key);
         public IReadOnlyList<string> KeysWithPrefix(string prefix) =>
@@ -27,6 +32,30 @@ public sealed class ConstructorUiSettingsTests
     {
         AppSettings.AttachStore(new FakeStore());
         ConstructorSettings.Init();
+    }
+
+    [Fact]
+    public async Task Opening_on_worker_uses_current_view_without_querying_shared_settings_context()
+    {
+        var store = new FakeStore();
+        store.Set("constructorView", "list");
+        AppSettings.AttachStore(store);
+        ConstructorSettings.Init();
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        var id = SampleData.AddCollection(repo).Id!.Value;
+        var reads = store.ViewReads;
+        Assert.Equal("list", (await repo.ReadOpenSnapshotAsync(id)).UiSettings.ViewMode);
+        Assert.Equal(reads, store.ViewReads);
+
+        AppSettings.SaveConstructorView("table");
+        Assert.False(store.Has("constructorView"));
+        Assert.Equal("table", (await repo.ReadOpenSnapshotAsync(id)).UiSettings.ViewMode);
+        AppSettings.SaveConstructorView("list");
+        Assert.Equal("list", (await repo.ReadOpenSnapshotAsync(id)).UiSettings.ViewMode);
+        Assert.Equal(reads, store.ViewReads);
+        AttachSettings();
+        Assert.Equal("table", (await repo.ReadOpenSnapshotAsync(id)).UiSettings.ViewMode);
     }
 
     [Fact]

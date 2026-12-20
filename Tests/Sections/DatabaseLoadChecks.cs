@@ -1,0 +1,170 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Headless;
+using Avalonia.Threading;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using SmartBase.Core.Models;
+using SmartBase.Database;
+using SmartBase.Utils;
+using SmartBase.Views;
+
+namespace SmartBase.Tests.Sections;
+
+// Замер клиентского процесса. Подготовка тестовых файлов и первоначальная миграция
+// не входят в замер повторного подключения. Никаких путей к рабочим файлам.
+internal static class DatabaseLoadChecks
+{
+    public static int Run(bool postgres)
+    {
+        AppBuilder.Configure<SmartBase.App>().UseSkia()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+            .SetupWithoutStarting();
+        SQLitePCL.Batteries_V2.Init();
+        var dir = Directory.CreateTempSubdirectory("sb-load-");
+        try
+        {
+            var main = Path.Combine(dir.FullName, "main.db");
+            using var registry = DatabaseRegistry.Open(main, Path.Combine(dir.FullName, "app.db"));
+            AppSettings.AttachStore(registry);
+            CurrentUser.AttachStore(registry);
+            registry.Set("autoUpdate", "False");
+            registry.Set("notificationsEnabled", "False");
+            FontScale.Init();
+            ConstructorSettings.Init();
+            CalendarSettings.Init();
+            TaskSettings.Init();
+            ShortcutSettings.Init();
+            Scaling.SetScale(1);
+            var primary = registry.GetAll().Single();
+            using var ws = Workspace.Attach(registry, DatabaseManager.Open(primary.Id, primary.Name, main));
+            for (int i = 0; i < 8; i++)
+            {
+                var path = Path.Combine(dir.FullName, $"data{i}.db");
+                if (i % 2 == 1) NetworkPath.ForceNetwork(path);
+                var entry = registry.Add($"База {i}", path);
+                using var db = DatabaseManager.Open(entry.Id, entry.Name, path);
+                Seed(db);
+            }
+            if (postgres)
+            {
+                var password = Environment.GetEnvironmentVariable("SMARTBASE_BENCH_PG")
+                    ?? throw new InvalidOperationException("Для стенда нужен отдельный тестовый сервер.");
+                foreach (var name in new[] { "sb_load_a", "sb_load_b" })
+                {
+                    var info = new PgConnectionInfo("localhost", 5455, name, "postgres", password, "Disable");
+                    var entry = registry.AddPostgres(name, info);
+                    using var db = DatabaseManager.Open(entry.Id, name, info.ToConnectionString(), "postgres");
+                    Seed(db);
+                }
+            }
+            var expected = registry.GetAll().Count;
+            using var process = Process.GetCurrentProcess();
+            using var counter = new CommandCounter();
+            using var subscription = DiagnosticListener.AllListeners.Subscribe(counter);
+            var clock = Stopwatch.StartNew();
+            var cpu = process.TotalProcessorTime.TotalMilliseconds;
+            var bytes = GC.GetTotalAllocatedBytes();
+            double longest = 0;
+            var window = new MainWindow(ws) { Width = 1280, Height = 800 };
+            try
+            {
+                window.Show();
+                while (ws.Mounted.Count != expected && clock.Elapsed.TotalSeconds < 90) Pump();
+                if (ws.Mounted.Count != expected) throw new TimeoutException($"Открыто {ws.Mounted.Count} из {expected} баз");
+                var mounted = clock.ElapsedMilliseconds;
+                while (clock.ElapsedMilliseconds - mounted < 5000) Pump();
+                Console.WriteLine($"mounted={expected} mounted_ms={mounted}");
+                Report("startup");
+                foreach (var phase in new[] { "idle", "steady" })
+                {
+                    var before = CpuByThread();
+                    while (clock.ElapsedMilliseconds < 22000) Pump();
+                    Report(phase);
+                    foreach (var (id, t) in CpuByThread())
+                    {
+                        var used = t - before.GetValueOrDefault(id);
+                        if (used >= 100) Console.WriteLine($"thread={id} cpu_ms={used}");
+                    }
+                }
+                if (ws.Mounted.Count != expected) throw new InvalidOperationException("Потеряно подключение.");
+                return 0;
+            }
+            finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+
+            void Pump()
+            {
+                var t = Stopwatch.GetTimestamp();
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                longest = Math.Max(longest, Stopwatch.GetElapsedTime(t).TotalMilliseconds);
+                Thread.Sleep(16);
+            }
+
+            void Report(string phase)
+            {
+                process.Refresh();
+                var elapsed = clock.Elapsed.TotalMilliseconds;
+                var now = process.TotalProcessorTime.TotalMilliseconds;
+                var allocated = GC.GetTotalAllocatedBytes();
+                Console.WriteLine(FormattableString.Invariant(
+                    $"{phase} wall_ms={elapsed:F0} cpu_ms={now - cpu:F0} cpu_core_pct={(now - cpu) * 100 / elapsed:F2} alloc_mib={(allocated - bytes) / 1048576.0:F1} rss_mib={process.WorkingSet64 / 1048576.0:F1} peak_mib={process.PeakWorkingSet64 / 1048576.0:F1} threads={process.Threads.Count} ef={Interlocked.Exchange(ref counter.Total, 0)} ui_ef={Interlocked.Exchange(ref counter.Ui, 0)} max_dispatch_ms={longest:F0}"));
+                longest = 0;
+                cpu = now;
+                bytes = allocated;
+                clock.Restart();
+            }
+        }
+        finally
+        {
+            SqliteGate.ClearAllPools();
+            try { dir.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    // Только диагностика самого стенда. На остальных ОС доступны замеры процесса выше.
+    private static Dictionary<string, long> CpuByThread()
+    {
+        var times = new Dictionary<string, long>();
+        if (!OperatingSystem.IsLinux()) return times;
+        using var process = Process.GetCurrentProcess();
+        foreach (ProcessThread thread in process.Threads)
+        {
+            try
+            {
+                var name = File.ReadAllText($"/proc/self/task/{thread.Id}/comm").Trim();
+                times[$"{name}-{thread.Id}"] = (long)thread.TotalProcessorTime.TotalMilliseconds;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // Короткая фоновая работа уже завершилась.
+            }
+        }
+        return times;
+    }
+
+    private static void Seed(DatabaseManager db)
+    {
+        if (db.Constructor.GetAllCollections().Count > 0) return;
+        for (var i = 0; i < 4; i++)
+            db.Constructor.AddCollection(new DbCollection { Name = $"Коллекция {i}" });
+    }
+
+    private sealed class CommandCounter : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
+    {
+        private readonly List<IDisposable> _listeners = [];
+        public int Total, Ui;
+        public void OnNext(DiagnosticListener value)
+        {
+            if (value.Name == "Microsoft.EntityFrameworkCore")
+                _listeners.Add(value.Subscribe(this, name => name == RelationalEventId.CommandExecuting.Name));
+        }
+        public void OnNext(KeyValuePair<string, object?> value)
+        {
+            Interlocked.Increment(ref Total);
+            if (Dispatcher.UIThread.CheckAccess()) Interlocked.Increment(ref Ui);
+        }
+        public void OnError(Exception error) { }
+        public void OnCompleted() { }
+        public void Dispose() { foreach (var item in _listeners) item.Dispose(); }
+    }
+}

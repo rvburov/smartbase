@@ -21,6 +21,7 @@
 // Оговорка: Pump() выгребает все, что успело прийти, — «первый кадр» включает заполнения страниц.
 //
 //   dotnet run -c Release --project Tests/GridProto -- --db PATH [--collection NAME] [--steps 100] [--out DIR] [--ref DIR] [--probe] [--snap] [--gestures] [--keys] [--edit [--pg]] [--ops]
+//   dotnet run -c Release --project Tests/GridProto -- --share-recovery — пропажа и возврат временной папки
 //   dotnet run -c Release --project Tests/GridProto -- --files [--out DIR] — ссылки файлов, без базы стенда
 
 using System.Diagnostics;
@@ -43,7 +44,7 @@ using SmartBase.Views.ConstructorDb.DrawnGrid;
 using SmartBase.Utils;
 
 var path = Arg("--db") ?? "";
-if (!args.Contains("--files") && !File.Exists(path)) { Console.WriteLine("Нужен --db PATH к файлу базы."); return 1; }
+if (!args.Contains("--files") && !args.Contains("--share-recovery") && !File.Exists(path)) { Console.WriteLine("Нужен --db PATH к файлу базы."); return 1; }
 var steps  = int.TryParse(Arg("--steps"), out var s) ? Math.Max(1, s) : 100;
 var outDir = Arg("--out") ?? Path.Combine(Path.GetTempPath(), "gridproto");
 Directory.CreateDirectory(outDir);
@@ -59,6 +60,7 @@ SmartBase.Utils.FontScale.Init();
 GridTimings.Enabled = true;
 
 if (args.Contains("--files")) return FileLinksChecks.Run(outDir);
+if (args.Contains("--share-recovery")) return ShareRecoveryChecks.Run();
 
 using var mgr = DatabaseManager.Open(9401, "gridproto", path);
 var repo = mgr.Constructor;
@@ -583,6 +585,7 @@ int RunGestures()
     Expect(Enumerable.Range(0, L2.Count).Where(i => i != c2).All(i => Near(L2.Width(i), before[i])), "соседи справа и слева не изменились");
     Expect(Near(L2.Right(L2.Count - 1), L0.TotalWidth + 100), "«+» уехала за край на 100");
     Expect(s.ExtentWidth > s.ViewportWidth + 1, "горизонтальная прокрутка появилась");
+    Expect(WaitUntil(() => p.LayoutSave.IsCompletedSuccessfully, TimeSpan.FromSeconds(12)), "завершена запись размеров");
     var saved = repo2.GetColumnWidths(cid2);
     Expect(saved.TryGetValue(L2[c2].Key, out var savedW) && Near(savedW, before[c2] + 100), "ширина сохранена в базе одним upsert'ом");
     Expect(saved.Count == movable.Count, $"в базе ширины всех движимых колонок ({saved.Count})");
@@ -620,6 +623,7 @@ int RunGestures()
     Expect(Near(s.Columns.Width(last), lastBefore + 80), "последнюю движимую вправо тянуть можно");
 
     Console.WriteLine("Ресайз окна:");
+    Expect(WaitUntil(() => p.LayoutSave.IsCompletedSuccessfully, TimeSpan.FromSeconds(12)), "завершена запись размеров");
     var model = repo2.GetColumnWidths(cid2);
     w.Width = 1100; Settle(w); Pump();
     var narrow = s.Columns;
@@ -630,12 +634,14 @@ int RunGestures()
     Expect(Enumerable.Range(0, wide.Count).All(i => Near(wide.Width(i), s.Columns.Width(i))) && repo2.GetColumnWidths(cid2).SequenceEqual(model), "обратно: та же картинка, модель не тронута");
 
     p.SetColResizeMode(false); Pump();
+    Expect(WaitUntil(() => p.LayoutSave.IsCompletedSuccessfully, TimeSpan.FromSeconds(12)), "завершена запись размеров");
     var L5 = s.Columns;
     Expect(Enumerable.Range(0, L5.Count).All(i => Near(L5.Width(i), L0.Width(i))) && repo2.GetColumnWidths(cid2).Count == 0, "стандартная ширина: вид как до жестов, ширины стерты");
     Expect(!repo2.GetUiSettings(cid2).ColResize, "режим сохранен в базе");
 
     Console.WriteLine("Ручная высота строк:");
     p.SetRowResizeMode(true); Pump();
+    Expect(WaitUntil(() => p.LayoutSave.IsCompletedSuccessfully, TimeSpan.FromSeconds(12)), "завершена запись размеров");
     Expect(repo2.GetUiSettings(cid2).RowResize, "режим высоты сохранен");
     var pitch0  = s.RowPitch;
     var range0  = p.VisibleRowRange();
@@ -653,6 +659,7 @@ int RunGestures()
     var range1 = p.VisibleRowRange();
     Expect(range1.Last == range0.Last - 1, $"индикатор: было {range0.Label}, стало {range1.Label}");
     var rid = rows[rowIdx].RecordId;
+    Expect(WaitUntil(() => p.LayoutSave.IsCompletedSuccessfully, TimeSpan.FromSeconds(12)), "завершена запись размеров");
     var heights = repo2.GetRowHeights(cid2);
     Expect(heights.TryGetValue(rid, out var hSaved) && hSaved == (int)Math.Round(s.RowHeight + 40), $"высота записи сохранена: {hSaved}");
     w.MouseDown(new Point(200, s.HeaderHeight + s.RowLayout.Bottom(rowIdx) - s.OffsetY), MouseButton.Left); Pump();
@@ -672,6 +679,7 @@ int RunGestures()
     s.OffsetY = 0; Pump();
     Expect(Near(s.RowLayout.Height(rowIdx), pitch0 + 64), "после прыжка в конец и обратно — та же высота");
     p.SetRowResizeMode(false); Pump();
+    Expect(WaitUntil(() => p.LayoutSave.IsCompletedSuccessfully, TimeSpan.FromSeconds(12)), "завершена запись размеров");
     Expect(!s.RowLayout.HasManual && repo2.GetRowHeights(cid2).Count == 0, "стандартная высота: высоты стерты");
 
     Console.WriteLine("Навигация нижней панели:");
@@ -1227,7 +1235,9 @@ int RunKeys()
     WaitUntil(() => p.QueryTask.IsCompleted && s.VisibleCellsLoaded(), TimeSpan.FromSeconds(20)); Pump();
     Expect(Range() == CellRange.Single(2, Col(f[1])) && p.Rows!.TryGetCached(2)?.RecordId == ridSel, "после перезагрузки строк рамка на той же записи");
     repo3.SaveColumnDisplay(cid3, snap0.Fields.Select(fl => (fl.Id!.Value.ToString(), shown.Contains(fl.Id!.Value.ToString()) && fl.Id != hidden.Id && fl.Id!.Value.ToString() != f[2], 1)));
-    table.ReloadColumns(); Pump();
+    table.ReloadColumns();
+    Expect(WaitUntil(() => table.ColumnUpdate.IsCompletedSuccessfully, TimeSpan.FromSeconds(15)), "обновлены колонки");
+    Pump();
     Expect(Range() == CellRange.Single(2, Col(f[1])) && s.CellSelectionBounds() is { } b3 && Near(b3.X, s.Columns.Left(s.Columns.IndexOf(f[1]))), "скрытие соседней колонки: рамка на той же колонке");
     Key(Avalonia.Input.Key.Right);
     Expect(Range() == CellRange.Single(2, Col(f[3])), $"→ перешагивает обе скрытые: {R(Range())}");
@@ -1241,11 +1251,14 @@ int RunKeys()
                                          .OfType<TextBlock>().Any(t => t.Text == text));
     MenuItem? Placement(string text) =>
         Find(Find(Find(table.LastOpenedMenu, "Форматирование текста"), "Расположение текста"), text);
+    void StylesReady() => Expect(WaitUntil(() => table.StyleUpdate.IsCompletedSuccessfully,
+        TimeSpan.FromSeconds(15)), "завершена запись оформления");
     void Choose(MenuItem? item)
     {
         item?.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent, item));
         Pump();
         table.LastOpenedMenu?.Close();
+        StylesReady();
         Pump();
     }
     static bool Checked(MenuItem? item) => item?.Header is StackPanel sp && sp.Children.FirstOrDefault() is Viewbox;
@@ -1286,6 +1299,7 @@ int RunKeys()
 
     s.Focus(); Pump();
     Key(Avalonia.Input.Key.R, RawInputModifiers.Control);
+    StylesReady();
     Expect(WaitUntil(() => CellAt(2, textKey).HAlign == CellHAlign.Right, TimeSpan.FromSeconds(5))
            && CellAt(1, title).HAlign == CellHAlign.Right, "Ctrl+R — выделенные ячейки справа");
     Click(CellNow(1, title), button: MouseButton.Right);
@@ -1301,6 +1315,7 @@ int RunKeys()
     var picked = table.SelectedColumnKeys.SequenceEqual([textKey]);
     Expect(picked, picked ? "клик по заголовку выделил столбец" : $"клик по заголовку выделил столбец: {Styles()}");
     Key(Avalonia.Input.Key.E, RawInputModifiers.Control);
+    StylesReady();
     var centered = repo3.GetColumnStyles(cid3).GetValueOrDefault(textKey).HAlign == CellHAlign.Center;
     Expect(centered, centered ? "Ctrl+E по столбцу — столбец по центру" : $"Ctrl+E по столбцу — столбец по центру: {Styles()}");
     Expect(table.SelectedColumnKeys.SequenceEqual([textKey]), "выделение столбца после расположения не снимается");
@@ -1330,6 +1345,7 @@ int RunKeys()
     Expect(repo3.GetRowStyles(cid3).GetValueOrDefault(rid4).VAlign == CellVAlign.Bottom, "«Вертикально снизу» — строка");
     Expect(table.SelectedRecordIds().SequenceEqual([rid4]) && Range() is null, "выделена запись, ячеек нет");
     Key(Avalonia.Input.Key.L, RawInputModifiers.Control);
+    StylesReady();
     Expect(repo3.GetRowStyles(cid3).GetValueOrDefault(rid4) is { HAlign: CellHAlign.Left, VAlign: CellVAlign.Bottom },
            "Ctrl+L — по выделенной записи, вертикаль на месте");
     Click(CellNow(4, num), button: MouseButton.Right);
@@ -1351,6 +1367,7 @@ int RunKeys()
     Drag(CellNow(5, textKey), CellNow(6, textKey));
     s.Focus(); Pump();
     Key(Avalonia.Input.Key.R, RawInputModifiers.Control);
+    StylesReady();
     Click(CellNow(5, textKey), button: MouseButton.Right);
     Choose(Placement("Вертикально снизу"));
     // Ячейки пишутся асинхронно (выделение собирается в фоне) — ждем, пока дойдут до строк.
@@ -1359,6 +1376,7 @@ int RunKeys()
            "ячейки столбца: справа и снизу");
     Click(HeaderNow(textKey));
     Key(Avalonia.Input.Key.E, RawInputModifiers.Control);
+    StylesReady();
     Expect(CellAt(5, textKey) is { HAlign: null, VAlign: CellVAlign.Bottom } && CellAt(6, textKey).HAlign is null,
            "столбец по центру снимает горизонталь его ячеек в базе, вертикаль остается");
     Expect(Cached(5, textKey) is { HAlign: null, VAlign: CellVAlign.Bottom } && Cached(6, textKey).HAlign is null,
@@ -1771,6 +1789,16 @@ int RunEdit()
     Expect(WaitUntil(() => Db(rid2, fText) == "Первое слово. Второе слово.", TimeSpan.FromSeconds(10)), "Ctrl+Z возвращает");
     Reload();
 
+    // Между стартом очистки и отменой не прокачиваем диспетчер. PostgreSQL может
+    // завершить COMMIT раньше, чем UI получит результат и запомнит шаг отмены.
+    var clearing = table.ClearCellsAsync();
+    var undoPending = table.UndoLastCellChangeAsync();
+    Expect(WaitUntil(() => clearing.IsCompleted && undoPending.IsCompleted, TimeSpan.FromSeconds(15))
+           && clearing.IsCompletedSuccessfully && undoPending.IsCompletedSuccessfully
+           && Db(rid2, fText) == "Первое слово. Второе слово.",
+           "отмена сразу после запуска очистки дожидается ее шага");
+    Reload();
+
     Console.WriteLine("Escape, Tab, Alt+Enter, клавиши в редакторе:");
     OpenBySecondClick(2, K(fText));
     Key(Avalonia.Input.Key.A, RawInputModifiers.Control);
@@ -1921,7 +1949,9 @@ int RunEdit()
     });
     var shownIds = shownFields.Select(f => f.Id).Append(fAuto.Id).ToHashSet();
     repo4.SaveColumnDisplay(cid4, repo4.ReadOpenSnapshot(cid4).Fields.Select(f => (f.Id!.Value.ToString(), shownIds.Contains(f.Id), 1)));
-    table.ReloadColumns(); Pump();
+    table.ReloadColumns();
+    Expect(WaitUntil(() => table.ColumnUpdate.IsCompletedSuccessfully, TimeSpan.FromSeconds(15)), "обновлены колонки");
+    Pump();
     L = s.Columns;
     var cellAuto = s.CellRect(1, L.IndexOf(K(fAuto)));
     Expect(s.FileButtonRect(cellAuto, defs.First(d => d.Key == K(fAuto))) is null, "у авто-привязки скрепки нет");

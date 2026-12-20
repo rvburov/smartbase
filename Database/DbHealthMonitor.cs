@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 using Serilog;
@@ -19,10 +20,9 @@ namespace SmartBase.Database;
 ///  • сервер перезагружают целиком, и базы на одном пути (<see cref="NetworkPath.ServerRoot"/>)
 ///    пропадают вместе — потеря одной сразу проверяет соседей и объявляется одной пачкой,
 ///    чтобы UI-поток не упирался в каждую мертвую базу по очереди;
-///  • после возврата сервера рабочие подключения держат мертвые хендлы, и SQLite отвечает
-///    на них BUSY, а не IOERR (см. AppDbContext.ResetPool). Свежая проба при этом проходит —
-///    поэтому рабочий код сообщает о BUSY сетевой базы (<see cref="ReportBusy"/>), и если
-///    проба прошла, монитор сбрасывает пул подключений к файлу.
+///  • после обрыва SQLite может вернуть BUSY при попытке взять блокировку.
+///    Рабочий код сообщает об этом через <see cref="ReportBusy"/>, и монитор
+///    проверяет файл отдельным подключением, не дожидаясь планового тика.
 ///
 /// События поднимаются ИЗ ФОНОВОГО ПОТОКА — подписчик маршалит в UI сам.
 /// </summary>
@@ -31,7 +31,7 @@ public sealed class DbHealthMonitor : IDisposable
     /// <summary>БД потеряна: (dbId, причина — «файл не найден» / «связь потеряна»).</summary>
     public event Action<int, string>? DatabaseLost;
 
-    /// <summary>Файл общей базы держит другой процесс: серия BUSY, которую сброс пула не лечит,
+    /// <summary>Файл общей базы держит другой процесс: серия BUSY при доступном пути
     /// — (dbId, надпись под именем базы); null — занятость прошла, надпись снять.</summary>
     public event Action<int, string?>? DatabaseBusy;
 
@@ -43,21 +43,20 @@ public sealed class DbHealthMonitor : IDisposable
     // Счетчик подряд неудачных проб по dbId (потеря объявляется после 2 подряд —
     // одиночный таймаут сети не должен ронять базу).
     private readonly Dictionary<int, int> _failStreak = [];
-    // Пробы «в полете»: на зависшей SMB проба может висеть в неотменяемом IO — не плодим
-    // новые потоки поверх, следующая попытка только после завершения текущей.
-    private readonly HashSet<int> _probing = [];
+    private readonly Dictionary<int, DatabaseManager> _probing = [];
+    private readonly Dictionary<int, long> _serverResponse = [];
+    private bool _disposed;
+
     // Потерянные БД, которые монитор ретраит сам. Бэкоф 5 → 15 → 60 с (потолок). Причина и
     // время потери — для живой надписи под именем базы в сайдбаре и настройках.
     private sealed record LostDb(DatabaseRefEntity Entry, string Reason, DateTime LostAt,
-                                 int Attempt, DateTime NextTry);
+                                 int Attempt, DateTime NextTry, int ExpectedBaseId = 0);
     private readonly Dictionary<int, LostDb> _lost = [];
     // Внеплановая проверка, запрошенная из рабочего кода (ReportFailure/ReportBusy).
     private readonly HashSet<int> _urgent = [];
-    // Срочные проверки, вызванные BUSY сетевой базы: пройдет свежая проба — сбросить пул.
+    // Срочные проверки, вызванные BUSY сетевой базы, и история повторов.
+    // Если файл доступен, но систематически занят, показываем одно предупреждение.
     private readonly HashSet<int> _busyReported = [];
-    // История «BUSY, но проба прошла» по базе: моменты за последнее окно. Сброс пула лечит мертвые
-    // хендлы с первого раза; если серия продолжается, файл держит другой процесс или компьютер —
-    // тогда одно предупреждение и надпись под именем базы вместо бесконечного цикла сбросов.
     private readonly Dictionary<int, Queue<DateTime>> _busyHistory = [];
     private readonly HashSet<int> _busyShown = [];
 
@@ -85,7 +84,11 @@ public sealed class DbHealthMonitor : IDisposable
 
     public void Start() => _timer.Change(ProbePeriodMs, ProbePeriodMs);
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose()
+    {
+        lock (_gate) { _disposed = true; _lost.Clear(); _probing.Clear(); }
+        _timer.Dispose();
+    }
 
     /// <summary>Ошибка БД из рабочего кода (правка ячейки, подгрузка страницы и т.п.):
     /// коды «файл пропал/поврежден» → немедленная внеплановая проверка этой БД.
@@ -93,10 +96,8 @@ public sealed class DbHealthMonitor : IDisposable
     /// (для сетевой базы см. <see cref="ReportBusy"/>).</summary>
     public void ReportFailure(int dbId, Exception ex)
     {
-        if (!IsUnavailableError(ex)) return;
-        lock (_gate) _urgent.Add(dbId);
-        // Не ждем штатного тика — проверяем сразу (сам тик разберется с флагами).
-        Task.Run(Tick);
+        if (IsUnavailableError(ex) && _ws.Get(dbId) is { } db)
+            RequestProbe(db, urgent: true);
     }
 
     /// <summary>То же по пути файла — для мест, где известен только DbPath.</summary>
@@ -108,23 +109,15 @@ public sealed class DbHealthMonitor : IDisposable
     /// <summary>
     /// Сетевая SQLite-база ответила BUSY (запрос ждал busy_timeout и упал «database is locked»).
     /// Штатно так бывает, когда чужой писатель держит файл дольше busy_timeout, — редкость.
-    /// Но ровно так же SQLite на Windows отвечает на мертвые хендлы после перезагрузки сервера,
-    /// и без свежей пробы одно от другого не отличить. Монитор пробует файл немедленно: проба
-    /// упала → база объявляется потерянной (без ожидания второй неудачи); прошла → пул
-    /// подключений к файлу сбрасывается — при штатной конкуренции это лишь переоткрытие
-    /// соединения, при мертвых хендлах это и есть лечение. Локальные базы и PostgreSQL
-    /// сигнал не касается.
+    /// После обрыва Windows может вернуть ту же ошибку для недоступного файла.
+    /// При неудачной пробе объявляем потерю немедленно. При успешной учитываем
+    /// частоту конфликтов, чтобы показать предупреждение о занятой базе.
     /// </summary>
     public void ReportBusy(int dbId)
     {
         var db = _ws.Get(dbId);
         if (db is null || !db.IsShared || db.Provider != "sqlite") return;
-        lock (_gate)
-        {
-            _urgent.Add(dbId);
-            _busyReported.Add(dbId);
-        }
-        Task.Run(Tick);
+        RequestProbe(db, urgent: true, fromBusy: true);
     }
 
     /// <summary>То же по пути файла.</summary>
@@ -149,7 +142,7 @@ public sealed class DbHealthMonitor : IDisposable
         var wait = BackoffSeconds(2);
         lock (_gate)
         {
-            if (_lost.ContainsKey(entry.Id)) return;
+            if (_disposed || _lost.ContainsKey(entry.Id)) return;
             _lost[entry.Id] = new LostDb(entry, reason, now, 2, DateTime.UtcNow.AddSeconds(wait));
         }
         _queue.UpdateFailedText(entry.Id, LostStatus(reason, now, RetryPhrase(wait)));
@@ -160,6 +153,8 @@ public sealed class DbHealthMonitor : IDisposable
     {
         lock (_gate)
         {
+            _probing.Remove(dbId);
+            _serverResponse.Remove(dbId);
             _lost.Remove(dbId);
             _urgent.Remove(dbId);
             _busyReported.Remove(dbId);
@@ -180,7 +175,8 @@ public sealed class DbHealthMonitor : IDisposable
                      : $"повтор через ≈ {Math.Ceiling(seconds / 60.0):0} мин";
 
     /// <summary>«База недоступна/повреждена». SQLite: IOERR(10), CORRUPT(11), CANTOPEN(14),
-    /// NOTADB(26) + файловые исключения ОС. PostgreSQL: обрыв соединения (класс 08*),
+    /// NOTADB(26), READONLY_DBMOVED (открытый файл сменил путь) и файловые исключения ОС.
+    /// PostgreSQL: обрыв соединения (класс 08*),
     /// сервер гасится/недоступен (57P01–57P03), базы нет (3D000), отказ аутентификации (28*),
     /// переполнение max_connections (53300 — сервер насыщен, лечится тем же backoff-ремонтом) —
     /// плюс сетевые SocketException/TimeoutException и транзиентные ошибки Npgsql.
@@ -188,7 +184,8 @@ public sealed class DbHealthMonitor : IDisposable
     public static bool IsUnavailableError(Exception ex) =>
         ex is IOException or FileNotFoundException or DirectoryNotFoundException
           or System.Net.Sockets.SocketException or TimeoutException
-        || (ex is SqliteException se && se.SqliteErrorCode is 10 or 11 or 14 or 26)
+        || (ex is SqliteException se && (se.SqliteErrorCode is 10 or 11 or 14 or 26
+            || se.SqliteExtendedErrorCode == SQLitePCL.raw.SQLITE_READONLY_DBMOVED))
         || (ex is PostgresException pe &&
             (pe.SqlState.StartsWith("08", StringComparison.Ordinal)
              || pe.SqlState.StartsWith("28", StringComparison.Ordinal)
@@ -213,76 +210,117 @@ public sealed class DbHealthMonitor : IDisposable
 
     // ── Основной цикл ───────────────────────────────────────────────────────────
 
+    // Успешный запрос к журналу PostgreSQL уже проверил связь с сервером.
+    // Для файлов SQLite даже успешное чтение старого дескриптора не заменяет свежую пробу.
+    internal void NoteServerResponse(DatabaseManager db)
+    {
+        lock (_gate)
+        {
+            if (!_disposed && db.Provider == "postgres" && _ws.Get(db.DbId) == db)
+                _serverResponse[db.DbId] = Environment.TickCount64;
+        }
+    }
+
+    // Внеплановый сигнал об одной базе не должен создавать по запросу ко всем остальным.
+    // Одновременные сигналы объединяются с уже идущей проверкой.
+    private void RequestProbe(DatabaseManager db, bool urgent, bool fromBusy = false)
+    {
+        var id = db.DbId;
+        if (id == _ws.Default.DbId) return;
+        lock (_gate)
+        {
+            if (_disposed || _lost.ContainsKey(id) || _ws.Get(id) != db) return;
+            if (urgent) _urgent.Add(id);
+            if (fromBusy) _busyReported.Add(id);
+            if (_probing.ContainsKey(id)) return;
+            if (!_urgent.Contains(id) && _serverResponse.Remove(id, out var seen)
+                && Environment.TickCount64 - seen < ProbeWaitMs)
+            {
+                _failStreak.Remove(id);
+                return;
+            }
+            _probing[id] = db;
+        }
+        _ = Task.Run(() => ProbeMounted(db));
+    }
+
     private void Tick()
     {
         // 1. Пробы смонтированных недефолтных БД (дефолтная — локальная база программы,
         //    ее отказ — фатальный сценарий сплэша, не наш).
-        foreach (var db in _ws.Mounted.Where(m => m.DbId != _ws.Default.DbId))
-        {
-            bool urgent, fromBusy;
-            lock (_gate)
-            {
-                if (_lost.ContainsKey(db.DbId)) continue;       // уже потеряна — ретраит блок 2
-                if (!_probing.Add(db.DbId)) continue;           // проба еще в полете
-                urgent   = _urgent.Remove(db.DbId);
-                fromBusy = _busyReported.Remove(db.DbId);
-            }
-            var dbId = db.DbId;
-            var path = db.Path;
-            var name = db.Name;
-            _ = Task.Run(() => ProbeMounted(dbId, name, path, urgent, fromBusy));
-        }
+        foreach (var db in _ws.Mounted) RequestProbe(db, urgent: false);
 
-        // 2. Ретраи потерянных: файл вернулся → в очередь монтирования.
-        List<(int DbId, LostDb Lost)> retry = [];
+        _ = RetryDueAsync(DateTime.UtcNow);
+    }
+
+    internal Task RetryDueAsync(DateTime now)
+    {
+        List<Task>? pending = null;
         lock (_gate)
         {
-            foreach (var (dbId, s) in _lost)
-                if (DateTime.UtcNow >= s.NextTry)
-                    retry.Add((dbId, s));
+            if (_disposed || _lost.Count == 0) return Task.CompletedTask;
+            foreach (var (id, lost) in _lost.ToArray())
+            {
+                // Окно могло еще не обработать DatabaseLost. В этот момент Enqueue
+                // пропустит уже смонтированную базу и повтор будет потерян.
+                if (lost.NextTry == DateTime.MaxValue || lost.NextTry > now || _ws.Get(id) is not null) continue;
+                var checking = lost with { NextTry = DateTime.MaxValue };
+                _lost[id] = checking;
+                (pending ??= []).Add(Task.Run(() => RetryAsync(id, checking)));
+            }
         }
-        foreach (var (dbId, s) in retry)
+        return pending is null ? Task.CompletedTask : Task.WhenAll(pending);
+    }
+
+    private async Task RetryAsync(int id, LostDb lost)
+    {
+        _queue.UpdateFailedText(id, LostStatus(lost.Reason, lost.LostAt, "проверяю…"));
+        ProbeOutcome outcome;
+        try { outcome = await ProbeAsync(ProbeTarget(lost.Entry), TimeSpan.FromMilliseconds(ProbeWaitMs), lost.ExpectedBaseId); }
+        catch (Exception ex)
         {
-            _queue.UpdateFailedText(dbId, LostStatus(s.Reason, s.LostAt, "проверяю…"));
-            if (ProbePath(ProbeTarget(s.Entry)))
+            Log.Warning(ex, "Ошибка повторной проверки базы «{Name:l}»", lost.Entry.Name);
+            outcome = ProbeOutcome.Unreadable;
+        }
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_lost.GetValueOrDefault(id), lost)) return;
+            if (outcome == ProbeOutcome.Ok)
             {
-                lock (_gate) _lost.Remove(dbId);
-                // Возврат — в журнал парой к потере: сколько база была недоступна и с какой попытки вернулась.
-                Log.Information("База «{Name:l}» снова доступна через {Down:l} (попытка {Attempt}) — ставлю в очередь монтирования",
-                                s.Entry.Name, Diag.Duration(DateTime.Now - s.LostAt), s.Attempt + 1);
-                // Дальше — существующий конвейер: монтирование, Completed → SyncMountedToUi,
-                // узел в сайдбаре оживает. Если монтирование все же упадет, MainWindow вернет
-                // базу под ретраи через TrackFailed (обработчик Completed).
-                _queue.Enqueue(s.Entry);
+                _lost.Remove(id);
+                Log.Information("База «{Name:l}» снова доступна через {Down:l} (попытка {Attempt})",
+                                lost.Entry.Name, Diag.Duration(DateTime.Now - lost.LostAt), lost.Attempt + 1);
+                _queue.Enqueue(lost.Entry);
+                return;
             }
-            else
+            var attempt = lost.Attempt + 1;
+            var wait = BackoffSeconds(attempt);
+            var reason = outcome switch
             {
-                int wait;
-                lock (_gate)
-                {
-                    if (!_lost.TryGetValue(dbId, out var cur)) continue;
-                    var attempt = cur.Attempt + 1;
-                    wait = BackoffSeconds(attempt);
-                    _lost[dbId] = cur with { Attempt = attempt, NextTry = DateTime.UtcNow.AddSeconds(wait) };
-                }
-                _queue.UpdateFailedText(dbId, LostStatus(s.Reason, s.LostAt, RetryPhrase(wait)));
-            }
+                ProbeOutcome.Replaced => "по этому пути другая база",
+                ProbeOutcome.Missing => "файл не найден",
+                _ => lost.Reason,
+            };
+            _lost[id] = lost with { Reason = reason, Attempt = attempt, NextTry = DateTime.UtcNow.AddSeconds(wait) };
+            _queue.UpdateFailedText(id, LostStatus(reason, lost.LostAt, RetryPhrase(wait)));
         }
     }
 
-    // Проба смонтированной БД в фоне; 2 неудачи подряд (или файл исчез, или срочная проверка
-    // по ошибке из рабочего кода) → потеря. Проба прошла после сигнала BUSY → сброс пула.
-    private void ProbeMounted(int dbId, string name, string path, bool urgent, bool fromBusy)
+    private async Task ProbeMounted(DatabaseManager db)
     {
+        var (dbId, name, path) = (db.DbId, db.Name, db.Path);
         try
         {
-            var probe = StartProbe(path);
-            var local = !PgConnectionInfo.IsPostgresConnectionString(path) && !NetworkPath.IsNetwork(path);
-            var ok    = probe.Wait(local ? LocalProbeWaitMs : ProbeWaitMs) && probe.Result.Ok;
-            var gone  = probe.IsCompleted && !probe.Result.FileExists;
-
+            var outcome = await ProbeAsync(path, TimeSpan.FromMilliseconds(db.IsShared ? ProbeWaitMs : LocalProbeWaitMs),
+                                           db.Constructor.MountedBaseId);
+            var ok = outcome == ProbeOutcome.Ok;
+            var gone = outcome == ProbeOutcome.Missing;
+            bool fromBusy;
             lock (_gate)
             {
+                if (_probing.GetValueOrDefault(dbId) != db || _ws.Get(dbId) != db || _lost.ContainsKey(dbId)) return;
+                var urgent = _urgent.Remove(dbId);
+                fromBusy = _busyReported.Remove(dbId);
                 if (ok) _failStreak.Remove(dbId);
                 else
                 {
@@ -290,41 +328,36 @@ public sealed class DbHealthMonitor : IDisposable
                     _failStreak[dbId] = streak;
                     // Файл исчез — теряем сразу; иначе (таймаут/ошибка чтения) ждем подтверждения,
                     // кроме случая urgent: рабочий код уже словил CANTOPEN/IOERR/BUSY — не тянем.
-                    if (!gone && !urgent && streak < FailsToDeclare) return;
+                    if (!gone && outcome != ProbeOutcome.Replaced && !urgent && streak < FailsToDeclare) return;
                 }
             }
 
             if (ok)
             {
-                if (fromBusy)
-                {
-                    // Файл читается свежим соединением, а рабочие подключения отвечали BUSY:
-                    // либо чужой писатель держал файл дольше busy_timeout (тогда сброс пула —
-                    // дешевое переоткрытие соединений), либо хендлы мертвы после перезагрузки
-                    // сервера — тогда это и есть лечение.
-                    AppDbContext.ResetPool(path);
-                    NoteBusy(dbId, name, path);
-                }
+                if (fromBusy) NoteBusy(dbId, name, path);
                 else ClearBusyIfQuiet(dbId, name);
                 return;
             }
 
-            DeclareLost(dbId, name, path,
+            await DeclareLostAsync(db,
                 PgConnectionInfo.IsPostgresConnectionString(path) ? "сервер недоступен"
+                : outcome == ProbeOutcome.Replaced                 ? "по этому пути другая база"
                 : gone                                            ? "файл не найден"
                                                                   : "связь потеряна");
         }
         finally
         {
-            lock (_gate) _probing.Remove(dbId);
+            lock (_gate)
+                if (_probing.GetValueOrDefault(dbId) == db)
+                {
+                    _probing.Remove(dbId);
+                    if (_urgent.Contains(dbId)) RequestProbe(db, urgent: true);
+                }
         }
     }
 
-    // Учет серии «BUSY, но свежая проба прошла». Первый случай — сведения (мертвые хендлы после
-    // перезагрузки сервера лечатся сбросом пула с первого раза), дальше не чаще раза в минуту.
-    // Пять случаев за десять минут — сброс пула не лечит: файл держит другой процесс или
-    // компьютер (сторонняя программа, копия с файлом в WAL, зависший процесс). Тогда одно
-    // предупреждение с подсказкой, где искать, и надпись под именем базы.
+    // Серию из пяти случаев BUSY за десять минут показываем в окне.
+    // Отдельные случаи пишем в журнал не чаще раза в минуту.
     private void NoteBusy(int dbId, string name, string path)
     {
         int count;
@@ -341,12 +374,12 @@ public sealed class DbHealthMonitor : IDisposable
 
         if (escalate)
         {
-            Log.Warning("База «{Name:l}» отвечала BUSY {Count} раз за {Window:l} — сброс пула не помогает, файл держит другой процесс или компьютер: {Path:l}. Проверьте открытые файлы на сервере и файлы -wal/-shm рядом с базой",
+            Log.Warning("База «{Name:l}» отвечала BUSY {Count} раз за {Window:l} — возможно, файл держит другой процесс или компьютер: {Path:l}. Проверьте открытые файлы на сервере и файлы -wal/-shm рядом с базой",
                         name, count, Diag.Duration(BusyWindow), path);
             DatabaseBusy?.Invoke(dbId, BusyStatus);
         }
-        else if (Diag.Throttle("busy-reset:" + path, BusyLogPeriod))
-            Log.Information("База «{Name:l}» отвечала BUSY, свежая проба прошла — пул подключений сброшен", name);
+        else if (Diag.Throttle("busy-probe:" + path, BusyLogPeriod))
+            Log.Information("База «{Name:l}» отвечала BUSY, свежая проба прошла", name);
     }
 
     // Плановая проба прошла, а BUSY давно не было — занятость прошла, надпись снимаем.
@@ -365,71 +398,47 @@ public sealed class DbHealthMonitor : IDisposable
     }
 
     // Потеря базы — и сразу проверка ее соседей по серверу: их пробуем параллельно, упавшие
-    // объявляем той же пачкой (MainWindow размонтирует все и один раз пересоберет сайдбары),
-    // уцелевшим сбрасываем пул — сервер, скорее всего, перезагружался, и их хендлы мертвы.
-    private void DeclareLost(int dbId, string name, string path, string reason)
+    // объявляем той же пачкой (MainWindow размонтирует все и один раз пересоберет сайдбары).
+    private async Task DeclareLostAsync(DatabaseManager db, string reason)
     {
-        lock (_gate) if (_lost.ContainsKey(dbId)) return;   // уже объявлена (пачкой соседа)
-
-        var lost = new List<(int DbId, string Name, string Path, string Reason)> { (dbId, name, path, reason) };
-        var siblingsInfo = "";
-
-        var root = NetworkPath.ServerRoot(path);
+        var lost = new List<(DatabaseManager Db, string Reason)> { (db, reason) };
+        var root = db.Provider == "sqlite" ? NetworkPath.ServerRoot(db.Path) : null;
         if (root is not null)
         {
-            var siblings = _ws.Mounted
-                .Where(m => m.DbId != dbId && m.DbId != _ws.Default.DbId && m.Provider == "sqlite"
-                            && string.Equals(NetworkPath.ServerRoot(m.Path), root, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            var siblings = _ws.Mounted.Where(m => m != db && m != _ws.Default && m.Provider == "sqlite"
+                && string.Equals(NetworkPath.ServerRoot(m.Path), root, StringComparison.OrdinalIgnoreCase)).ToList();
             lock (_gate) siblings.RemoveAll(m => _lost.ContainsKey(m.DbId));
-
-            if (siblings.Count > 0)
+            var probes = siblings.Select(async m => (m, await ProbeAsync(m.Path, TimeSpan.FromMilliseconds(ProbeWaitMs),
+                                                                         m.Constructor.MountedBaseId)));
+            foreach (var (other, outcome) in await Task.WhenAll(probes))
             {
-                var probes = siblings.Select(m => (Db: m, Probe: StartProbe(m.Path))).ToList();
-                Task.WaitAll(probes.Select(p => (Task)p.Probe).ToArray(), ProbeWaitMs);
-                foreach (var (m, probe) in probes)
-                {
-                    if (probe.IsCompletedSuccessfully && probe.Result.Ok)
-                    {
-                        AppDbContext.ResetPool(m.Path);
-                        continue;
-                    }
-                    var goneS = probe.IsCompletedSuccessfully && !probe.Result.FileExists;
-                    lost.Add((m.DbId, m.Name, m.Path, goneS ? "файл не найден" : "связь потеряна"));
-                }
-                siblingsInfo = $"; соседей по «{root}»: {siblings.Count}, из них потеряно: {lost.Count - 1}";
+                if (outcome != ProbeOutcome.Ok)
+                    lost.Add((other, outcome == ProbeOutcome.Missing ? "файл не найден"
+                        : outcome == ProbeOutcome.Replaced ? "по этому пути другая база" : "связь потеряна"));
             }
         }
 
-        // Потеря — всегда в журнал, с соседями или без: это главное событие общей базы, и по нему
-        // вместе с записью о возврате видно, сколько сервер лежал. Строку подключения PostgreSQL
-        // не пишем — в ней пароль.
-        Log.Warning("База «{Name:l}» потеряна ({Reason:l}): {Where:l}{Siblings:l}",
-                    name, reason, PgConnectionInfo.IsPostgresConnectionString(path) ? "сервер PostgreSQL" : path, siblingsInfo);
-
-        var now = DateTime.Now;
+        List<(int Id, string Reason)> notify = [];
         lock (_gate)
         {
-            foreach (var l in lost)
+            if (_probing.GetValueOrDefault(db.DbId) != db) return;
+            foreach (var (manager, cause) in lost)
             {
-                if (_lost.ContainsKey(l.DbId)) continue;
-                _failStreak.Remove(l.DbId);
-                _busyReported.Remove(l.DbId);
-                // Идентичность для ретраев собираем из уже известного (реестр из фонового потока
-                // не трогаем — его контекст живет на UI-потоке); Enqueue нужны только Id/Name/Path.
-                // Для PG path — строка подключения (Workspace.Mount монтирует по ней напрямую,
-                // когда Pg*-полей у синтетической записи нет).
+                var id = manager.DbId;
+                if (_lost.ContainsKey(id) || _ws.Get(id) != manager) continue;
+                _failStreak.Remove(id);
+                _busyReported.Remove(id);
                 var entry = new DatabaseRefEntity
                 {
-                    Id       = l.DbId,
-                    Name     = l.Name,
-                    Path     = l.Path,
-                    Provider = PgConnectionInfo.IsPostgresConnectionString(l.Path) ? "postgres" : "sqlite",
+                    Id = id, Name = manager.Name, Path = manager.Path, Provider = manager.Provider,
                 };
-                _lost[l.DbId] = new LostDb(entry, l.Reason, now, 0, DateTime.UtcNow.AddSeconds(BackoffSeconds(0)));
+                _lost[id] = new LostDb(entry, cause, DateTime.Now, 0, DateTime.UtcNow.AddSeconds(BackoffSeconds(0)),
+                    manager.Constructor.MountedBaseId);
+                Log.Warning("База «{Name:l}» потеряна ({Reason:l}): {Where:l}", manager.Name, cause, manager.Context.DisplayPath);
+                notify.Add((id, cause));
             }
         }
-        foreach (var l in lost) DatabaseLost?.Invoke(l.DbId, l.Reason);
+        foreach (var (id, cause) in notify) DatabaseLost?.Invoke(id, cause);
     }
 
     private static int BackoffSeconds(int attempt) => attempt switch
@@ -445,21 +454,24 @@ public sealed class DbHealthMonitor : IDisposable
     private static string ProbeTarget(DatabaseRefEntity entry) =>
         entry.IsPostgres ? entry.ToPgInfo()?.ToConnectionString() ?? entry.Path : entry.Path;
 
-    // Быстрая проба пути: файл существует и открывается на чтение.
-    private static bool ProbePath(string path) => Probe(path, TimeSpan.FromMilliseconds(ProbeWaitMs)) == ProbeOutcome.Ok;
-
     /// <summary>Исход пробы пути: читается / файла нет / файл есть, но не читается / не ответила
     /// за отведенное время (зависшая сетевая папка — поток пробы остается стоять в ядре).</summary>
-    public enum ProbeOutcome { Ok, Missing, Unreadable, Timeout }
+    public enum ProbeOutcome { Ok, Missing, Unreadable, Timeout, Replaced }
 
     /// <summary>Проба пути с пределом ожидания — для очереди монтирования: на зависшей папке
     /// монтирование не начинается вовсе, а не виснет в первом же обращении к файлу.</summary>
-    public static ProbeOutcome Probe(string path, TimeSpan wait)
+    public static ProbeOutcome Probe(string path, TimeSpan wait) =>
+        ProbeAsync(path, wait).GetAwaiter().GetResult();
+
+    public static async Task<ProbeOutcome> ProbeAsync(string path, TimeSpan wait, int expectedBaseId = 0)
     {
-        var probe = StartProbe(path);
-        if (!probe.Wait(wait)) return ProbeOutcome.Timeout;
-        var (ok, exists) = probe.Result;
-        return ok ? ProbeOutcome.Ok : exists ? ProbeOutcome.Unreadable : ProbeOutcome.Missing;
+        try
+        {
+            var (ok, exists, actual) = await StartProbe(path).WaitAsync(wait).ConfigureAwait(false);
+            if (ok && expectedBaseId > 0 && actual.HasValue && actual != expectedBaseId) return ProbeOutcome.Replaced;
+            return ok ? ProbeOutcome.Ok : exists ? ProbeOutcome.Unreadable : ProbeOutcome.Missing;
+        }
+        catch (TimeoutException) { return ProbeOutcome.Timeout; }
     }
 
     /// <summary>Подмена пробы для стендов и тестов: вернула значение — оно и есть результат
@@ -467,31 +479,108 @@ public sealed class DbHealthMonitor : IDisposable
     /// устроить (открытый SQLite-файл на Windows не удалить и не переименовать).</summary>
     public static Func<string, (bool Ok, bool FileExists)?>? ProbeOverride;
 
-    // Проба идет на СВОЕЙ нити, а не в пуле потоков, по двум причинам. На зависшей сетевой папке
+    // Проба сетевого файла идет на своей нити. На зависшей сетевой папке
     // проба стоит в ядре минутами — пул терял бы рабочий поток на каждую такую попытку. И
     // наоборот: когда пул занят (старт с десятком баз, экспорт, параллельный прогон тестов),
     // задача из пула ждала бы свободного потока дольше самого предела ожидания, и здоровая
     // папка выглядела бы «не отвечает» — так и падал тест очереди монтирования на раннерах CI.
     // Снаружи это обычная Task: Wait с пределом, Result, IsCompletedSuccessfully.
-    private static Task<(bool Ok, bool FileExists)> StartProbe(string path)
+    // Пока системный вызов не завершен, все наблюдатели пути используют одну пробу.
+    private static readonly Dictionary<string, Task<(bool Ok, bool FileExists, int? BaseId)>> Probes = [];
+    private sealed class ServerProbes
     {
-        var tcs = new TaskCompletionSource<(bool Ok, bool FileExists)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        new Thread(() =>
+        public readonly SemaphoreSlim Slots = new(4);
+        public int Users;
+    }
+    private static readonly Dictionary<string, ServerProbes> Servers = [];
+
+    private static Task<(bool Ok, bool FileExists, int? BaseId)> StartProbe(string path)
+    {
+        var key = path;
+        if (!PgConnectionInfo.IsPostgresConnectionString(path))
         {
-            try { tcs.SetResult(ProbePathDetailed(path)); }
-            catch (Exception ex) { tcs.SetException(ex); }
-        }) { IsBackground = true, Name = "db-probe" }.Start();
+            try { key = Path.GetFullPath(path); }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { }
+            if (OperatingSystem.IsWindows()) key = key.ToUpperInvariant();
+        }
+        var tcs = new TaskCompletionSource<(bool Ok, bool FileExists, int? BaseId)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (Probes)
+        {
+            if (Probes.TryGetValue(key, out var current)) return current;
+            Probes.Add(key, tcs.Task);
+        }
+        // Определение тома само может ждать ответа системы. Время ожидания пробы
+        // начинается раньше, а для уже известной операции поток снова не выделяется.
+        _ = Task.Run(() => RunProbeAsync(path, key, tcs));
         return tcs.Task;
+    }
+
+    private static async Task RunProbeAsync(string path, string key,
+        TaskCompletionSource<(bool Ok, bool FileExists, int? BaseId)> result)
+    {
+        string? root = null;
+        ServerProbes? server = null;
+        void Complete((bool Ok, bool FileExists, int? BaseId) value)
+        {
+            server?.Slots.Release();
+            lock (Probes)
+            {
+                if (server is not null && --server.Users == 0) Servers.Remove(root!);
+                Probes.Remove(key);
+            }
+            result.SetResult(value);
+        }
+        try
+        {
+            var postgres = PgConnectionInfo.IsPostgresConnectionString(path);
+            root = postgres ? null : NetworkPath.ServerRoot(path);
+            if (root is null && ProbeOverride is null)
+            {
+                // Сюда уже пришли из Task.Run. Для локального файла второй поток не нужен.
+                // Серверная проба освобождает рабочий поток на время ожидания сети.
+                if (!postgres) Complete(ProbePathDetailed(path));
+                else Complete(await ProbeServerAsync(path).ConfigureAwait(false));
+                return;
+            }
+            if (root is not null)
+            {
+                lock (Probes)
+                {
+                    if (!Servers.TryGetValue(root, out server)) Servers[root] = server = new ServerProbes();
+                    server.Users++;
+                }
+                await server.Slots.WaitAsync().ConfigureAwait(false);
+            }
+            new Thread(() =>
+            {
+                (bool Ok, bool FileExists, int? BaseId) value;
+                try { value = ProbePathDetailed(path); }
+                catch { value = (false, true, null); }
+                Complete(value);
+            }) { IsBackground = true, Name = "db-probe" }.Start();
+        }
+        catch { Complete((false, true, null)); }
+    }
+
+    private static async Task<(bool Ok, bool FileExists, int? BaseId)> ProbeServerAsync(string path)
+    {
+        using var limit = new CancellationTokenSource(ProbeWaitMs);
+        await using var pg = new NpgsqlConnection(path);
+        await pg.OpenAsync(limit.Token).ConfigureAwait(false);
+        await using var ping = pg.CreateCommand();
+        ping.CommandText = "SELECT 1;";
+        await ping.ExecuteScalarAsync(limit.Token).ConfigureAwait(false);
+        return (true, true, null);
     }
 
     // Проба: File.Exists ОБЯЗАТЕЛЕН отдельно от открытия — на POSIX удаленный файл
     // продолжает «работать» через уже открытый хендл долгоживущего контекста, записи
-    // молча уходят в отвязанный inode. Затем одноразовое read-only подключение + SELECT 1.
+    // молча уходят в отвязанный inode. Проверяем заголовок БД через одноразовое подключение.
     // Для PostgreSQL (path — строка подключения) проба сервера: короткое подключение
     // (Timeout=5 уже в строке) + SELECT 1; понятия «файл исчез» у сервера нет.
-    private static (bool Ok, bool FileExists) ProbePathDetailed(string path)
+    private static (bool Ok, bool FileExists, int? BaseId) ProbePathDetailed(string path)
     {
-        if (ProbeOverride?.Invoke(path) is { } forced) return forced;
+        if (ProbeOverride?.Invoke(path) is { } forced) return (forced.Ok, forced.FileExists, null);
 
         if (PgConnectionInfo.IsPostgresConnectionString(path))
         {
@@ -502,28 +591,45 @@ public sealed class DbHealthMonitor : IDisposable
                 using var ping = pg.CreateCommand();
                 ping.CommandText = "SELECT 1;";
                 ping.ExecuteScalar();
-                return (true, true);
+                return (true, true, null);
             }
             catch
             {
-                return (false, true);
+                return (false, true, null);
             }
         }
 
         try
         {
-            if (!File.Exists(path)) return (false, false);
-            using var conn = SqliteGate.NewConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
+            if (!File.Exists(path)) return (false, false, null);
+            using var conn = SqliteGate.NewConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 1,
+            }.ToString());
             conn.Open();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT 1;";
-            cmd.ExecuteScalar();
-            return (true, true);
+            cmd.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='db_meta'";
+            if (cmd.ExecuteScalar() is null) return (true, true, 0);
+            cmd.CommandText = "SELECT Value FROM db_meta WHERE Key='relation.base'";
+            return (true, true, int.TryParse(cmd.ExecuteScalar() as string, NumberStyles.None,
+                CultureInfo.InvariantCulture, out var id) && RelationDbResolver.IsLinkId(id) ? id : 0);
+        }
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == 776)
+        {
+            // SQLITE_READONLY_ROLLBACK. После обрыва остался журнал незавершенной
+            // транзакции. Проба только для чтения его не трогает. Даем штатному
+            // открытию без CREATE выполнить откат SQLite и сверить номер базы.
+            return (true, true, null);
+        }
+        catch (Exception ex) when (IsBusyError(ex))
+        {
+            // Чужой эксклюзивный писатель не означает исчезновения файла.
+            return (true, true, null);
         }
         catch
         {
             // Файл есть, но не читается (сеть отвалилась на открытом хендле, повреждение).
-            return (false, File.Exists(path));
+            return (false, File.Exists(path), null);
         }
     }
 }

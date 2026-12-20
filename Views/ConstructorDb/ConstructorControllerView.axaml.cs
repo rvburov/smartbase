@@ -170,13 +170,17 @@ public partial class ConstructorControllerView : UserControl
     // только строит таблицу. На медленной сетевой папке прежний синхронный путь замораживал окно
     // на секунды («Интерфейс не отвечал 6,7 с — выполнялось: открытие коллекции»). Пока снимок
     // читается, человек может кликнуть другую коллекцию — устаревший результат отбрасывается по
-    // счетчику поколений. Снимок не прочитался (база занята/пропала) — синхронный путь как раньше,
-    // он покажет пустой вид или ошибку тем же порядком.
+    // счетчику поколений. Сетевой сбой не повторяем синхронным запросом с UI.
     private int _openGeneration;
+    private CancellationTokenSource? _opening;
 
     private async Task OpenAsync(ConstructorRepository repository, int collectionId)
     {
+        // Старые строки нельзя редактировать через уже переключенный репозиторий.
+        if (_currentCollectionId.HasValue && !StillOn(repository, collectionId)) ClearView();
         var gen = ++_openGeneration;
+        _opening?.Cancel();
+        using var request = _opening = new CancellationTokenSource();
         _repository = repository;
         NavbarConstructor.SetTitle("Открываю…");
 
@@ -186,22 +190,33 @@ public partial class ConstructorControllerView : UserControl
         {
             // Таблица не ждет COUNT: число записей сетка уточнит в фоне после первого кадра
             // (drawn-grid.md, этап 1).
-            try { snapshot = await repository.ReadOpenSnapshotAsync(collectionId, deferCount: true); }
-            catch (Exception ex) { SmartBase.Utils.DbErrors.HandleRead(ex, repository.DbPath); }
+            try { snapshot = await repository.ReadOpenSnapshotAsync(collectionId, deferCount: true, request.Token); }
+            catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                if (gen == _openGeneration && ReferenceEquals(_repository, repository))
+                    DbErrors.HandleRead(ex, repository.DbPath);
+            }
+            finally { if (ReferenceEquals(request, _opening)) _opening = null; }
         }
 
         if (gen != _openGeneration || !ReferenceEquals(_repository, repository)) return;
+        if (snapshot is null)
+        {
+            ClearView();
+            return;
+        }
         SelectCollection(collectionId, snapshot);
     }
 
-    // Синхронный путь (Refresh, смена вида): читает базу сам.
-    public void SelectCollection(int collectionId) => SelectCollection(collectionId, null);
-
-    private void SelectCollection(int collectionId, CollectionOpenSnapshot? snapshot)
+    public void SelectCollection(int collectionId)
     {
-        var col = snapshot is not null
-            ? snapshot.Collection
-            : _repository!.GetAllCollections().FirstOrDefault(c => c.Id == collectionId);
+        if (_repository is { } source) _ = OpenAsync(source, collectionId);
+    }
+
+    private void SelectCollection(int collectionId, CollectionOpenSnapshot snapshot)
+    {
+        var col = snapshot.Collection;
         if (col is null)
         {
             // Коллекция отсутствует (например, удалена) — очищаем view.
@@ -216,7 +231,7 @@ public partial class ConstructorControllerView : UserControl
 
         // Свой сохраненный вид коллекции скрыт в «Отображаемых видах» — открываем видом по
         // умолчанию; сохраненное не трогаем: вернут вид — коллекция снова откроется им.
-        var (_, _, saved) = snapshot?.UiSettings ?? _repository!.GetUiSettings(collectionId);
+        var (_, _, saved) = snapshot.UiSettings;
         SwitchView(NavbarConstructor.SetViewMode(saved), snapshot);
 
 
@@ -293,6 +308,8 @@ public partial class ConstructorControllerView : UserControl
 
     private void ClearView()
     {
+        ++_openGeneration;
+        _opening?.Cancel();
         _currentCollectionId = null;
         NavbarConstructor.SetTitle("");
         TableViewCtrl.Clear();
@@ -308,8 +325,19 @@ public partial class ConstructorControllerView : UserControl
     /// </summary>
     public void ApplyViewVisibility() => NavbarConstructor.ApplyViewVisibility();
 
-    private void SwitchView(string mode, CollectionOpenSnapshot? snapshot = null)
+    private async void SwitchView(string mode, CollectionOpenSnapshot? snapshot = null)
     {
+        if (snapshot is null && _repository is { } source && _currentCollectionId is int collection)
+        {
+            var generation = ++_openGeneration;
+            try { snapshot = await source.ReadOpenSnapshotAsync(collection, deferCount: true); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                if (generation == _openGeneration && StillOn(source, collection)) DbErrors.HandleRead(ex, source.DbPath);
+                return;
+            }
+            if (generation != _openGeneration || !StillOn(source, collection) || snapshot.Collection is null) return;
+        }
         // Коллекция не открыта — показывать нечего: таблицу и список прячет пустое состояние
         // (SetEmptyState), а вид поставит открытие коллекции. Сюда так попадает скрытие вида,
         // открытого у прошлой коллекции.
@@ -330,9 +358,12 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId.HasValue && _repository is not null)
         {
             if (mode == "list")
-                ListViewCtrl.Load(_repository, _currentCollectionId.Value);
+                ListViewCtrl.Load(_repository, _currentCollectionId.Value, snapshot);
             else
+            {
+                ListViewCtrl.Clear();
                 TableViewCtrl.Load(_repository, _currentCollectionId.Value, snapshot);
+            }
         }
     }
 
@@ -363,7 +394,11 @@ public partial class ConstructorControllerView : UserControl
         // Вставку делаем в ФОНЕ (изолированное подключение) — синхронная вставка-плюс-RefreshStructural
         // в одном кадре UI заставляла грид моргать при добавлении одной строки. Фоновый путь + await
         // (как у удаления/дубля нескольких) дает гриду чистый кадр → без мерцания.
-        var rec = await Task.Run(() => _repository.AddRecordIsolated(newRecord, afterRecordId));
+        var source = _repository;
+        DbRecord rec;
+        try { rec = await Task.Run(() => source.AddRecordIsolated(newRecord, afterRecordId)); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(source, ex); return; }
+        if (!StillOn(source, newRecord.CollectionId)) return;
 
         RefreshRows(structural: true, countDelta: rec.Id.HasValue ? 1 : 0);
         // CollectionsChanged НЕ зовем: новая пустая запись не меняет ни список коллекций/групп в
@@ -431,8 +466,9 @@ public partial class ConstructorControllerView : UserControl
         var keepVertical = TableViewCtrl.IsVisible ? TableViewCtrl.CurrentVerticalOffset() : (double?)null;
 
         // Право могли отозвать, пока меню было открыто: DbErrors покажет причину окном.
-        try { repo.DeleteRecord(recordId); }
-        catch (Exception ex) when (DbErrors.Handle(ex, repo.DbPath)) { return; }
+        try { await Task.Run(() => repo.DeleteRecordsIsolated([recordId], new IntProgress(_ => { }))); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(repo, ex); return; }
+        if (!StillOn(repo, collectionId)) return;
         RefreshRows(structural: true, countDelta: -1);
         TableViewCtrl.ClearRecordSelection();   // удаленная строка не должна оставаться «подсвеченной»
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
@@ -491,6 +527,7 @@ public partial class ConstructorControllerView : UserControl
             });
         // Отказ (связь с запретом, поставленная, пока шел вопрос, занятость базы) — записи на месте:
         // счетчик не уменьшаем и выделение не снимаем.
+        if (!StillOn(repo, collectionId)) return;
         if (!deleted) { RefreshRows(structural: true); return; }
 
         RefreshRows(structural: true, countDelta: -ids.Count);
@@ -513,26 +550,18 @@ public partial class ConstructorControllerView : UserControl
 
         var keepVertical = TableViewCtrl.IsVisible ? TableViewCtrl.CurrentVerticalOffset() : (double?)null;
 
-        var newIds = new List<int>();   // id копий — выделим их голубым после операции
-        if (ids.Count == 1)
+        var source = _repository;
+        var colId = _currentCollectionId.Value;
+        var newIds = new List<int>();
+        if (!await RunBulkOp("Дублирование записей", (p, _) =>
         {
-            // Копия сразу после исходной (по середине, без сдвига хвоста) — но в ФОНЕ (изолированно)
-            // + await: синхронная вставка одной строки с немедленным refresh моргала; фоновый путь
-            // (как у дубля нескольких) дает гриду чистый кадр.
-            var copy = await Task.Run(() => _repository.DuplicateRecordIsolated(ids[0]));
-            if (copy.Id is { } cid) newIds.Add(cid);
-        }
-        else
-        {
-            var colId = _currentCollectionId.Value;
-            await RunBulkOp("Дублирование записей",
-                (p, setPhase) =>
-                {
-                    setPhase("Дублирование записей");
-                    newIds = _repository.DuplicateRecordsIsolated(colId, ids, new IntProgress(done => p.Report((done, ids.Count))));
-                    p.Report((ids.Count, ids.Count));   // финал → «Сохранение…»
-                });
-        }
+            if (ids.Count == 1)
+            {
+                if (source.DuplicateRecordIsolated(ids[0]).Id is { } cid) newIds.Add(cid);
+            }
+            else newIds = source.DuplicateRecordsIsolated(colId, ids,
+                new IntProgress(done => p.Report((done, ids.Count))));
+        }) || !StillOn(source, colId)) return;
 
         RefreshRows(structural: true, countDelta: newIds.Count);
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
@@ -580,9 +609,21 @@ public partial class ConstructorControllerView : UserControl
         // Свойства без пары в целевой коллекции значения не переносят, а несовместимое одноименное
         // поле-связь теряет связи — раньше и то и другое происходило МОЛЧА. Считается по схеме
         // (два списка полей), поэтому дешево независимо от числа переносимых записей.
-        var (dropped, linksDropped) = targetRepo.FieldsLostOnMove(
-            repo, sourceCollectionId, res.CollectionId,
-            res.CreateMissingFields, RelationDbResolver.DbIdFor(repo), RelationDbResolver.DbIdFor(targetRepo));
+        var sourceLinkId = repo.MountedBaseId;
+        var targetLinkId = targetRepo.MountedBaseId;
+        List<string> dropped, linksDropped;
+        try
+        {
+            (dropped, linksDropped) = await repo.StructureReadAsync(r =>
+            {
+                var target = ReferenceEquals(repo, targetRepo) ? r : RelationDbResolver.RepoFor(targetLinkId);
+                if (target is null) throw new InvalidOperationException("Целевая база недоступна.");
+                return target.FieldsLostOnMove(r, sourceCollectionId, res.CollectionId,
+                    res.CreateMissingFields, sourceLinkId, targetLinkId);
+            });
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, repo.DbPath); return; }
+        if (!StillOn(repo, sourceCollectionId) || !ReferenceEquals(targetRepo, RepoFor(res.DbId))) return;
         if (dropped.Count > 0)
             warnings.Add($"• не перенесутся свойства: {NameList(dropped)}");
         if (linksDropped.Count > 0)
@@ -608,9 +649,7 @@ public partial class ConstructorControllerView : UserControl
         var keepVertical = TableViewCtrl.IsVisible ? TableViewCtrl.CurrentVerticalOffset() : (double?)null;
 
         var sourcePath = repo.DbPath;
-        // Номера баз для пересчета межбазовых связей — у самих баз, не номера реестра.
-        var sourceLinkId = RelationDbResolver.DbIdFor(repo);
-        var targetLinkId = RelationDbResolver.DbIdFor(targetRepo);
+        if (!ReferenceEquals(targetRepo, RepoFor(res.DbId))) return;
         var many = ids.Count > 1;
         var moved = await RunBulkOp(many ? "Перемещение записей" : "Перемещение записи",
             (p, setPhase) =>
@@ -621,6 +660,7 @@ public partial class ConstructorControllerView : UserControl
                 p.Report((ids.Count, ids.Count));   // финал → «Сохранение…»
             });
 
+        if (!StillOn(repo, sourceCollectionId)) return;
         RefreshRows(structural: true);
         if (!moved) return;   // отказ показан окном; записи на месте — выделение оставляем
         TableViewCtrl.ClearRecordSelection();   // перенесенные строки исчезли — снимаем подсветку
@@ -652,7 +692,7 @@ public partial class ConstructorControllerView : UserControl
         };
     }
 
-    private void DuplicateRecord(int recordId)
+    private async void DuplicateRecord(int recordId)
     {
         if (_repository is null) return;
 
@@ -660,8 +700,11 @@ public partial class ConstructorControllerView : UserControl
         // вертикальную позицию, чтобы таблицу не откидывало.
         var keepVertical = TableViewCtrl.IsVisible ? TableViewCtrl.CurrentVerticalOffset() : (double?)null;
 
-        try { _repository.DuplicateRecord(recordId); }
-        catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath)) { return; }
+        var source = _repository;
+        var collection = _currentCollectionId;
+        try { await Task.Run(() => source.DuplicateRecordIsolated(recordId)); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(source, ex); return; }
+        if (!StillOn(source, collection)) return;
         RefreshRows(structural: true, countDelta: 1);
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
 
@@ -699,9 +742,9 @@ public partial class ConstructorControllerView : UserControl
         panel.PropertyCreateAfterRequested += (_, key)  => _ = CreatePropertyAfter(key);
         panel.PropertyDisplayRequested     += (_, _)    => _ = OpenDisplayDialog();
 
-        panel.PropertyMoveRequested += (_, m) =>
+        panel.PropertyMoveRequested += async (_, m) =>
         {
-            TableViewCtrl.MoveProperty(m.FieldId, m.Up);
+            if (!await TableViewCtrl.MoveProperty(m.FieldId, m.Up)) return;
             NotifyFieldsChanged();   // панель перечитает свойства в новом порядке
         };
         panel.PropertyColorRequested += (_, c) =>
@@ -717,9 +760,9 @@ public partial class ConstructorControllerView : UserControl
 
         // Карточка «Название» — как заголовок его колонки в таблице.
         panel.TitleRenameRequested += (_, _) => _ = RenameSystemField(ViewModels.ConstructorDb.TableRowVm.TitleKey);
-        panel.TitleMoveRequested   += (_, up) =>
+        panel.TitleMoveRequested   += async (_, up) =>
         {
-            TableViewCtrl.MoveTitle(up);
+            if (!await TableViewCtrl.MoveTitle(up)) return;
             NotifyFieldsChanged();   // панель перечитает свойства в новом порядке
         };
         panel.TitleColorRequested  += (_, c) => TableViewCtrl.ApplyTitleStyle(c.Aspect, c.Hex);
@@ -733,24 +776,27 @@ public partial class ConstructorControllerView : UserControl
     /// же путь, что у обычного создания свойства: одна новая колонка в таблице и FieldsChanged,
     /// по которому панель перечитывается и открывает нижний блок уже на описании.
     /// </summary>
-    public void CreateDescriptionFieldFromPanel()
+    public async void CreateDescriptionFieldFromPanel()
     {
         if (_currentCollectionId is null || _repository is null) return;
 
         var colId  = _currentCollectionId.Value;
-        var before = _repository.GetFields(colId).Select(f => f.Id).ToHashSet();
-
-        int fieldId;
-        try { fieldId = _repository.EnsureDescriptionField(colId); }
-        catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath)) { return; }
-
-        // Поле могло не создаться, а лишь получить роль (одноименное уже было) — колонку в
-        // таблице добавляем только для действительно нового.
-        if (!before.Contains(fieldId)) TableViewCtrl.AddColumnForField(fieldId);
-        else                           TableViewCtrl.RebuildColumn(fieldId.ToString());
-
+        var source = _repository;
+        var generation = _openGeneration;
+        try { await source.StructureWriteAsync(r => r.EnsureDescriptionField(colId)); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(source, ex); return; }
+        if (generation != _openGeneration || !StillOn(source, colId)
+            || !await RefreshColumnsAsync(source, colId)) return;
         NotifyFieldsChanged();
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private Task<bool> RefreshColumnsAsync(ConstructorRepository source, int collection)
+    {
+        if (!StillOn(source, collection)) return Task.FromResult(false);
+        if (TableViewCtrl.IsVisible) return TableViewCtrl.ReloadWrittenColumnsAsync(source, collection);
+        ListViewCtrl.Load(source, collection);
+        return Task.FromResult(true);
     }
 
     private async Task OpenPropertyDialog(int? fieldId)
@@ -758,41 +804,15 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId is null || _repository is null) return;
         if (VisualRoot is not Avalonia.Controls.Window win) return;
 
-        // Для создания (fieldId == null) запоминаем поля ДО — чтобы вычислить новое и
-        // добавить ровно одну колонку, не пересобирая таблицу.
-        var idsBefore = fieldId is null
-            ? _repository.GetFields(_currentCollectionId.Value).Select(f => f.Id).ToHashSet()
-            : null;
-
-        var dlg = new PropertyEditorDialog(_repository, _currentCollectionId.Value, fieldId);
-        var ok  = await dlg.ShowDialog<bool?>(win);
-        if (ok != true) return;
-
-        if (fieldId is { } editId)
-        {
-            // Изменение свойства (имя/тип/опции) — перестраиваем только эту колонку.
-            TableViewCtrl.RebuildColumn(editId.ToString());
-            // Авто-привязка файлов материализовала значения поля — перечитать строки, чтобы
-            // подставленные файлы отобразились сразу (RebuildColumn обновляет лишь UI колонки).
-            var edited = _repository.GetFields(_currentCollectionId.Value).FirstOrDefault(x => x.Id == editId);
-            if (edited?.FieldType == "file" && FileAutoRule.FromConfig(edited.ConfigJson) is not null)
-                TableViewCtrl.ReloadRows();
-        }
-        else
-        {
-            // Создание — новое поле добавляется в конец; вставляем одну колонку и
-            // прокручиваем к правому краю (новая колонка и «+» остаются видны).
-            var newField = _repository.GetFields(_currentCollectionId.Value)
-                .FirstOrDefault(f => idsBefore is not null && !idsBefore.Contains(f.Id));
-            if (newField?.Id is { } newId)
-                TableViewCtrl.AddColumnForField(newId);
-            else
-                Refresh();   // не нашли новое поле — безопасный фоллбек
-
-            if (TableViewCtrl.IsVisible)
-                TableViewCtrl.ScrollToAddPropertyColumn();
-        }
-
+        var source = _repository;
+        var collection = _currentCollectionId.Value;
+        var generation = _openGeneration;
+        bool Current() => generation == _openGeneration && ReferenceEquals(source, _repository) && _currentCollectionId == collection;
+        var dlg = await PropertyEditorDialog.PrepareAsync(source, collection, fieldId);
+        if (dlg is null || !Current() || !ReferenceEquals(win, VisualRoot)) return;
+        if (await dlg.ShowDialog<bool?>(win) != true || !Current()) return;
+        if (!await RefreshColumnsAsync(source, collection) || !Current()) return;
+        if (TableViewCtrl.IsVisible && fieldId is null) TableViewCtrl.ScrollToAddPropertyColumn();
         NotifyFieldsChanged();
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -804,14 +824,19 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId is null || _repository is null) return;
         if (VisualRoot is not Avalonia.Controls.Window win) return;
 
-        var columns = TableViewCtrl.MovableColumnsInOrder();
-        var dlg = new DisplayDialog(_repository, _currentCollectionId.Value, columns);
-        var ok  = await dlg.ShowDialog<bool?>(win);
-        if (ok == true)
+        var source = _repository;
+        var collection = _currentCollectionId.Value;
+        var generation = _openGeneration;
+        try
         {
+            var saved = await source.StructureReadAsync(r => r.GetColumnDisplay(collection));
+            if (generation != _openGeneration || !StillOn(source, collection) || VisualRoot != win) return;
+            var dlg = new DisplayDialog(source, collection, TableViewCtrl.MovableColumnsInOrder(), saved);
+            if (await dlg.ShowDialog<bool?>(win) != true || !StillOn(source, collection)) return;
             Touch();
-            TableViewCtrl.ReloadColumns();   // только колонки (строки не сбрасываем); выделение работает
+            await RefreshColumnsAsync(source, collection);
         }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); }
     }
 
     // Окно «Отображение записей» — менеджер видимости/уровней/порядка строк. Список
@@ -826,26 +851,18 @@ public partial class ConstructorControllerView : UserControl
         // само для видимых строк) грузим в ФОНЕ на отдельном подключении, чтобы открытие окна не
         // подвешивало UI. Если загрузка дольше короткого мгновения — индикатор «Загрузка записей…».
         var colId = _currentCollectionId.Value;
-        var loadTask = Task.Run(() => _repository.GetRecordIdsOrderedIsolated(colId));
-
-        ProgressDialog? busy = null;
-        Task? busyClosed = null;
-        if (await Task.WhenAny(loadTask, Task.Delay(FieldOpDialogDelayMs)) != loadTask)
+        var source = _repository;
+        var generation = _openGeneration;
+        try
         {
-            busy = new ProgressDialog { Title = "Отображение записей" };
-            busy.SetSaving("Загрузка записей…");
-            busyClosed = busy.ShowDialog(win);
+            var (records, saved) = await source.StructureReadAsync(r =>
+                (r.ReadRecordOrder(colId), r.GetRecordDisplay(colId)));
+            if (generation != _openGeneration || !StillOn(source, colId) || VisualRoot != win) return;
+            var dlg = new RecordDisplayDialog(source, colId, records, saved);
+            if (await dlg.ShowDialog<bool?>(win) == true && StillOn(source, colId)) RefreshRows();
         }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); }
 
-        int[] records;
-        try { records = await loadTask; }
-        finally { busy?.Done(); }
-        if (busyClosed is not null) await busyClosed;
-
-        var dlg = new RecordDisplayDialog(_repository, colId, records);
-        var ok  = await dlg.ShowDialog<bool?>(win);
-        if (ok == true)
-            RefreshRows();
     }
 
     // Создать новое свойство и поставить его сразу справа от колонки afterKey
@@ -856,29 +873,31 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId is null || _repository is null) return;
         if (VisualRoot is not Avalonia.Controls.Window win) return;
 
-        // Порядок колонок и набор полей ДО создания — чтобы вычислить новое поле.
+        var source = _repository;
+        var collection = _currentCollectionId.Value;
+        var generation = _openGeneration;
+        bool Current() => generation == _openGeneration && ReferenceEquals(source, _repository) && _currentCollectionId == collection;
         var orderBefore = TableViewCtrl.MovableKeysInOrder();
-        var idsBefore   = _repository.GetFields(_currentCollectionId.Value).Select(f => f.Id).ToHashSet();
-
-        var dlg = new PropertyEditorDialog(_repository, _currentCollectionId.Value, null);
-        var ok  = await dlg.ShowDialog<bool?>(win);
-        if (ok != true) return;
-
-        // Новое поле — сохраненное окном; связь приходит вместе со своими столбцами данных,
-        // они встают за ней в том же порядке.
-        var newIds = dlg.SavedFieldId is int saved && !idsBefore.Contains(saved)
-            ? new List<int> { saved }.Concat(dlg.SavedDataFieldIds.Where(id => !idsBefore.Contains(id))).ToList()
-            : [];
+        var dlg = await PropertyEditorDialog.PrepareAsync(source, collection, null);
+        if (dlg is null || !Current() || !ReferenceEquals(win, VisualRoot)) return;
+        if (await dlg.ShowDialog<bool?>(win) != true || !Current()) return;
+        var newIds = dlg.SavedFieldId is int saved
+            ? new List<int> { saved }.Concat(dlg.SavedDataFieldIds).ToList() : [];
         if (newIds.Count > 0)
         {
             var keys  = newIds.Select(id => id.ToString()).ToList();
             var order = orderBefore.Where(k => !keys.Contains(k)).ToList();
             var at    = order.IndexOf(afterKey);
             order.InsertRange(at < 0 ? order.Count : at + 1, keys);
-            _repository.SaveColumnOrder(_currentCollectionId.Value, order);
+            try
+            {
+                await source.StructureWriteAsync(r => r.SaveColumnOrder(collection, order));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); }
+            if (!Current()) return;
         }
 
-        TableViewCtrl.ReloadColumns();   // только колонки, строки не сбрасываем
+        if (!await RefreshColumnsAsync(source, collection) || !Current()) return;
         NotifyFieldsChanged();
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -890,42 +909,55 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId is null || _repository is null) return;
         if (VisualRoot is not Avalonia.Controls.Window win) return;
 
+        var source = _repository;
+        var collection = _currentCollectionId.Value;
+        var generation = _openGeneration;
         var current = TableViewCtrl.GetSystemHeader(key);
         var dlg     = new PropertyEditorDialog(current);
         var ok      = await dlg.ShowDialog<bool?>(win);
         if (ok != true || dlg.ResultName is null) return;   // отмена
 
+        if (generation != _openGeneration || !StillOn(source, collection)) return;
         var defaultName = TableViewCtrl.GetSystemDefaultName(key);
-        try { _repository.SetSystemFieldName(_currentCollectionId.Value, key, dlg.ResultName, defaultName); }
-        catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath)) { return; }
-        TableViewCtrl.RebuildColumn(key);   // перестроить только этот заголовок, не всю таблицу
+        var name = dlg.ResultName;
+        try { await source.StructureWriteAsync(r => r.SetSystemFieldName(collection, key, name, defaultName)); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(source, ex); return; }
+        if (generation != _openGeneration || !StillOn(source, collection)
+            || !await RefreshColumnsAsync(source, collection)) return;
         NotifyFieldsChanged();              // подпись карточки «Название» в панели записи
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     // ── Переименование коллекции ──────────────────────────────────────────────
 
-    private void RenameCurrentCollection(string newName)
+    private async void RenameCurrentCollection(string newName)
     {
-        if (_currentCollectionId is null || _repository is null) return;
-
-        var col = _repository.GetAllCollections().FirstOrDefault(c => c.Id == _currentCollectionId);
-        if (col is null || col.Name == newName) return;
-
-        // Имя занято другой коллекцией в той же группе → отклоняем (как диалоги «Создать»/«Изменить»):
-        // возвращаем прежнее имя в заголовке и показываем всплывашку у самого заголовка.
-        if (_repository.CollectionNameExists(newName, col.GroupId, excludeId: col.Id))
+        if (_repository is not { } source || _currentCollectionId is not int collection) return;
+        var generation = _openGeneration;
+        bool Current() => generation == _openGeneration && StillOn(source, collection);
+        try
         {
-            NavbarConstructor.SetTitle(col.Name);
-            NavbarConstructor.ShowTitleError("Коллекция с таким названием уже существует");
-            return;
+            var conflict = await source.StructureWriteAsync(r =>
+            {
+                var col = r.GetCollection(collection) ?? throw new InvalidOperationException("Коллекция удалена.");
+                if (col.Name == newName) return null;
+                if (r.CollectionNameExists(newName, col.GroupId, excludeId: col.Id)) return col.Name;
+                col.Name = newName;
+                r.UpdateCollection(col);
+                return (string?)null;
+            });
+            if (!Current()) return;
+            if (conflict is not null)
+            {
+                NavbarConstructor.SetTitle(conflict);
+                NavbarConstructor.ShowTitleError("Коллекция с таким названием уже существует");
+                return;
+            }
         }
-
-        col.Name = newName;
-        try { _repository.UpdateCollection(col); }
-        catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath))
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            NavbarConstructor.SetTitle(col.Name);   // заголовок вернем к сохраненному имени
+            ReportCommand(source, ex);
+            if (Current()) Refresh();
             return;
         }
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
@@ -934,6 +966,10 @@ public partial class ConstructorControllerView : UserControl
     private async Task DuplicateProperties(IReadOnlyList<int> fieldIds)
     {
         if (_repository is null || _currentCollectionId is null) return;
+        var source = _repository;
+        var collection = _currentCollectionId.Value;
+        var generation = _openGeneration;
+        bool Current() => generation == _openGeneration && StillOn(source, collection);
         var ids = fieldIds.Distinct().ToList();
         if (ids.Count == 0) return;
 
@@ -950,14 +986,14 @@ public partial class ConstructorControllerView : UserControl
         await RunBulkOp(many ? "Дублирование столбцов" : "Дублирование столбца",
             (p, setPhase) =>
             {
-                var counts = _repository.CountFieldValuesIsolated(ids);
+                var counts = source.CountFieldValuesIsolated(ids);
                 var total  = counts.Sum(c => (long)c);
                 long basis = 0;
                 for (var i = 0; i < ids.Count; i++)
                 {
                     setPhase(many ? $"Дублирование {i + 1}/{ids.Count} столбцов" : "Дублирование столбца");
                     var b = basis;
-                    var copy = _repository.DuplicateFieldIsolated(ids[i],
+                    var copy = source.DuplicateFieldIsolated(ids[i],
                         new IntProgress(done => p.Report((b + done, total))));
                     if (copy.Id is { } cid) copies.Add((ids[i], cid));
                     basis += counts[i];
@@ -966,6 +1002,7 @@ public partial class ConstructorControllerView : UserControl
             });
 
         // Каждую копию — сразу за ее исходником, одним пересохранением порядка колонок.
+        if (!Current()) return;
         if (copies.Count > 0)
         {
             var copyBySrc  = copies.ToDictionary(c => c.Src.ToString(), c => c.Copy.ToString());
@@ -975,14 +1012,16 @@ public partial class ConstructorControllerView : UserControl
                 finalOrder.Add(key);
                 if (copyBySrc.TryGetValue(key, out var copyKey)) finalOrder.Add(copyKey);
             }
-            _repository.SaveColumnOrder(_currentCollectionId.Value, finalOrder);
+            try { await source.StructureWriteAsync(r => r.SaveColumnOrder(collection, finalOrder)); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(source, ex); }
+            if (!Current()) return;
         }
 
         // У копий есть значения для СУЩЕСТВУЮЩИХ строк, а кэш строк их не знает (грузились до
         // создания копий) — обновляем и строки, иначе у уже отрисованных строк новые колонки
         // показывали бы ПУСТО. (У удаления/сдвига данные строк не меняются — там хватает ReloadColumns.)
         var keepV = TableViewCtrl.CurrentVerticalOffset();
-        TableViewCtrl.ReloadColumns();
+        if (!await RefreshColumnsAsync(source, collection) || !Current()) return;
         TableViewCtrl.ReloadRows();
         TableViewCtrl.RestoreVerticalOffset(keepV);
         NotifyFieldsChanged();
@@ -1013,21 +1052,32 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId is null || _repository is null) return;
         if (VisualRoot is not Avalonia.Controls.Window win) return;
 
-        var fields  = _repository.GetFields(_currentCollectionId.Value);
-        var deletable = fieldIds
+        var source = _repository;
+        var collection = _currentCollectionId.Value;
+        var generation = _openGeneration;
+        var requested = fieldIds.ToArray();
+        bool Current() => generation == _openGeneration && ReferenceEquals(source, _repository) && _currentCollectionId == collection;
+        (List<DbField> Fields, bool Tasks, bool Calendar) metadata;
+        try
+        {
+            metadata = await source.StructureReadAsync(r =>
+                (r.GetFields(collection), r.HasTaskExecField(collection), r.HasCalendarDateField(collection)));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); return; }
+        if (!Current() || !source.CanReadRelationCollection(collection)) return;
+        var fields = metadata.Fields;
+        var allowed = fields.Where(f => !f.IsRequired && f.Id.HasValue).Select(f => f.Id!.Value).ToHashSet();
+        var deletable = requested
             .Distinct()
-            .Where(id => fields.FirstOrDefault(f => f.Id == id) is { IsRequired: false })
+            .Where(allowed.Contains)
             .ToList();
         if (deletable.Count == 0) return;
 
-        var roleWarn = RoleLossWarning(fields, deletable,
-                                       _repository.HasTaskExecField(_currentCollectionId.Value),
-                                       _repository.HasCalendarDateField(_currentCollectionId.Value));
-        // Данные из связанных записей без своей связи не считаются: репозиторий удаляет их вместе
-        // с ней, окно называет их заранее.
-        var dependents = deletable
-            .Where(id => fields.FirstOrDefault(f => f.Id == id)?.FieldType == "relation")
-            .SelectMany(_repository.GetRelationDependentFields)
+        var roleWarn = RoleLossWarning(fields, deletable, metadata.Tasks, metadata.Calendar);
+        var relations = fields.Where(f => f.FieldType == "relation" && f.Id is int id && deletable.Contains(id))
+            .Select(f => f.Id!.Value).ToHashSet();
+        var dependents = fields.Where(f => (f.FieldType is "lookup" or "rollup")
+            && RelationComputedConfig.FromConfig(f.ConfigJson)?.RelationFieldId is int parent && relations.Contains(parent))
             .Where(d => d.Id is int did && !deletable.Contains(did))
             .Select(d => d.Name).Distinct().ToList();
         var dependentWarn = dependents.Count == 0 ? ""
@@ -1044,11 +1094,12 @@ public partial class ConstructorControllerView : UserControl
         // Надежно (без осиротевших данных) и без фриза UI: подсчет значений и удаление идут
         // в фоне на изолированных подключениях, на главном потоке ничего не считаем. Окно
         // прогресса покажется само, если работа не уложится в короткий момент (RunFieldOp).
+        if (!Current()) return;
         var manyCols = deletable.Count > 1;
         await RunBulkOp(manyCols ? "Удаление столбцов" : "Удаление столбца",
             (p, setPhase) =>
             {
-                var counts = _repository.CountFieldValuesIsolated(deletable);
+                var counts = source.CountFieldValuesIsolated(deletable);
                 var total  = counts.Sum(c => (long)c);
                 // Поля удаляем по очереди (каждое — на своем подключении), показывая «N/M».
                 long basis = 0;
@@ -1056,14 +1107,15 @@ public partial class ConstructorControllerView : UserControl
                 {
                     setPhase(manyCols ? $"Удаление {i + 1}/{deletable.Count} столбцов" : "Удаление столбца");
                     var b = basis;
-                    _repository.DeleteFieldIsolated(deletable[i],
+                    source.DeleteFieldIsolated(deletable[i],
                         new IntProgress(done => p.Report((b + done, total))));
                     basis += counts[i];
                 }
                 p.Report((total, total));   // финал → «Сохранение…»
             });
 
-        TableViewCtrl.ReloadColumns();   // колонка исчезает сразу; строки не пересобираем
+        if (!Current()) return;
+        if (!await RefreshColumnsAsync(source, collection) || !Current()) return;
         NotifyFieldsChanged();
 
         // Кросс-БД обновление (сайдбары + календарь по всем БД) после операции лишь тормозит и
@@ -1094,6 +1146,28 @@ public partial class ConstructorControllerView : UserControl
     {
         // Порог медленности: массовая правка столбцов или записей дольше Diag.UiQuery — в журнал
         // (время самой правки: перенос журнала базы идет после нее, в фоне).
+        if (_repository is not { } source) return false;
+        if (!_bulkWork.Add(source))
+        {
+            DbErrors.Notify?.Invoke("Предыдущая операция с базой еще не завершилась.");
+            return false;
+        }
+        try { return await RunBulkCore(source, windowTitle, work); }
+        finally { _bulkWork.Remove(source); }
+    }
+
+    private readonly HashSet<ConstructorRepository> _bulkWork = [];
+
+    private static void ReportCommand(ConstructorRepository source, Exception ex)
+    {
+        if (DbErrors.Handle(ex, source.DbPath)) return;
+        Serilog.Log.Error(ex, "Не удалось сохранить изменения структуры или записей");
+        DbErrors.Notify?.Invoke("Не удалось сохранить изменения. Проверьте доступ к базе.");
+    }
+
+    private async Task<bool> RunBulkCore(ConstructorRepository source, string windowTitle,
+        Action<IProgress<(long Done, long Total)>, Action<string>> work)
+    {
         using var slow = SmartBase.Logging.Diag.Measure(char.ToLowerInvariant(windowTitle[0]) + windowTitle[1..],
             SmartBase.Logging.Diag.UiQuery,
             $"{DbErrors.Display(_repository?.DbPath ?? "")}, коллекция {_currentCollectionId}");
@@ -1134,10 +1208,20 @@ public partial class ConstructorControllerView : UserControl
         {
             dlg = new ProgressDialog { Title = windowTitle };
             dlg.SetSaving("Подсчет значений…");   // пока total неизвестен — бегущая полоса
-            var dlgClosed = dlg.ShowDialog(win);
-            await bg;
-            dlg.Done();
-            await dlgClosed;
+            if (source.IsPostgres || source.UsesSharedCellQueue)
+            {
+                DbErrors.Notify?.Invoke($"{windowTitle} продолжается в фоне. Можно работать с другими базами.");
+                dlg = null;
+                await bg;
+                if (failure is null) DbErrors.Notify?.Invoke($"{windowTitle} завершено.");
+            }
+            else
+            {
+                var dlgClosed = dlg.ShowDialog(win);
+                await bg;
+                dlg.Done();
+                await dlgClosed;
+            }
         }
         else
         {
@@ -1148,8 +1232,7 @@ public partial class ConstructorControllerView : UserControl
         bool Finish()
         {
             if (failure is null) return true;
-            if (!DbErrors.Handle(failure, _repository?.DbPath))
-                Serilog.Log.Error(failure, "Массовая операция «{Title:l}» не завершилась", windowTitle);
+            ReportCommand(source, failure);
             return false;
         }
     }

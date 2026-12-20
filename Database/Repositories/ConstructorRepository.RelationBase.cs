@@ -70,7 +70,7 @@ public partial class ConstructorRepository
         return stored;
     }
 
-    private static int ReadRelationBaseId(AppDbContext context)
+    internal static int ReadRelationBaseId(AppDbContext context)
     {
         var raw = context.DbMeta.AsNoTracking().Where(m => m.Key == RelationBaseKey).Select(m => m.Value).FirstOrDefault();
         return int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var id)

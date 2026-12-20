@@ -13,6 +13,7 @@ using Avalonia.Threading;
 using SmartBase.Controls.Components;
 using SmartBase.Core.Models;
 using SmartBase.Database.Repositories;
+using SmartBase.Utils;
 
 namespace SmartBase.Controls.Dialogs;
 
@@ -65,20 +66,22 @@ public partial class RecordDisplayDialog : Window
     private readonly FilterValueMetrics _metrics = new();
     private string _widest = "";
 
-    public RecordDisplayDialog(ConstructorRepository repository, int collectionId, int[] orderedRecordIds)
+    public RecordDisplayDialog(ConstructorRepository repository, int collectionId, int[] orderedRecordIds,
+                               Dictionary<int, (bool Visible, int Level)>? display = null)
     {
         InitializeComponent();
 
         _repository   = repository;
         _collectionId = collectionId;
         _order        = orderedRecordIds;
-        _state        = repository.GetRecordDisplay(collectionId)
+        _state        = (display ?? repository.GetRecordDisplay(collectionId))
                                   .Where(kv => !kv.Value.Visible || kv.Value.Level > 1)
                                   .ToDictionary(kv => kv.Key, kv => (kv.Value.Visible, Math.Max(1, kv.Value.Level)));
         _maxLevel    = Math.Max(1, _state.Values.Select(s => s.Level).DefaultIfEmpty(1).Max());
         _activeLevel = 0;   // ни один уровень не выбран (видимость — из сохраненного состояния)
 
         _rows = new RowList(this);
+        Closed += (_, _) => { _lifetime.Cancel(); _searchCts?.Cancel(); };
         ListHost.ItemTemplate = BuildRowTemplate();
         ListHost.ItemsSource  = _rows;
 
@@ -91,12 +94,32 @@ public partial class RecordDisplayDialog : Window
         RenderMoveButtons();
     }
 
-    private void Save()
+    private async void Save()
     {
-        // Отличия от умолчания — остальные записи SaveRecordDisplay сам возвращает к умолчанию.
-        _repository.SaveRecordDisplay(_collectionId, _state.Select(kv => (kv.Key, kv.Value.Visible, kv.Value.Level)));
-        foreach (var (recordId, up) in _moves) _repository.MoveRecord(_collectionId, recordId, up);
-        Close(true);
+        if (!SaveBtn.IsEnabled) return;
+        var state = _state.Select(kv => (kv.Key, kv.Value.Visible, kv.Value.Level)).ToArray();
+        var moves = _moves.ToArray();
+        await SaveChangesAsync(r =>
+        {
+            r.SaveRecordDisplay(_collectionId, state);
+            foreach (var (recordId, up) in moves) r.MoveRecord(_collectionId, recordId, up);
+        });
+    }
+
+    private async Task SaveChangesAsync(Action<ConstructorRepository> save)
+    {
+        var form = Content as Control;
+        if (form is not null) form.IsEnabled = false;
+        try
+        {
+            await _repository.StructureWriteAsync(save);
+            if (IsVisible) Close(true);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!DbErrors.Handle(ex, _repository.DbPath)) DbErrors.HandleRead(ex, _repository.DbPath);
+        }
+        finally { if (form is not null) form.IsEnabled = true; }
     }
 
     // ── Строки ─────────────────────────────────────────────────────────────────
@@ -121,36 +144,66 @@ public partial class RecordDisplayDialog : Window
         var id    = _order[index];
         if (!_vms.TryGetValue(id, out var vm))
         {
-            if (!_titles.ContainsKey(id)) LoadTitles(row);
+
             var (vis, lvl) = StateOf(id);
             vm = _vms[id] = new RowVm(id, _titles.GetValueOrDefault(id, ""), this);
             vm.SyncState(vis, lvl);
         }
+        if (!_titles.ContainsKey(id)) LoadTitles(row);
         vm.Index  = row;
         vm.Number = index + 1;
         return vm;
     }
 
     // Названия порции строк вокруг row одним запросом; кеш ограничен — при переполнении сбрасывается.
-    private void LoadTitles(int row)
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly HashSet<int> _pendingTitles = [];
+    private bool _readingTitles;
+
+    private async void LoadTitles(int row)
     {
-        if (_titles.Count > TitleCache) { _titles.Clear(); _vms.Clear(); }
+        if (_lifetime.IsCancellationRequested) return;
         var from = row / TitlePage * TitlePage;
-        var ids  = new List<int>(TitlePage);
-        for (var r = from; r < Math.Min(Count, from + TitlePage); r++) ids.Add(_order[OrderIndex(r)]);
-        foreach (var (id, title) in _repository.GetRecordTitles(ids))
+        var firstId = _order[OrderIndex(from)];
+        if (_pendingTitles.Contains(firstId)) return;
+        // Пока предыдущий запрос ждет сеть, запоминаем только последние экраны прокрутки.
+        if (_pendingTitles.Count >= 3 * TitlePage) _pendingTitles.Clear();
+        for (var i = from; i < Math.Min(Count, from + TitlePage); i++)
+            _pendingTitles.Add(_order[OrderIndex(i)]);
+        if (_readingTitles) return;
+        _readingTitles = true;
+        try
         {
-            _titles[id] = title;
-            var shown = TitleText.FirstLine(string.IsNullOrWhiteSpace(title) ? "Без названия" : title);
-            if (shown.Length > _widest.Length) _widest = shown;
+            while (_pendingTitles.Count != 0 && !_lifetime.IsCancellationRequested)
+            {
+                var ids = _pendingTitles.Where(id => !_titles.ContainsKey(id)).ToArray();
+                _pendingTitles.Clear();
+                if (ids.Length == 0) continue;
+                var titles = await _repository.StructureReadAsync(r => r.GetRecordTitles(ids), _lifetime.Token);
+                if (_lifetime.IsCancellationRequested || !_repository.CanReadRelationCollection(_collectionId)) return;
+                if (_titles.Count > TitleCache)
+                {
+                    _titles.Clear();
+                    _vms.Clear();
+                    foreach (var entry in ListHost.GetRealizedContainers())
+                        if (entry.DataContext is RowVm shown) _vms[shown.RecordId] = shown;
+                }
+                foreach (var id in ids)
+                {
+                    var title = _titles[id] = titles.GetValueOrDefault(id, "");
+                    var shown = TitleText.FirstLine(string.IsNullOrWhiteSpace(title) ? "Без названия" : title);
+                    if (_vms.TryGetValue(id, out var vm)) vm.SetTitle(shown);
+                    if (shown.Length > _widest.Length) _widest = shown;
+                }
+                _metrics.Measure([_widest], (double)this.FindResource("FontSizeBase")!,
+                    this.TryFindResource("FontFamilyBase", out var f) ? f as FontFamily : null);
+            }
         }
-        foreach (var id in ids) _titles.TryAdd(id, "");
-        _metrics.Measure([_widest], (double)this.FindResource("FontSizeBase")!,
-                         this.TryFindResource("FontFamilyBase", out var f) ? f as FontFamily : null);
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, _repository.DbPath); }
+        finally { _readingTitles = false; }
     }
 
-    // Состояние поменяли массово (уровни) — перечитать созданные строки, в том числе показанные
-    // после сброса кеша названий.
     private void RefreshRealized()
     {
         var shown = ListHost.GetRealizedContainers().Select(c => c.DataContext).OfType<RowVm>();
@@ -239,9 +292,9 @@ public partial class RecordDisplayDialog : Window
             {
                 await Task.Delay(250, cts.Token);
                 var ids  = await Task.Run(() => _repository.SearchRecordIdsIsolated(_collectionId, q, SearchCap, cts.Token), cts.Token);
-                var set  = ids.Take(SearchCap).ToHashSet();
                 var idx  = await Task.Run(() =>
                 {
+                    var set = ids.Take(SearchCap).ToHashSet();
                     var list = new List<int>(set.Count);
                     for (var i = 0; i < _order.Length; i++) if (set.Contains(_order[i])) list.Add(i);
                     return list.ToArray();
@@ -249,6 +302,7 @@ public partial class RecordDisplayDialog : Window
                 if (!cts.IsCancellationRequested) ShowFound(idx);
             }
             catch (OperationCanceledException) { }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, _repository.DbPath); }
         }
     }
 
@@ -486,8 +540,14 @@ public partial class RecordDisplayDialog : Window
     {
         public int    RecordId { get; } = recordId;
         /// <summary>Первая строка названия — строка списка одна, показываем ее (см. TitleText).</summary>
-        public string DisplayTitle { get; } = TitleText.FirstLine(string.IsNullOrWhiteSpace(title) ? "Без названия" : title);
+        public string DisplayTitle { get; private set; } = TitleText.FirstLine(string.IsNullOrWhiteSpace(title) ? "Без названия" : title);
         /// <summary>Строка списка, на которой запись показана сейчас.</summary>
+        public void SetTitle(string value)
+        {
+            if (DisplayTitle == value) return;
+            DisplayTitle = value;
+            Raise(nameof(DisplayTitle));
+        }
         public int Index { get; set; }
 
         private int _number;

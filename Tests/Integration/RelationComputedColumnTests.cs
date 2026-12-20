@@ -561,6 +561,7 @@ public sealed class RelationComputedWorkspaceTests
             using var registry = DatabaseRegistry.Open(def, appDb);
             var defDb = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
             var ws = Workspace.Attach(registry, defDb);
+            DatabaseManager.CreateSqliteFile(archivePath);
             var entry = registry.Add("Архив", archivePath);
             var archive = ws.Mount(entry)!;
             RelationDbResolver.Configure(ws);

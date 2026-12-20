@@ -1,3 +1,4 @@
+using SmartBase.Database.Entities;
 using Microsoft.EntityFrameworkCore;
 using SmartBase.Core.Models;
 
@@ -9,10 +10,11 @@ public partial class ConstructorRepository
     /// подготовленной работой на своих подключениях; порядок общий для всех открытых баз.</summary>
     public static Func<CancellationToken, IReadOnlyList<RelationAutoApplyResult>> CaptureAutoRefreshGraph(
         IReadOnlyList<ConstructorRepository> repositories, IReadOnlyList<RelationDataChange> changes,
-        bool refreshAll = false, bool captureScopedTargets = false)
+        bool refreshAll = false, bool captureScopedTargets = false, bool mountedOnly = false)
     {
         var descriptors = repositories.GroupBy(r => r.DbPath, StringComparer.Ordinal)
-            .Select(g => g.First()).Select(r => new AutoConnection(RelationDbResolver.DbIdFor(r), r.DbPath, r.Permissions))
+            .Select(g => g.First()).Select(r => new AutoConnection(
+                mountedOnly ? r.MountedBaseId : RelationDbResolver.DbIdFor(r), r.DbPath, r.Permissions))
             .ToList();
         // API без окна может задавать только scoped resolver, без Workspace.Mounted. Этот
         // синхронный путь захватывает его адреса до замены resolver на рабочие подключения.
@@ -30,27 +32,35 @@ public partial class ConstructorRepository
         IReadOnlyList<AutoConnection> connections, IReadOnlyList<RelationDataChange> changes,
         bool refreshAll, CancellationToken ct)
     {
-        var contexts = new List<AppDbContext>();
-        var owners = new List<(AutoConnection Connection, ConstructorRepository Repo)>();
+        var owners = new Dictionary<string, ConstructorRepository>(StringComparer.Ordinal);
+        ConstructorRepository Open(AutoConnection c)
+        {
+            if (owners.TryGetValue(c.Path, out var ready)) return ready;
+            return owners[c.Path] = new ConstructorRepository(new AppDbContext(c.Path))
+                { Permissions = c.Permissions, _refreshingAutoRelations = true };
+        }
         try
         {
+            // Базы без правил освобождаем сразу. Если это цель, откроем ее при обращении.
+            var found = new List<AutoRefreshNode>();
             foreach (var connection in connections)
             {
                 ct.ThrowIfCancellationRequested();
-                var context = new AppDbContext(connection.Path);
-                contexts.Add(context);
-                owners.Add((connection, new ConstructorRepository(context) { Permissions = connection.Permissions }));
+                using var catalog = new AppDbContext(connection.Path);
+                var fields = catalog.DbFields.AsNoTracking().Where(f => f.FieldType == "relation")
+                    .Select(f => new DbField { Id = f.Id, CollectionId = f.CollectionId, ConfigJson = f.ConfigJson, FieldType = "relation" });
+                foreach (var field in fields)
+                    if (RelationConfig.FromConfig(field.ConfigJson)?.Auto is { IsReady: true })
+                        found.Add(new AutoRefreshNode(Open(connection), field));
             }
-            var byId = owners.Where(o => o.Connection.DbId > 0).GroupBy(o => o.Connection.DbId)
-                .ToDictionary(g => g.Key, g => g.First().Repo);
-            using var resolver = RelationDbResolver.UseScopedResolver(id => byId.GetValueOrDefault(id),
-                repo => owners.FirstOrDefault(o => o.Repo == repo || o.Connection.Path == repo.DbPath).Connection?.DbId ?? 0);
-            var nodes = owners.SelectMany(o => o.Repo.AutoContext.DbFields.AsNoTracking()
-                    .Where(f => f.FieldType == "relation").ToList().Select(ToDbField)
-                    .Where(f => RelationConfig.FromConfig(f.ConfigJson)?.Auto is { IsReady: true })
-                    .Select(f => new AutoRefreshNode(o.Repo, f)))
-                .OrderBy(n => n.Owner.DbPath, StringComparer.Ordinal).ThenBy(n => n.Field.Id).ToArray();
-            if (nodes.Length == 0) return [];
+            if (found.Count == 0) return [];
+            var nodes = found.OrderBy(n => n.Owner.DbPath, StringComparer.Ordinal).ThenBy(n => n.Field.Id).ToArray();
+            var byId = connections.Where(c => c.DbId > 0).GroupBy(c => c.DbId).ToDictionary(g => g.Key, g => g.First());
+            var byPath = connections.ToDictionary(c => c.Path, c => c.DbId, StringComparer.Ordinal);
+            using var resolver = RelationDbResolver.UseScopedResolver(
+                id => byId.TryGetValue(id, out var connection) ? Open(connection) : null,
+                repo => byPath.GetValueOrDefault(repo.DbPath));
+            var schema = new Dictionary<(string Path, int Field), DbFieldEntity?>();
 
             // Проверка всего графа происходит до первой записи. Включаем и собственное ребро:
             // lookup -> это же auto-поле также является циклом, хотя id полей различаются.
@@ -63,9 +73,9 @@ public partial class ConstructorRepository
                 dependencies[i] = [];
                 for (var other = 0; other < nodes.Length; other++)
                     if (node.Owner.AutoDependsOnChange(node.Field, nodes[other].Owner.DbPath,
-                        nodes[other].Field.CollectionId, nodes[other].Field.Id)) dependencies[i].Add(other);
+                        nodes[other].Field.CollectionId, nodes[other].Field.Id, schema)) dependencies[i].Add(other);
                 selected[i] = refreshAll || changes.Any(c => node.Owner.AutoDependsOnChange(node.Field,
-                    c.DbPath, c.CollectionId, c.ChangedFieldId));
+                    c.DbPath, c.CollectionId, c.ChangedFieldId, schema));
             }
             var order = new List<int>(nodes.Length);
             var remaining = Enumerable.Range(0, nodes.Length).ToHashSet();
@@ -79,7 +89,6 @@ public partial class ConstructorRepository
 
             var results = new List<RelationAutoApplyResult>();
             var failed = new HashSet<int>();
-            foreach (var owner in owners) owner.Repo._refreshingAutoRelations = true;
             foreach (var index in order)
             {
                 ct.ThrowIfCancellationRequested();
@@ -109,8 +118,7 @@ public partial class ConstructorRepository
         }
         finally
         {
-            foreach (var owner in owners) owner.Repo._refreshingAutoRelations = false;
-            foreach (var context in contexts) context.Dispose();
+            foreach (var owner in owners.Values) owner.AutoContext.Dispose();
         }
     }
 }

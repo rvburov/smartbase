@@ -16,6 +16,9 @@ public sealed class Workspace : IDisposable
     // Mounted отдает снимок.
     private readonly object _gate = new();
     private readonly List<DatabaseManager> _mounted = [];
+    private readonly Dictionary<int, int> _sqliteIds = [];
+    private const string SqliteIdsKey = "sqlite.mountedIds";
+    private bool _closed;
 
     public DatabaseRegistry              Registry { get; }
     public DatabaseManager               Default  { get; }
@@ -29,6 +32,28 @@ public sealed class Workspace : IDisposable
         Registry = registry;
         Default  = def;
         _mounted.Add(def);
+        // Реестр принадлежит потоку окна. Рабочие потоки получают только номера.
+        // До появления отдельного списка используем уже известные номера связей.
+        foreach (var pair in RelationDbResolver.ParseKnownBases(registry.Get(RelationDbResolver.KnownBasesKey)))
+        {
+            if (_sqliteIds.TryGetValue(pair.RegistryId, out var old) && old != pair.LinkId)
+                _sqliteIds[pair.RegistryId] = -1;
+            else _sqliteIds[pair.RegistryId] = pair.LinkId;
+        }
+        foreach (var (registryId, linkId) in RelationDbResolver.ParseKnownBases(registry.Get(SqliteIdsKey)))
+            _sqliteIds[registryId] = linkId;
+    }
+
+    // У двух зарегистрированных копий может быть один номер для связей.
+    // Запоминаем каждую отдельно, в том числе пока одна из них недоступна.
+    internal void SaveSqliteIds(HashSet<int> registered)
+    {
+        KeyValuePair<int, int>[] ids;
+        lock (_gate) ids = _sqliteIds.ToArray();
+        var value = string.Join(";", ids.Where(p => p.Key != Default.DbId && registered.Contains(p.Key)
+                && RelationDbResolver.IsLinkId(p.Value)).OrderBy(p => p.Key)
+            .Select(p => FormattableString.Invariant($"{p.Key}:{p.Value}")));
+        if ((Registry.Get(SqliteIdsKey) ?? "") != value) Registry.Set(SqliteIdsKey, value);
     }
 
     /// <summary>Открыть рабочее пространство: смонтировать ТОЛЬКО дефолтную БД.
@@ -54,10 +79,13 @@ public sealed class Workspace : IDisposable
     /// <summary>Смонтировать БД из записи реестра. Возвращает null при ошибке (недоступна/повреждена).</summary>
     public DatabaseManager? Mount(DatabaseRefEntity entry, Action<string, double?>? stage = null)
     {
+        int expected;
         lock (_gate)
         {
+            if (_closed) return null;
             var existing = _mounted.FirstOrDefault(m => m.DbId == entry.Id);
             if (existing is not null) return existing;
+            expected = _sqliteIds.GetValueOrDefault(entry.Id);
         }
         try
         {
@@ -79,7 +107,9 @@ public sealed class Workspace : IDisposable
             DatabaseManager manager;
             try
             {
-                manager = DatabaseManager.Open(entry.Id, entry.Name, mountPath, entry.Provider, stage);
+                manager = entry.IsPostgres
+                    ? DatabaseManager.Open(entry.Id, entry.Name, mountPath, entry.Provider, stage)
+                    : DatabaseManager.OpenRegisteredSqlite(entry.Id, entry.Name, mountPath, expected, stage);
             }
             catch (Exception ex) when (ex is not MountBlockedException && !entry.IsPostgres
                                        && NetworkPath.IsNetwork(mountPath) && DbHealthMonitor.IsBusyError(ex))
@@ -90,15 +120,23 @@ public sealed class Workspace : IDisposable
                 // падала «database is locked» и уходила на новый круг ретраев по минуте.
                 Log.Information(ex, "Монтирование «{Name:l}»: BUSY на сетевом пути — сбрасываю пул подключений и повторяю", entry.Name);
                 AppDbContext.ResetPool(mountPath);
-                manager = DatabaseManager.Open(entry.Id, entry.Name, mountPath, entry.Provider, stage);
+                manager = DatabaseManager.OpenRegisteredSqlite(entry.Id, entry.Name, mountPath, expected, stage);
             }
+            DatabaseManager? raced;
+            bool discard;
             lock (_gate)
             {
-                // Гонка двух монтирований одной БД: оставляем первый, лишний закрываем.
-                var raced = _mounted.FirstOrDefault(m => m.DbId == entry.Id);
-                if (raced is not null) { manager.Dispose(); return raced; }
-                _mounted.Add(manager);
+                raced = _mounted.FirstOrDefault(m => m.DbId == entry.Id);
+                discard = _closed || raced is not null;
+                if (!discard)
+                {
+                    if (!entry.IsPostgres && manager.Constructor.MountedBaseId is > 0 and var id)
+                        _sqliteIds[entry.Id] = id;
+                    _mounted.Add(manager);
+                }
             }
+            // Закрытие файла может ждать сеть. В это время окно должно видеть остальные базы.
+            if (discard) { Release(manager); return raced; }
             RelationDbResolver.Remember(manager);
             return manager;
         }
@@ -176,6 +214,7 @@ public sealed class Workspace : IDisposable
         List<DatabaseManager> list;
         lock (_gate)
         {
+            _closed = true;
             list = _mounted.ToList();
             _mounted.Clear();
         }
@@ -204,10 +243,13 @@ public sealed class Workspace : IDisposable
 
     public void Dispose()
     {
+        DatabaseManager[] list;
         lock (_gate)
         {
-            foreach (var m in _mounted) m.Dispose();
+            _closed = true;
+            list = _mounted.ToArray();
             _mounted.Clear();
         }
+        foreach (var m in list) Release(m);
     }
 }

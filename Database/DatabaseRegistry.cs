@@ -203,6 +203,9 @@ public sealed class DatabaseRegistry : IDisposable, ISettingsDatabase
     public List<DatabaseRefEntity> GetAll() =>
         _db.Databases.OrderByDescending(d => d.IsDefault).ThenBy(d => d.Id).ToList();
 
+    // К завершению монтирования запись почти всегда уже прочитана этим реестром.
+    internal DatabaseRefEntity? Find(int id) => _db.Databases.Find(id);
+
     /// <summary>
     /// Зарегистрировать SQLite-БД по пути. Если такой путь уже есть — возвращаем
     /// существующую запись (без дублей). Путь нормализуется в абсолютный.

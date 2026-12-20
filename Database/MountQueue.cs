@@ -6,11 +6,8 @@ namespace SmartBase.Database;
 
 /// <summary>
 /// Очередь фонового монтирования БД. Старт открывает только дефолтную базу, остальные
-/// встают сюда и монтируются СТРОГО ПО ОДНОЙ в фоновом потоке: параллельное монтирование
-/// умножило бы память (кеш миграции) и заставило бы сортировки драться за диск, а работать
-/// пользователь все равно может только в уже открытых базах. Стартовая партия сортируется
-/// по размеру файла — мелкие базы оживают почти сразу, гиганты мигрируют последними.
-/// Добавленные позже (подключение из настроек) встают в хвост.
+/// проверяются независимо. Локальные миграции идут по одной, сетевые — максимум две
+/// одновременно. Зависшая проверка папки не занимает место в очереди миграций.
 ///
 /// События поднимаются ИЗ ФОНОВОГО ПОТОКА — подписчик (MainWindow) маршалит в UI сам.
 /// </summary>
@@ -30,9 +27,10 @@ public sealed class MountQueue : IDisposable
 
     private readonly Workspace _ws;
     private readonly object _gate = new();
-    private readonly List<DatabaseRefEntity> _queue = [];
+    private readonly HashSet<int> _active = [];
+    private readonly SemaphoreSlim _local = new(1);
+    private readonly SemaphoreSlim _remote = new(2);
     private readonly Dictionary<int, ItemStatus> _status = [];
-    private bool _running;
 
     private readonly string _jobPrefix = "mount." + Guid.NewGuid().ToString("N") + ".";
     private bool _disposed;
@@ -73,37 +71,30 @@ public sealed class MountQueue : IDisposable
         }
     }
 
-    /// <summary>Стартовая партия: мелкие файлы первыми (недоступные — нулевой размер, т.е.
-    /// первыми: их сбой виден сразу и никого не задерживает).</summary>
+    /// <summary>До постановки в очередь не запрашиваем у файловой системы даже размер файла.</summary>
     public void EnqueueStartupBatch(IEnumerable<DatabaseRefEntity> entries)
     {
-        foreach (var e in entries.OrderBy(FileSize))
+        foreach (var e in entries)
             Enqueue(e);
-    }
-
-    private static long FileSize(DatabaseRefEntity e)
-    {
-        // PG-записи (и недоступные файлы) — нулевой «размер»: монтируются первыми,
-        // таймаут подключения к серверу 5 с (см. PgConnectionInfo) очередь не задержит.
-        try { return e.IsPostgres ? 0 : new FileInfo(e.Path).Length; }
-        catch { return 0; }
     }
 
     /// <summary>Поставить БД в хвост очереди. Повторная постановка «упавшей» базы
     /// («Подключить заново») сбрасывает ее статус на «в очереди…».</summary>
-    public void Enqueue(DatabaseRefEntity entry)
+    public void Enqueue(DatabaseRefEntity entry) => Enqueue(entry, afterMaintenance: false);
+
+    private void Enqueue(DatabaseRefEntity entry, bool afterMaintenance)
     {
         lock (_gate)
         {
             if (_ws.Get(entry.Id) is not null) return;                 // уже смонтирована
-            if (_queue.Any(e => e.Id == entry.Id)) return;             // уже ждет
-            if (_status.TryGetValue(entry.Id, out var s) && s.State == ItemState.Mounting) return;
+            if (_disposed || (afterMaintenance && _forgotten.Contains(entry.Id))) return;
+            if (!afterMaintenance && _status.GetValueOrDefault(entry.Id)?.State == ItemState.Maintenance) return;
+            if (!_active.Add(entry.Id)) return;
             _forgotten.Remove(entry.Id);
-            _queue.Add(entry);
             _status[entry.Id] = new ItemStatus(entry.Id, entry.Name, ItemState.Queued, "в очереди…");
         }
         Changed?.Invoke(entry.Id, true);
-        EnsurePump();
+        _ = Task.Run(() => PumpAsync(entry));
     }
 
     /// <summary>Пометить ранее смонтированную БД потерянной на ходу (сервер выключился, файл
@@ -115,7 +106,6 @@ public sealed class MountQueue : IDisposable
         lock (_gate)
         {
             // База в этот момент не должна числиться ждущей (ее только что размонтировали).
-            _queue.RemoveAll(e => e.Id == dbId);
             _status[dbId] = new ItemStatus(dbId, name, ItemState.Failed, text, reason);
         }
         Changed?.Invoke(dbId, true);
@@ -136,16 +126,13 @@ public sealed class MountQueue : IDisposable
         Changed?.Invoke(dbId, false);
     }
 
-    /// <summary>Забыть БД (отключили в настройках): из очереди и статусов. Уже монтирующуюся
-    /// не прерываем — по завершении MainWindow увидит, что записи в реестре нет, и размонтирует.</summary>
+    /// <summary>Забыть БД (отключили в настройках). Запоздалое подключение закроет сама очередь.</summary>
     public void Forget(int dbId)
     {
         lock (_gate)
         {
             _forgotten.Add(dbId);
-            _queue.RemoveAll(e => e.Id == dbId);
-            if (_status.TryGetValue(dbId, out var s) && s.State != ItemState.Mounting)
-                _status.Remove(dbId);
+            _status.Remove(dbId);
         }
         Changed?.Invoke(dbId, true);
     }
@@ -164,7 +151,7 @@ public sealed class MountQueue : IDisposable
         lock (_gate)
         {
             if (_ws.Get(entry.Id) is not null) return false;              // не отцеплена
-            if (_queue.Any(e => e.Id == entry.Id)) return false;          // ждет монтирования
+            if (_disposed || _active.Contains(entry.Id)) return false;
             if (_status.TryGetValue(entry.Id, out var s) && s.State is ItemState.Mounting or ItemState.Maintenance)
                 return false;
             _status[entry.Id] = new ItemStatus(entry.Id, entry.Name, ItemState.Maintenance, "сжимаю файл…");
@@ -182,9 +169,8 @@ public sealed class MountQueue : IDisposable
             }
             // База возвращается в работу тем же путем, что при подключении. Enqueue переводит
             // Maintenance → Queued под тем же замком — без промежуточного «не подключена» в
-            // списке настроек. Если базу за это время отключили (Forget снял статус), очередь
-            // смонтирует и тихо размонтирует ее — как при отключении во время монтирования.
-            Enqueue(entry);
+            // списке настроек. Отключенную за время обслуживания базу не подключаем заново.
+            Enqueue(entry, afterMaintenance: true);
             MaintenanceFinished?.Invoke(entry.Id, error);
         });
         return true;
@@ -231,16 +217,6 @@ public sealed class MountQueue : IDisposable
         lock (_gate) return _status.GetValueOrDefault(dbId);
     }
 
-    private void EnsurePump()
-    {
-        lock (_gate)
-        {
-            if (_running) return;
-            _running = true;
-        }
-        Task.Run(Pump);
-    }
-
     /// <summary>Ожидание пробы пути перед монтированием сетевой базы: папка не ответила — монтирование
     /// не начинается, база помечается «недоступна (папка не отвечает)» и уходит под ретраи монитора.
     /// Раньше первое же обращение к файлу на зависшей папке вставало в ядре без предела времени: база
@@ -249,7 +225,7 @@ public sealed class MountQueue : IDisposable
 
     /// <summary>Монтирование без единого сигнала прогресса дольше этого считается зависшим: база
     /// помечается недоступной, очередь идет дальше. Само монтирование не прерывается (операцию в
-    /// ядре не отменить); завершится позже — база подключится (<see cref="OnAbandonedMountFinished"/>).</summary>
+    /// ядре не отменить); завершится позже — база подключится.</summary>
     public static TimeSpan StallLimit { get; set; } = TimeSpan.FromMinutes(5);
 
     private static readonly TimeSpan StallPoll = TimeSpan.FromSeconds(2);
@@ -271,89 +247,97 @@ public sealed class MountQueue : IDisposable
         }
     }
 
-    private void Pump()
+    private async Task PumpAsync(DatabaseRefEntity entry)
     {
-        while (true)
+        DatabaseManager? manager = null;
+        Task<DatabaseManager?>? late = null;
+        string? reason = null;
+        try
         {
-            DatabaseRefEntity entry;
-            lock (_gate)
+            var network = !entry.IsPostgres && NetworkPath.IsNetwork(entry.Path);
+            if (!entry.IsPostgres && !network && !File.Exists(entry.Path)) reason = "файл не найден";
+            if (network)
             {
-                if (_queue.Count == 0) { _running = false; return; }
-                entry = _queue[0];
-                _queue.RemoveAt(0);
-                _status[entry.Id] = new ItemStatus(entry.Id, entry.Name, ItemState.Mounting, "подключается…");
-            }
-            Changed?.Invoke(entry.Id, true);
-
-            DatabaseManager? m = null;
-            string? blocked = null;   // причина, по которой монтирование не начато или брошено
-
-            if (!entry.IsPostgres && NetworkPath.IsNetwork(entry.Path)
-                && DbHealthMonitor.Probe(entry.Path, PreMountProbeWait) == DbHealthMonitor.ProbeOutcome.Timeout)
-            {
-                blocked = MountBlockedException.ShareNotResponding;
-                Log.Warning("Монтирование «{Name:l}» не начато: папка не ответила за {Wait:l} ({Path:l}) — база помечена недоступной, повтор позже",
-                            entry.Name, Diag.Duration(PreMountProbeWait), entry.Path);
-            }
-            else
-            {
-                // Mount() гасит ошибки сам (вернет null); страхуемся на случай неожиданных. Работа —
-                // в отдельной задаче, чтобы сторож мог бросить зависшее монтирование и идти дальше.
-                var progress = new MountProgress();
-                var task = Task.Run(() =>
+                reason = (await DbHealthMonitor.ProbeAsync(entry.Path, PreMountProbeWait)) switch
                 {
-                    try { return _ws.Mount(entry, (msg, frac) => { progress.Touch(msg); OnStage(entry, msg, frac); }); }
-                    catch (Exception ex)
+                    DbHealthMonitor.ProbeOutcome.Ok => null,
+                    DbHealthMonitor.ProbeOutcome.Missing => "файл не найден",
+                    DbHealthMonitor.ProbeOutcome.Unreadable => "файл не читается",
+                    _ => MountBlockedException.ShareNotResponding
+                };
+            }
+
+            if (reason is null)
+            {
+                var slots = network || entry.IsPostgres ? _remote : _local;
+                await slots.WaitAsync();
+                try
+                {
+                    lock (_gate)
                     {
-                        Log.Error(ex, "Неожиданный сбой монтирования БД «{Name:l}»", entry.Name);
-                        return null;
+                        if (_disposed || _forgotten.Contains(entry.Id))
+                        {
+                            _active.Remove(entry.Id);
+                            return;
+                        }
+                        _status[entry.Id] = new(entry.Id, entry.Name, ItemState.Mounting, "подключается…");
                     }
-                });
-                while (!task.Wait(StallPoll))
-                {
-                    if (DateTime.UtcNow - progress.LastActivity < StallLimit) continue;
-                    blocked = MountBlockedException.ShareNotResponding;
-                    Log.Warning("Монтирование «{Name:l}» не продвигается {Stall:l} (этап «{Stage:l}», {Path:l}) — база помечена недоступной, очередь идет дальше; завершится позже — подключится",
-                                entry.Name, Diag.Duration(StallLimit), progress.Stage, entry.Path);
-                    _ = task.ContinueWith(t => OnAbandonedMountFinished(entry, t.Result),
-                                          TaskContinuationOptions.OnlyOnRanToCompletion);
-                    break;
+                    Changed?.Invoke(entry.Id, true);
+                    var progress = new MountProgress();
+                    var task = Task.Run(() => _ws.Mount(entry, (msg, frac) =>
+                    {
+                        progress.Touch(msg);
+                        OnStage(entry, msg, frac);
+                    }));
+                    while (await Task.WhenAny(task, Task.Delay(StallPoll)) != task)
+                    {
+                        if (DateTime.UtcNow - progress.LastActivity < StallLimit) continue;
+                        reason = MountBlockedException.ShareNotResponding;
+                        Log.Warning("Монтирование «{Name:l}» не продвигается {Stall:l} (этап «{Stage:l}»)",
+                                    entry.Name, Diag.Duration(StallLimit), progress.Stage);
+                        late = task;
+                        break;
+                    }
+                    if (late is null) manager = await task;
                 }
-                if (blocked is null) m = task.Result;
+                finally { slots.Release(); }
             }
-
-            string? reason = null;
-            if (m is null)
-                reason = blocked ?? _ws.TakeMountFailReason(entry.Id)
-                       ?? (entry.IsPostgres          ? "сервер не отвечает"
-                         : File.Exists(entry.Path) ? "не удалось открыть"
-                                                   : "файл не найден");
-            lock (_gate)
-            {
-                if (m is not null) _status.Remove(entry.Id);
-                else
-                    _status[entry.Id] = new ItemStatus(entry.Id, entry.Name, ItemState.Failed,
-                                                       $"недоступна ({reason})", reason);
-            }
-            Changed?.Invoke(entry.Id, true);
-            Completed?.Invoke(entry.Id, m);
         }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Сбой монтирования БД «{Name:l}»", entry.Name);
+        }
+
+        Finish(entry, manager, reason, late is not null);
+        if (late is null) return;
+        // Не запускаем еще одну миграцию того же файла, пока первая не вернулась.
+        try { manager = await late; }
+        catch (Exception ex) { Log.Warning(ex, "Сбой отложенного подключения «{Name:l}»", entry.Name); }
+        Finish(entry, manager, null, false);
     }
 
-    // Брошенное сторожем монтирование все же завершилось. Удачно — база уже в Workspace
-    // (гонку с повторным монтированием разруливает Workspace.Mount), снимаем статус «недоступна»
-    // и сообщаем подписчику как об обычном завершении. Неудачно — статус уже стоит, тишина.
-    private void OnAbandonedMountFinished(DatabaseRefEntity entry, DatabaseManager? m)
+    private void Finish(DatabaseRefEntity entry, DatabaseManager? manager, string? reason, bool stillRunning)
     {
-        if (m is null) return;
+        bool discard;
         lock (_gate)
         {
-            if (_status.TryGetValue(entry.Id, out var s) && s.State == ItemState.Failed)
-                _status.Remove(entry.Id);
+            if (!stillRunning) _active.Remove(entry.Id);
+            discard = _disposed || _forgotten.Contains(entry.Id);
+            if (discard || manager is not null) _status.Remove(entry.Id);
+            else
+            {
+                reason ??= _ws.TakeMountFailReason(entry.Id)
+                        ?? (entry.IsPostgres ? "сервер не отвечает" : "не удалось открыть");
+                _status[entry.Id] = new(entry.Id, entry.Name, ItemState.Failed, $"недоступна ({reason})", reason);
+            }
         }
-        Log.Information("Монтирование «{Name:l}», брошенное как зависшее, завершилось — база подключена", entry.Name);
+        if (discard)
+        {
+            if (manager is not null) _ws.Unmount(entry.Id);
+            return;
+        }
         Changed?.Invoke(entry.Id, true);
-        Completed?.Invoke(entry.Id, m);
+        Completed?.Invoke(entry.Id, manager);
     }
 
     private void OnStage(DatabaseRefEntity entry, string msg, double? frac)
@@ -365,7 +349,8 @@ public sealed class MountQueue : IDisposable
         lock (_gate)
         {
             // Гонка с Forget: статус уже сняли — не воскрешаем.
-            if (!_status.ContainsKey(entry.Id)) return;
+            if (_disposed || _forgotten.Contains(entry.Id) ||
+                _status.GetValueOrDefault(entry.Id)?.State != ItemState.Mounting) return;
             _status[entry.Id] = new ItemStatus(entry.Id, entry.Name, ItemState.Mounting, text);
         }
         Changed?.Invoke(entry.Id, false);

@@ -11,6 +11,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using SmartBase.Controls.Components;
 using SmartBase.Database.Repositories;
+using SmartBase.Utils;
 
 namespace SmartBase.Controls.Dialogs;
 
@@ -43,7 +44,8 @@ public partial class DisplayDialog : Window
     private readonly FilterValueMetrics _metrics = new();
 
     public DisplayDialog(ConstructorRepository repository, int collectionId,
-                         IReadOnlyList<(string Key, string Name)> columns)
+                         IReadOnlyList<(string Key, string Name)> columns,
+                         Dictionary<string, (bool Visible, int Level)>? display = null)
     {
         // Порог медленности: окно «Отображение» (списки колонок и записей) дольше Diag.UiOpen — в журнал.
         using var slow = Logging.Diag.Measure("окно «Отображение»", Logging.Diag.UiOpen,
@@ -53,7 +55,7 @@ public partial class DisplayDialog : Window
         _repository   = repository;
         _collectionId = collectionId;
 
-        var saved = repository.GetColumnDisplay(collectionId);
+        var saved = display ?? repository.GetColumnDisplay(collectionId);
         for (var i = 0; i < columns.Count; i++)
         {
             var (key, name) = columns[i];
@@ -77,13 +79,32 @@ public partial class DisplayDialog : Window
         RenderMoveButtons();
     }
 
-    private void Save()
+    private async void Save()
     {
-        _repository.SaveColumnDisplay(_collectionId,
-            _all.Select(r => (r.Key, r.Visible, r.Level)));
-        if (_orderChanged)
-            _repository.SaveColumnOrder(_collectionId, _all.Select(r => r.Key).ToList());
-        Close(true);
+        if (!SaveBtn.IsEnabled) return;
+        var state = _all.Select(r => (r.Key, r.Visible, r.Level)).ToArray();
+        var order = _orderChanged ? _all.Select(r => r.Key).ToList() : null;
+        await SaveChangesAsync(r =>
+        {
+            r.SaveColumnDisplay(_collectionId, state);
+            if (order is not null) r.SaveColumnOrder(_collectionId, order);
+        });
+    }
+
+    private async Task SaveChangesAsync(Action<ConstructorRepository> save)
+    {
+        var form = Content as Control;
+        if (form is not null) form.IsEnabled = false;
+        try
+        {
+            await _repository.StructureWriteAsync(save);
+            if (IsVisible) Close(true);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!DbErrors.Handle(ex, _repository.DbPath)) DbErrors.HandleRead(ex, _repository.DbPath);
+        }
+        finally { if (form is not null) form.IsEnabled = true; }
     }
 
     // ── Шаблон строки ──────────────────────────────────────────────────────────

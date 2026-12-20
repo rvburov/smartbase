@@ -7,6 +7,7 @@ using SmartBase.Controls.Components;
 using SmartBase.Controls.Dialogs;
 using SmartBase.Controls.DrawnGrid;
 using SmartBase.Core.Models;
+using SmartBase.Database;
 using SmartBase.Database.Entities;
 using SmartBase.Database.Repositories;
 using SmartBase.Utils;
@@ -108,10 +109,10 @@ public partial class ProfileView
         }
 
         RebuildUsersDbs();        // база — тем же списком, что в панели администратора
-        RebuildScopes();          // область → ReloadUserRows
         AdminPanel.IsVisible  = false;
         HeaderBar.IsVisible   = false;
         UsersPanel.IsVisible  = true;
+        RebuildScopes();
     }
 
     // ── База в шапке таблицы ──────────────────────────────────────────────────
@@ -141,7 +142,6 @@ public partial class ProfileView
         // готовим сразу, чтобы крестик возвращал не устаревший экран.
         RefreshPasswordRow();
         RefreshRetentionRow();
-        RefreshUsersRow();
 
         // Отбор и сортировка не переезжают на другую базу: они собраны по ее людям
         // (так же ведет себя «История изменений» при смене базы).
@@ -152,11 +152,18 @@ public partial class ProfileView
         RebuildScopes();   // коллекции у каждой базы свои → область и строки пересобираются
     }
 
-    private void OnCloseUsersPanel(object? sender, RoutedEventArgs e) => CloseUsersPanel();
+    private void OnCloseUsersPanel(object? sender, RoutedEventArgs e)
+    {
+        CloseUsersPanel();
+        if (AdminPanel.IsVisible && _adminDb is not null) RefreshUsersRow();
+    }
 
     private void CloseUsersPanel()
     {
         if (!UsersPanel.IsVisible) return;
+        ++_usersRevision;
+        _usersSnapshot = null;
+        _usersSource = null;
 
         UsersPanel.IsVisible = false;
         HeaderBar.IsVisible  = true;
@@ -184,17 +191,48 @@ public partial class ProfileView
     // базе — либо на всю, либо на одну ее коллекцию. Настройки коллекции приоритетнее
     // настроек базы — так же считает PermissionService.GetMask, и линия говорит именно об
     // этом: ниже нее не соседние пункты того же ряда, а то, что базу перекрывает.
-    private void RebuildScopes()
+    private int _usersRevision;
+    private PermissionService.UserTable? _usersSnapshot;
+    private DatabaseManager? _usersSource;
+
+    private async void RebuildScopes()
     {
-        if (_adminDb is null) return;
+        if (_adminDb is not { } db || !UsersPanelOpen) return;
+        ++_countsRevision;
+        var revision = ++_usersRevision;
+        var keep = _usersSource == db ? CurrentScope : AdminScope.WholeDatabase;
+        _usersSource = db;
+        _usersSnapshot = null;
+        UsersGrid.IsEnabled = ScopeCombo.IsEnabled = false;
+        _allUserRows.Clear();
+        _userRows.Clear();
+        UsersGrid.Clear();
+        bool Current() => revision == _usersRevision && UsersPanelOpen && IsAdminTarget(db);
+        try
+        {
+            var data = await db.Permissions.RunIsolatedAsync(db.Constructor.MountedBaseId,
+                p => p.IsAdmin ? p.ReadUserTable() : null);
+            if (!Current()) return;
+            if (!data.Apply(false)) { RebuildScopes(); return; }
+            if (data.Value is not { } table) { CloseUsersPanel(); RebuildAdminPanel(); return; }
+            _usersSnapshot = table;
+            ShowUserCounts(table.Users.Count, table.Users.Count(u => !u.IsAdmin && !u.IsApproved && !u.AccessDecided));
+            SetScopes(keep, table);
+            UsersGrid.IsEnabled = ScopeCombo.IsEnabled = !_adminWrites.Contains(db);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (!Current()) return;
+            DbErrors.HandleRead(error, db.Path);
+            DbErrors.Notify?.Invoke("Не удалось загрузить права пользователей. Откройте список снова.");
+        }
+    }
 
-        // Сохранить выбранную область, если она еще существует (перечитывание после
-        // чужих правок не должно сбрасывать администратора на «всю базу»).
-        var keep = CurrentScope;
-
+    private void SetScopes(AdminScope keep, PermissionService.UserTable table)
+    {
         var items = new List<ComboBoxItem> { ScopeItem("Вся база данных", AdminScope.WholeDatabase) };
 
-        var collections = _adminDb.Constructor.GetAllCollections().Where(c => c.Id.HasValue).ToList();
+        var collections = table.Collections.Where(c => c.Id.HasValue).ToList();
         if (collections.Count > 0) items.Add(ScopeSeparator());
         foreach (var c in collections)
             items.Add(ScopeItem(c.Name, AdminScope.Of(c.Id!.Value)));
@@ -254,10 +292,10 @@ public partial class ProfileView
         if (_adminDb is null) return;
 
         var scope = CurrentScope.Collection;
-        var perms = _adminDb.Permissions;
+        if (_usersSnapshot is not { } table) return;
 
-        foreach (var user in perms.GetUsers())
-            _allUserRows.Add(new AdminUserRow(user, perms.GetMask(user.Id, scope), scope is null)
+        foreach (var user in table.Users)
+            _allUserRows.Add(new AdminUserRow(user, table.Mask(user.Id, scope), scope is null)
             {
                 RightChanged    = OnUserRightChanged,
                 ApprovalChanged = OnUserApprovalChanged,
@@ -366,62 +404,71 @@ public partial class ProfileView
     // доступность соседних ячеек, а сосед мог тем временем поправить свое.
     private void OnUserRightChanged(AdminUserRow row, PermAction action, bool allowed)
     {
-        if (_adminDb is null) return;
-        var mask = allowed ? row.Mask | (int)action : row.Mask & ~(int)action;
-        if (!RunAdminAction(() => _adminDb.Permissions.SetMask(row.Id, CurrentScope.Collection, mask)))
-            return;
-        row.Mask = mask;
-        // Фильтр по этой же колонке мог перестать пропускать строку — пересобираем; без фильтра
-        // достаточно перерисовать: значение сетка читает из модели.
-        if (_userFilters.Count > 0) ApplyUserFilters();
-        else UsersGrid.RefreshRows();
+        var scope = CurrentScope.Collection;
+        if (_adminDb is { } db && _allUserRows.Contains(row))
+            _ = RunAdminActionAsync(db, p => p.SetRight(row.Id, scope, action, allowed));
     }
 
     private void OnUserApprovalChanged(AdminUserRow row, bool approved)
     {
-        if (_adminDb is null) return;
-        if (RunAdminAction(() => _adminDb.Permissions.SetApproved(row.Id, approved)))
-            ReloadUserRows();
+        if (_adminDb is { } db && _allUserRows.Contains(row))
+            _ = RunAdminActionAsync(db, p => p.SetApproved(row.Id, approved));
     }
 
     private void OnUserRoleChanged(AdminUserRow row, bool isAdmin)
     {
-        if (_adminDb is null) return;
-        if (RunAdminAction(() => _adminDb.Permissions.SetAdmin(row.Id, isAdmin)))
-            ReloadUserRows();
+        if (_adminDb is { } db && _allUserRows.Contains(row))
+            _ = RunAdminActionAsync(db, p => p.SetAdmin(row.Id, isAdmin));
     }
 
     private async void OnUserRemove(AdminUserRow row)
     {
-        if (_adminDb is null || TopLevel.GetTopLevel(this) is not Window owner) return;
-
+        if (_adminDb is not { } db || TopLevel.GetTopLevel(this) is not Window owner) return;
         var confirmed = await new ConfirmDialog(
                 $"Убрать пользователя «{row.DisplayName}» из базы данных? Его права будут удалены. " +
                 "При следующем открытии базы он снова появится в списке и будет ждать допуска.",
-                confirmText: "Убрать")
-            .ShowDialog<bool>(owner);
-        if (!confirmed) return;
-
-        if (RunAdminAction(() => _adminDb.Permissions.RemoveUser(row.Id)))
-            ReloadUserRows();
+                confirmText: "Убрать").ShowDialog<bool>(owner);
+        if (confirmed && _allUserRows.Contains(row)) await RunAdminActionAsync(db, p => p.RemoveUser(row.Id));
     }
 
-    // Действие панели: админство могли отозвать, пока панель была открыта (сосед понизил).
-    // Тогда сервис бросает исключение — показываем его текст и пересобираем раздел.
-    private bool RunAdminAction(Action action)
+    private readonly HashSet<DatabaseManager> _adminWrites = [];
+    private bool IsAdminTarget(DatabaseManager db) => _categoryKey == "admin" &&
+        _adminDb == db && _workspace?.Get(db.DbId) == db;
+
+    private async Task<bool> RunAdminActionAsync(DatabaseManager db, Action<PermissionService> action)
     {
+        if (!IsAdminTarget(db) || !db.Permissions.IsAdmin || !_adminWrites.Add(db)) return false;
+        AdminContent.IsEnabled = UsersGrid.IsEnabled = ScopeCombo.IsEnabled = false;
+        ++_usersRevision;
         try
         {
-            action();
-            return true;
+            var result = await db.Permissions.RunIsolatedAsync(db.Constructor.MountedBaseId, p =>
+            {
+                if (!p.IsAdmin) return false;
+                action(p);
+                return true;
+            }, write: true);
+            if (_workspace?.Get(db.DbId) != db) return false;
+            result.Apply(true);
+            if (!result.Value) { OnDatabasesChanged(); DbErrors.Notify?.Invoke("Права администратора отозваны."); }
+            return result.Value;
         }
-        catch (InvalidOperationException ex)
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            if (TopLevel.GetTopLevel(this) is Window owner)
-                _ = ConfirmDialog.Info(ex.Message).ShowDialog(owner);
-            CloseUsersPanel();
-            RebuildAdminPanel();
+            DbErrors.HandleRead(error, db.Path);
+            DbErrors.Notify?.Invoke("Нет подтверждения изменения в базе. Проверьте данные перед повтором.");
             return false;
+        }
+        finally
+        {
+            _adminWrites.Remove(db);
+            if (IsAdminTarget(db))
+            {
+                RefreshPasswordRow();
+                RefreshRetentionRow();
+                if (UsersPanelOpen) RefreshUsersPanel();
+                else RefreshUsersRow();
+            }
         }
     }
 

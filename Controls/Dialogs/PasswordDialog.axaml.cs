@@ -15,9 +15,9 @@ namespace SmartBase.Controls.Dialogs;
 public partial class PasswordDialog : Window
 {
     /// <summary>Проверка пароля: пусто в ответе — подошел, иначе причина отказа для баннера.</summary>
-    private readonly Func<string, string>? _tryUnlock;
+    private readonly Func<string, Task<string>>? _tryUnlock;
 
-    private PasswordDialog(Func<string, string>? tryUnlock)
+    private PasswordDialog(Func<string, Task<string>>? tryUnlock)
     {
         InitializeComponent();
         _tryUnlock = tryUnlock;
@@ -64,7 +64,10 @@ public partial class PasswordDialog : Window
     /// паролю выключен администратором» лечатся по-разному, и второе, названное первым, отправило
     /// бы человека искать опечатку.
     /// </summary>
-    public static PasswordDialog ForUnlock(string dbName, Func<string, string> unlock)
+    public static PasswordDialog ForUnlock(string dbName, Func<string, string> unlock) =>
+        ForUnlockAsync(dbName, password => Task.FromResult(unlock(password)));
+
+    public static PasswordDialog ForUnlockAsync(string dbName, Func<string, Task<string>> unlock)
     {
         var dlg = new PasswordDialog(unlock);
         dlg.Title = "База данных защищена";
@@ -76,8 +79,9 @@ public partial class PasswordDialog : Window
         return dlg;
     }
 
-    private void TryConfirm()
+    private async void TryConfirm()
     {
+        if (!ConfirmBtn.IsEnabled) return;
         var password = PasswordBox.Text ?? "";
         if (password.Length == 0)
         {
@@ -89,7 +93,11 @@ public partial class PasswordDialog : Window
         // Режим разблокировки: проверяем пароль на месте, окно живет до успеха/отмены.
         if (_tryUnlock is not null)
         {
-            var trouble = _tryUnlock(password);
+            ConfirmBtn.IsEnabled = PasswordBox.IsEnabled = false;
+            string trouble;
+            try { trouble = await _tryUnlock(password); }
+            finally { ConfirmBtn.IsEnabled = PasswordBox.IsEnabled = true; }
+            if (!IsVisible) return;
 
             if (trouble.Length == 0) Close(true);
             else

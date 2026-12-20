@@ -39,11 +39,23 @@ public partial class RecordPageViewModel : ObservableObject
     public int? DescriptionFieldId { get; }
 
     [ObservableProperty] private string _title = "";
+    private string _submittedTitle = "";
+    internal event Action<ConstructorRepository.CellReceipt>? SharedSaved;
+    internal void SetConfirmedTitle(string value) => _submittedTitle = Title = value;
     [ObservableProperty] private string _collectionName = "";
 
+    internal Dictionary<int, (string Text, bool HasLinks)>? Relations { get; }
+    internal List<string>? Users { get; }
+
     public RecordPageViewModel(ConstructorRepository repository, int recordId, int collectionId)
+        : this(repository, recordId, collectionId, repository) { }
+
+    // Изолированное подключение служит только для снимка. После его закрытия
+    // редакторы сохраняют правки через репозиторий открытой базы.
+    internal RecordPageViewModel(ConstructorRepository repository, int recordId, int collectionId,
+                                 ConstructorRepository writer)
     {
-        _repository   = repository;
+        _repository   = writer;
         RecordId      = recordId;
         CollectionId  = collectionId;
 
@@ -52,6 +64,7 @@ public partial class RecordPageViewModel : ObservableObject
         var values = repository.GetFieldValues(recordId);
 
         _title        = record?.Title ?? "";
+        _submittedTitle = _title;
 
         var col = repository.GetAllCollections().FirstOrDefault(c => c.Id == collectionId);
         _collectionName = col?.Name ?? "";
@@ -62,7 +75,9 @@ public partial class RecordPageViewModel : ObservableObject
             var initial = FieldTypeInfo.IsAuditComputed(f.FieldType)
                 ? FieldTypeInfo.ComputedValue(record, f.FieldType)
                 : values.GetValueOrDefault(f.Id!.Value, "");
-            Properties.Add(new PropertyRowVm(repository, recordId, f, initial));
+            var row = new PropertyRowVm(writer, recordId, f, initial);
+            row.SharedSaved += receipt => SharedSaved?.Invoke(receipt);
+            Properties.Add(row);
         }
 
         // Поле-описание ищем по роли: имя у него пользовательское, как у любого другого.
@@ -84,6 +99,18 @@ public partial class RecordPageViewModel : ObservableObject
 
         foreach (var (_, item) in ordered.OrderBy(x => x.pos))
             OrderedItems.Add(item);
+
+        if (ReferenceEquals(writer, repository)) return;
+        Users = fields.Any(f => f.FieldType == "user") ? repository.GetUserOptions() : [];
+        Relations = [];
+        foreach (var field in fields.Where(f => f.FieldType == "relation"))
+        {
+            if (field.Id is not int fid) continue;
+            var config = RelationConfig.FromConfig(field.ConfigJson);
+            var text = config is null ? "" : string.Join(config.SeparatorString,
+                repository.GetRelationLinks(fid, recordId).Select(link => TitleText.FirstLine(link.Display)));
+            Relations[fid] = (text, repository.GetLinkEdges(fid, recordId).Count != 0);
+        }
     }
 
     // Ошибки записи (файл занят/пропал в многопользовательском режиме) гасятся тостом —
@@ -92,6 +119,17 @@ public partial class RecordPageViewModel : ObservableObject
     // обновила файл-редакторы сразу.
     public IReadOnlyList<(int FieldId, string Value)> SaveTitle()
     {
+        if (_repository.UsesSharedCellQueue)
+        {
+            var title = Title ?? "";
+            SharedCellEdits.Submit(_repository, RecordId, null, _submittedTitle, title, receipt =>
+            {
+                if (Title == title) SetConfirmedTitle(receipt.Value);
+                SharedSaved?.Invoke(receipt);
+            }, CollectionId);
+            _submittedTitle = title;
+            return [];
+        }
         try { return _repository.SetRecordTitle(RecordId, Title ?? ""); }
         catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath)) { return []; }
     }
@@ -127,6 +165,9 @@ public partial class PropertyRowVm : ObservableObject
     public DbField Field { get; }
 
     [ObservableProperty] private string _value;
+    private string _submittedValue;
+    internal event Action<ConstructorRepository.CellReceipt>? SharedSaved;
+    internal void SetConfirmedValue(string value) => _submittedValue = Value = value;
 
     public PropertyRowVm(ConstructorRepository repository, int recordId, DbField field, string initialValue)
     {
@@ -134,6 +175,7 @@ public partial class PropertyRowVm : ObservableObject
         _recordId   = recordId;
         Field       = field;
         _value      = initialValue;
+        _submittedValue = initialValue;
     }
 
     /// <summary>Сохранить значение. Возвращает побочные изменения авто-привязки файлов
@@ -141,6 +183,17 @@ public partial class PropertyRowVm : ObservableObject
     /// их к соответствующим файл-редакторам, чтобы обновить показ сразу.</summary>
     public IReadOnlyList<(int FieldId, string Value)> Persist()
     {
+        if (_repository.UsesSharedCellQueue)
+        {
+            var value = Value ?? "";
+            SharedCellEdits.Submit(_repository, _recordId, Field.Id!.Value, _submittedValue, value, receipt =>
+            {
+                if (Value == value) SetConfirmedValue(receipt.Value);
+                SharedSaved?.Invoke(receipt);
+            }, Field.CollectionId, Field.FieldType);
+            _submittedValue = value;
+            return [];
+        }
         try { return _repository.SetFieldValue(_recordId, Field.Id!.Value, Value ?? ""); }
         catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath)) { return []; }
     }

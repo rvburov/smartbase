@@ -11,7 +11,7 @@ public record CollectionDialogResult(string Name, int? GroupId, int DbId);
 public partial class CollectionDialog : Window
 {
     private readonly IReadOnlyList<DbOption> _dbs;
-    private List<(string Label, int? Id)> _groups = [];
+    private readonly GroupLocationLoader _location;
 
     // Исходная БД коллекции и ее id — чтобы при проверке уникальности имени исключать саму себя
     // (в пределах своей БД). При переносе в другую БД исключения нет.
@@ -24,6 +24,7 @@ public partial class CollectionDialog : Window
     public CollectionDialog(IReadOnlyList<DbOption> dbs, int currentDbId, DbCollection? editNode = null)
     {
         InitializeComponent();
+        _location = new(this, LocationCombo, ready => ConfirmBtn.IsEnabled = ready, ShowError);
         _dbs              = dbs;
         _originalDbId     = currentDbId;
         _editCollectionId = editNode?.Id;
@@ -57,14 +58,12 @@ public partial class CollectionDialog : Window
 
     private void RebuildLocation(int? selectGroupId)
     {
-        _groups = GroupLocationOptions.Build(CurrentRepo.GetAllGroups());
-        LocationCombo.ItemsSource = _groups.Select(g => g.Label).ToList();
-        var idx = selectGroupId.HasValue ? _groups.FindIndex(g => g.Id == selectGroupId) : -1;
-        LocationCombo.SelectedIndex = idx >= 0 ? idx : 0;
+        _ = _location.LoadAsync(CurrentRepo, selectGroupId);
     }
 
-    private void TryConfirm()
+    private async void TryConfirm()
     {
+        if (!ConfirmBtn.IsEnabled || !_location.Ready) return;
         var name = NameBox.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(name))
         {
@@ -72,12 +71,14 @@ public partial class CollectionDialog : Window
             NameBox.Focus();
             return;
         }
-        var groupId = _groups[Math.Max(0, LocationCombo.SelectedIndex)].Id;
+        var groupId = _location.SelectedId;
 
         // Уникальность имени в целевой группе выбранной БД (как при создании). В своей БД исключаем
         // саму коллекцию (переименование/перемещение себя — не конфликт); при переносе в другую БД — без исключения.
         var excludeId = CurrentDbId == _originalDbId ? _editCollectionId : null;
-        if (CurrentRepo.CollectionNameExists(name, groupId, excludeId))
+        var duplicate = await _location.ExistsAsync(CurrentRepo, r => r.CollectionNameExists(name, groupId, excludeId));
+        if (duplicate is not bool exists || NameBox.Text?.Trim() != name) return;
+        if (exists)
         {
             ShowError("Коллекция с таким названием уже существует");
             NameBox.Focus();

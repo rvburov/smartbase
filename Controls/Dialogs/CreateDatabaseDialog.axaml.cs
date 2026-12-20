@@ -51,8 +51,9 @@ public partial class CreateDatabaseDialog : Window
         HideError();
     }
 
-    private void TryConfirm()
+    private async void TryConfirm()
     {
+        if (!ConfirmBtn.IsEnabled) return;
         var name = NameBox.Text?.Trim() ?? "";
         if (name.EndsWith(".db", StringComparison.OrdinalIgnoreCase))
             name = name[..^3].TrimEnd();   // расширение добавляем сами — введенное не дублируем
@@ -70,14 +71,19 @@ public partial class CreateDatabaseDialog : Window
             NameBox.Focus();
             return;
         }
-        if (!Directory.Exists(_folder))
+        var folder = _folder;
+        var path = Path.Combine(folder, name + ".db");
+        ConfirmBtn.IsEnabled = BrowseBtn.IsEnabled = NameBox.IsEnabled = false;
+        var (available, exists) = await Task.Run(() => (Directory.Exists(folder), File.Exists(path)));
+        if (!IsVisible) return;
+        ConfirmBtn.IsEnabled = BrowseBtn.IsEnabled = NameBox.IsEnabled = true;
+        if (!available)
         {
             ShowError("Выбранная папка недоступна — укажите другую");
             return;
         }
 
-        var path = Path.Combine(_folder, name + ".db");
-        if (File.Exists(path))
+        if (exists)
         {
             // Главное правило: существующую базу НЕ перезаписываем — никогда.
             ShowError($"База данных «{name}» уже существует в этой папке. Укажите другое название " +

@@ -48,7 +48,11 @@ public sealed class BackupControlTests
         File.WriteAllBytes(target, previous);
         var part = target + DatabaseManager.BackupPartSuffix;
         using var cancellation = new CancellationTokenSource();
-        var copying = Task.Run(() => DatabaseManager.BackupTo(db.Path, "source", target, null, cancellation.Token));
+        // Не делим очередь пула с наблюдателем. На машине с двумя доступными
+        // потоками его продолжение могло выполниться уже после публикации копии.
+        var copying = Task.Factory.StartNew(
+            () => DatabaseManager.BackupTo(db.Path, "source", target, null, cancellation.Token),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         var watch = Stopwatch.StartNew();
         var observedWriting = false;
         try
@@ -58,7 +62,7 @@ public sealed class BackupControlTests
                 try { observedWriting = File.Exists(part) && new FileInfo(part).Length >= 1048576; }
                 catch (IOException) { }
                 if (observedWriting) break;
-                await Task.Yield();
+                Thread.Sleep(1);
             }
             Assert.True(observedWriting && !copying.IsCompleted, "Тест не застал реальную запись .part");
             cancellation.Cancel();

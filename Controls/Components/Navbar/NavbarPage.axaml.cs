@@ -21,9 +21,8 @@ public partial class NavbarPage : UserControl
     // Гасит TitleChanged на время служебной установки имени (SetTitle), чтобы ее не приняли за правку.
     private bool _suppressTitleChange;
 
-    // Имя, которое поле показывало в последний раз — от SetTitle или от правки. TextChanged у
-    // TextBox приходит отложенно, через диспетчер, уже после снятия _suppressTitleChange, поэтому
-    // одного флага мало: событие с тем же текстом — это установка имени, а не правка.
+    // Событие приходит до закрытия панели при потере базы. Повторный показ
+    // уже известного имени не должен снова запускать запись.
     private string _knownTitle = "";
 
     public NavbarPage()
@@ -38,7 +37,7 @@ public partial class NavbarPage : UserControl
             if (e.Key is Key.Enter or Key.Escape) { ExitTitleEdit(); e.Handled = true; }
         };
 
-        TitleBox.TextChanged += (_, _) =>
+        TitleBox.TextChanging += (_, _) =>
         {
             var text = TitleBox.Text ?? "";
             if (_suppressTitleChange || text == _knownTitle) return;

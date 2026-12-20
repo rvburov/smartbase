@@ -29,4 +29,5 @@ public sealed record CollectionOpenSnapshot(
     Dictionary<int, RowStyle>                    RowStyles,
     int                                          RecordCount,
     int                                          VisibleRecordCount,
-    bool                                         CountIsEstimate = false);
+    bool                                         CountIsEstimate = false,
+    List<string>?                                UserOptions = null);

@@ -5,6 +5,8 @@ using Avalonia.Headless;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SmartBase.Controls.Components;
+using SmartBase.Controls.Dialogs;
+using SmartBase.ViewModels.ConstructorDb;
 using SmartBase.Controls.Widgets;
 using SmartBase.Core.Models;
 using SmartBase.Database;
@@ -229,6 +231,31 @@ internal static class RemovedLibraryMainWindowChecks
                 "папки хранилища, включая пустые, сохранены");
             Expect(repo.GetFieldValues(record)[description] == markdown,
                 "Markdown-описание записи сохранено после повторного открытия окна");
+            var setup = new SmartBase.Views.Settings.SettingsView();
+            setup.Initialize(registry, _ => false);
+            foreach (var close in new[] { false, true })
+            {
+                var path = Path.Combine(directory, close ? "closed.db" : "hidden.db");
+                var owner = new Window();
+                owner.Show();
+                var creation = setup.CreateAndRegisterAsync(owner, path);
+                if (close) owner.Close();
+                else owner.Hide();
+                var until = Environment.TickCount64 + 15_000;
+                while (!creation.IsCompleted && Environment.TickCount64 < until)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(10);
+                }
+                if (!creation.IsCompleted) throw new TimeoutException("Создание базы не завершилось.");
+                creation.GetAwaiter().GetResult();
+                var registered = registry.GetAll().Any(d => d.Path == path);
+                Expect(File.Exists(path) && registered != close, close
+                    ? "после закрытия окна фоновое создание не обращается к реестру"
+                    : "скрытие окна в трей не мешает регистрации созданной базы");
+                if (!close) owner.Close();
+            }
+            CheckLostShare(window, workspace, directory, Expect);
             Console.WriteLine($"Главное окно: проверок {assertions}, расхождений 0.");
             return 0;
         }
@@ -257,6 +284,73 @@ internal static class RemovedLibraryMainWindowChecks
             assertions++;
             if (!condition) throw new InvalidOperationException(message);
             Console.WriteLine("  OK: " + message);
+        }
+    }
+
+    private static void CheckLostShare(MainWindow window, Workspace workspace, string directory, Action<bool, string> expect)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(directory, "папка")).FullName;
+        var away = Path.Combine(directory, "пропала");
+        var path = Path.Combine(folder, "общая.db");
+        NetworkPath.ForceNetwork(path);
+        try
+        {
+            DatabaseManager.CreateSqliteFile(path);
+            var entry = workspace.Registry.Add("прерывание", path);
+            var db = workspace.Mount(entry) ?? throw new InvalidOperationException("База не подключилась");
+            var repo = db.Constructor;
+            var collection = repo.AddCollection(new DbCollection { Name = "Цель" }).Id!.Value;
+            var id = repo.AddRecord(new DbRecord { CollectionId = collection, Title = "Запись" }).Id!.Value;
+            var field = repo.AddField(new DbField
+                { CollectionId = collection, Name = "Описание", FieldType = "text", IsDescription = true }).Id!.Value;
+            repo.SetFieldValue(id, field, "до обрыва");
+            Call(window, "ShowModule", "constructor");
+            Call(window, "SyncMountedToUi", false);
+            var panel = Required<RecordPageView>(window, "RecordPanel");
+            Call(window, "OpenRecordPanel", repo.MountedBaseId, id);
+            Wait(() => panel.Shows(repo), "межбазовая панель открыта");
+            var editor = panel.FindControl<TextBox>("MarkdownEditor")!;
+            expect(editor.Text == "до обрыва", "панель прочитала исходное значение");
+            Directory.Move(folder, away);
+            // Никакого RunJobs между последним символом и закрытием панели.
+            editor.Text = "печатал при обрыве";
+            Call(window, "OnDatabaseLost", entry.Id, "файл не найден");
+            expect(!panel.Shows(repo) && Field(window, "_lastOpened") is null,
+                "при потере цели закрылась панель без перехода к такой же записи основной базы");
+            var button = Required<Button>(window, "SharedDraftsButton");
+            Wait(() => button.IsVisible && !SharedCellEdits.Busy(repo), "кнопка черновиков видна до возврата папки");
+            expect(!Directory.Exists(folder), "окно не создало замену папке");
+            var saved = SharedCellEdits.Unconfirmed().Single(r => r.Path == path);
+            expect(saved.Value == "печатал при обрыве" && saved.Expected == "до обрыва",
+                "последний ввод сохранен до очистки панели");
+            Directory.Move(away, folder);
+            var returned = workspace.Mount(entry) ?? throw new InvalidOperationException("Не удалось вернуть базу");
+            button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Pump(window);
+            var dialog = window.OwnedWindows.OfType<SharedDraftsDialog>().Single();
+            expect(Required<TextBox>(dialog, "ValueBox").Text == saved.Value, "диалог показывает полный черновик");
+            Required<Button>(dialog, "RetryBtn").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Wait(() => !button.IsVisible && !SharedCellEdits.Busy(returned.Constructor), "явное сохранение подтверждено");
+            expect(returned.Constructor.GetFieldValues(id)[field] == saved.Value,
+                "после возврата значение прочитано в исходной базе");
+        }
+        finally
+        {
+            foreach (var draft in SharedCellEdits.Unconfirmed().Where(r => r.Path == path))
+                SharedCellEdits.Discard(draft);
+            NetworkPath.Forget(path);
+        }
+
+        void Wait(Func<bool> ready, string message)
+        {
+            var until = Environment.TickCount64 + 15_000;
+            while (!ready() && Environment.TickCount64 < until)
+            {
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                Thread.Sleep(10);
+            }
+            expect(ready(), message);
         }
     }
 

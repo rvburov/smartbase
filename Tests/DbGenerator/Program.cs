@@ -107,6 +107,7 @@ internal static class Program
         var sw = Stopwatch.StartNew();
 
         // 1. Схема — те же миграции EF, что применяет приложение.
+        using (File.OpenHandle(dbPath, FileMode.CreateNew, FileAccess.Write)) { }
         using (var ctx = new AppDbContext(dbPath))
             ctx.Database.Migrate();
         // Закрытый контекст оставляет в пуле ОТКРЫТОЕ подключение, а файл уже в WAL: сырому

@@ -299,10 +299,10 @@ public partial class CalendarControllerView : UserControl
         v.DaySearchProvider = async (day, q) =>
         {
             var found = new List<CalendarRecord>();
-            foreach (var (dbId, _, repo) in _dbs.ToList())
+            foreach (var (dbId, _, task) in StartForAllDbs((repo, active) =>
+                         repo.SearchCalendarEventsAsync(day, day.AddDays(1), active, q, 200)))
             {
-                ISet<int>? active = _activeByDb is not null && _activeByDb.TryGetValue(dbId, out var s) ? s : null;
-                var part = await repo.SearchCalendarEventsAsync(day, day.AddDays(1), active, q, 200);
+                if (await task is not { } part) continue;
                 foreach (var ev in part) ev.DbId = dbId;
                 found.AddRange(part);
             }
@@ -313,10 +313,10 @@ public partial class CalendarControllerView : UserControl
         v.DayEventsProvider = async day =>
         {
             var found = new List<CalendarRecord>();
-            foreach (var (dbId, _, repo) in _dbs.ToList())
+            foreach (var (dbId, _, task) in StartForAllDbs((repo, active) =>
+                         repo.LoadCalendarGridRangeAsync(day, day.AddDays(1), active, 200)))
             {
-                ISet<int>? active = _activeByDb is not null && _activeByDb.TryGetValue(dbId, out var s) ? s : null;
-                var part = await repo.LoadCalendarGridRangeAsync(day, day.AddDays(1), active, 200);
+                if (await task is not { } part) continue;
                 foreach (var ev in part) ev.DbId = dbId;
                 found.AddRange(part);
             }
@@ -344,8 +344,10 @@ public partial class CalendarControllerView : UserControl
     }
 
     // Обновить набор смонтированных БД (live add/remove) без переподписки обработчиков.
-    public void SetDatabases(IReadOnlyList<DatabaseManager> databases)
+    public void SetDatabases(IReadOnlyList<DatabaseManager> databases,
+                             Dictionary<int, HashSet<int>>? activeByDb = null)
     {
+        if (activeByDb is not null) _activeByDb = activeByDb;
         SetDatabaseList(databases);
         RefreshCurrent();
     }
@@ -617,6 +619,10 @@ public partial class CalendarControllerView : UserControl
                       (hasSearch ? ", с поиском" : "");
         using var slow = Logging.Diag.Measure("загрузка календаря", Logging.Diag.UiOpen, context);
         var clock = new ReadClock();
+        var available = new HashSet<int>();
+        var groups = viewIdx == 6 ? StartForAllDbs((repo, active) =>
+            SectionRead.Isolated(repo, isolated => isolated.GetAllCollections()
+                .Where(c => active is null || (c.Id is int id && active.Contains(id))).ToList())) : null;
         try
         {
             // Диаграмма — свой загрузчик «по коллекциям» (cap на коллекцию, а не на день): ее
@@ -636,6 +642,8 @@ public partial class CalendarControllerView : UserControl
                 loadingPath = repo.DbPath;
                 var part = await task;
                 if (gen != _gridGen) { slow.Discard(); return; }   // вид/дата уже другие — не применяем
+                if (part is null) continue;
+                available.Add(dbId);
                 foreach (var r in part) r.DbId = dbId;
                 records.AddRange(part);
             }
@@ -660,6 +668,15 @@ public partial class CalendarControllerView : UserControl
         if (hasSearch)
             records = records.Where(r => r.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
 
+        if (groups is not null)
+        {
+            var collections = new List<(int, DbCollection)>();
+            foreach (var (id, _, job) in groups)
+                if (available.Contains(id) && await job is { } rows)
+                    collections.AddRange(rows.Select(col => (id, col)));
+            if (gen != _gridGen) return;
+            _diagramCollections = collections;
+        }
         _gridAppliedGen = gen;
         GridLoadingOverlay.IsVisible = false;
 
@@ -671,9 +688,6 @@ public partial class CalendarControllerView : UserControl
         _gridStart       = startDt;
         _gridEnd         = endDt;
         _gridViewApplied = viewIdx;
-
-        // Каркас групп Диаграммы: коллекции — крошечная таблица, читается на месте.
-        if (viewIdx == 6) _diagramCollections = LoadDiagramCollections();
 
         // В записи о медленной загрузке — и доля чтения: медленно ли база или построение вида.
         slow.Context = $"{context}, чтение {slow.Elapsed.TotalMilliseconds:N0} мс (базы {clock.Ms:N0} мс)";
@@ -691,11 +705,14 @@ public partial class CalendarControllerView : UserControl
             var stats = new Dictionary<(int DbId, int ColId), DiagramGroupStat>();
             try
             {
-                foreach (var (dbId, _, task) in StartForAllDbs((repo, active) => repo.LoadDiagramStatsAsync(startDt, endDt, active)))
+                foreach (var (dbId, _, task) in StartForAllDbs((repo, active) =>
+                             repo.LoadDiagramStatsAsync(startDt, endDt, active), include: available))
                 {
-                    foreach (var (colId, stat) in await task)
-                        stats[(dbId, colId)] = stat;
+                    var data = await task;
                     if (gen != _gridGen) { statsSlow.Discard(); return; }
+                    if (data is null) continue;
+                    foreach (var (colId, stat) in data)
+                        stats[(dbId, colId)] = stat;
                 }
             }
             catch { return; }   // агрегаты не критичны — счетчики останутся от полученного
@@ -714,12 +731,15 @@ public partial class CalendarControllerView : UserControl
         var totals = new Dictionary<DateOnly, int>();
         try
         {
-            foreach (var (_, _, task) in StartForAllDbs((repo, active) => repo.LoadCalendarDayCountsAsync(startDt, endDt, active)))
+            foreach (var (_, _, task) in StartForAllDbs((repo, active) =>
+                         repo.LoadCalendarDayCountsAsync(startDt, endDt, active), include: available))
             {
-                foreach (var (dayStr, count) in await task)
+                var data = await task;
+                if (gen != _gridGen) { countsSlow.Discard(); return; }
+                if (data is null) continue;
+                foreach (var (dayStr, count) in data)
                     if (DateOnly.TryParseExact(dayStr, "yyyy-MM-dd", out var d))
                         totals[d] = totals.GetValueOrDefault(d) + count;
-                if (gen != _gridGen) { countsSlow.Discard(); return; }
             }
         }
         catch { return; }   // карта не критична — «+N еще» останется от полученного
@@ -736,15 +756,16 @@ public partial class CalendarControllerView : UserControl
     // ждать их — по порядку баз (результат складывается в прежнем порядке, а сбой называет свою
     // базу). Брошенные ожидающим (устаревшее поколение, сбой другой базы) задания досчитываются
     // впустую; их исключения наблюдаются, чтобы не всплыть необработанными.
-    private List<(int DbId, ConstructorRepository Repo, Task<T> Task)> StartForAllDbs<T>(
-        Func<ConstructorRepository, ISet<int>?, Task<T>> load, ReadClock? clock = null)
+    private List<(int DbId, ConstructorRepository Repo, Task<T?> Task)> StartForAllDbs<T>(
+        Func<ConstructorRepository, ISet<int>?, Task<T>> load, ReadClock? clock = null,
+        HashSet<int>? include = null) where T : class
     {
-        var jobs = new List<(int, ConstructorRepository, Task<T>)>();
-        foreach (var (dbId, _, repo) in _dbs.ToList())
+        var jobs = new List<(int, ConstructorRepository, Task<T?>)>();
+        foreach (var (dbId, name, repo) in _dbs.ToList())
         {
-            ISet<int>? active = _activeByDb is not null && _activeByDb.TryGetValue(dbId, out var s) ? s : null;
-            var task = load(repo, active);
-            _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            if (include is not null && !include.Contains(dbId)) continue;
+            var active = _activeByDb?.GetValueOrDefault(dbId)?.ToHashSet();
+            var task = SectionRead.RunAsync(repo, name, () => load(repo, active));
             clock?.Track(task);
             jobs.Add((dbId, repo, task));
         }
@@ -790,21 +811,6 @@ public partial class CalendarControllerView : UserControl
                                             hideEmptyGroups: !string.IsNullOrEmpty(_searchQuery),
                                             stats: _diagramStats, select: select); break;
         }
-    }
-
-    // Отмеченные коллекции всех БД — каркас групп Диаграммы (пустой набор активных = ни одной,
-    // как у фильтра чтения событий).
-    private List<(int DbId, DbCollection Col)> LoadDiagramCollections()
-    {
-        var result = new List<(int, DbCollection)>();
-        foreach (var (dbId, _, repo) in _dbs.ToList())
-        {
-            ISet<int>? active = _activeByDb is not null && _activeByDb.TryGetValue(dbId, out var s) ? s : null;
-            foreach (var col in repo.GetAllCollections())
-                if (active is null || (col.Id.HasValue && active.Contains(col.Id.Value)))
-                    result.Add((dbId, col));
-        }
-        return result;
     }
 
     // Оверлей «Загрузка…» с задержкой: быстрые (теплые) загрузки сетки им не мигают.

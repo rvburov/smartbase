@@ -48,6 +48,10 @@
     -->
     <PublishReadyToRun>true</PublishReadyToRun>
     <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
+    <!-- При подключении нескольких баз динамический PGO надолго занимает ядро уже после
+         открытия окна. Оставляем многоуровневую компиляцию, без сбора динамического профиля.
+         Сравнение и способ повторить замер — Tests/README.md, режим dbload. -->
+    <TieredPGO Condition="'$(TieredPGO)' == ''">false</TieredPGO>
     <!--
       AVLN3001 «XAML resource won't be reachable via runtime loader, as no public constructor
       was found» — 14 окон и диалогов. Предупреждение о том, что их нельзя создать

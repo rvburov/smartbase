@@ -67,7 +67,9 @@ internal sealed class MultiUserTestDatabase : IDisposable
             try
             {
                 using var context = fixture.OpenContext();
-                var repo = new ConstructorRepository(context);
+                // Отдельные клиенты подключены к той же базе, что и менеджер стенда.
+                // Изолированная команда сверяет этот номер при повторном открытии файла.
+                var repo = new ConstructorRepository(context) { MountedBaseId = fixture.Repo.MountedBaseId };
                 beforeStart?.Invoke(repo, context, client);
                 ready.Signal();
                 announced = true;

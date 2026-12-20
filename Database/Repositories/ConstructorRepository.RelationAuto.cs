@@ -713,18 +713,28 @@ public partial class ConstructorRepository
         return Walk(this, proposed);
     }
 
-    private bool AutoDependsOnChange(DbField proposed, string changedPath, int changedCollection, int? changedField)
+    private bool AutoDependsOnChange(DbField proposed, string changedPath, int changedCollection, int? changedField,
+        Dictionary<(string Path, int Field), DbFieldEntity?>? schema = null)
     {
+        DbFieldEntity? ReadField(ConstructorRepository owner, int id)
+        {
+            var key = (owner.DbPath, id);
+            if (schema is not null && schema.TryGetValue(key, out var cached)) return cached;
+            var value = owner.AutoContext.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == id);
+            if (schema is not null) schema[key] = value;
+            return value;
+        }
+
         var visited = new HashSet<(string Database, int Collection, string Key)>();
         var changedKey = changedField is int id ? id == 0 ? RelationConfig.TitleField : id.ToString() : null;
         bool Property(ConstructorRepository owner, int collection, string key)
         {
             if (owner.DbPath == changedPath && collection == changedCollection
                 && (changedKey is null || key == changedKey)) return true;
-            if (!visited.Add((owner.AutoDatabaseIdentity(), collection, key)) || visited.Count > 128
+            if (!visited.Add((owner.DbPath, collection, key)) || visited.Count > 128
                 || !int.TryParse(key, out var fid)) return false;
-            var field = owner.AutoContext.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fid && f.CollectionId == collection);
-            if (field is null) return false;
+            var field = ReadField(owner, fid);
+            if (field is null || field.CollectionId != collection) return false;
             // Любая ручная правка записи меняет ее аудит, даже если выбран другой столбец.
             if (field.FieldType is "updated_at" or "updated_by"
                 && owner.DbPath == changedPath && collection == changedCollection) return true;
@@ -736,7 +746,7 @@ public partial class ConstructorRepository
             if (field.FieldType is not ("lookup" or "rollup")
                 || RelationComputedConfig.FromConfig(field.ConfigJson) is not { } computed) return false;
             if (Property(owner, collection, computed.RelationFieldId.ToString())) return true;
-            var relationEntity = owner.AutoContext.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == computed.RelationFieldId);
+            var relationEntity = ReadField(owner, computed.RelationFieldId);
             var cfg = RelationConfig.FromConfig(relationEntity?.ConfigJson);
             if (cfg is null) return false;
             var target = cfg.TargetDbId == 0 ? owner : RelationDbResolver.RepoFor(cfg.TargetDbId);
@@ -780,7 +790,7 @@ public partial class ConstructorRepository
     // Снимок адресов/прав снимается вызывающим UI до Task.Run. Неизвестные базы в фоне не монтируются.
     private AutoConnections CaptureAutoConnections(DbField field)
     {
-        var ownId = RelationDbResolver.DbIdFor(this);
+        var ownId = RelationDbResolver.HasScopedResolver ? RelationDbResolver.DbIdFor(this) : MountedBaseId;
         // Scoped-окружение имеет собственное пространство id; одноименные записи глобального
         // Workspace не могут подменять его базу, даже если приложение ранее открывало другую.
         var connections = RelationDbResolver.HasScopedResolver
@@ -831,10 +841,11 @@ public partial class ConstructorRepository
         return new(new(ownId, DbPath, Permissions), connections);
     }
 
-    private static T WithAutoConnections<T>(AutoConnections connections, Func<ConstructorRepository, T> action)
+    private static T WithAutoConnections<T>(AutoConnections connections, Func<ConstructorRepository, T> action,
+        Func<AppDbContext, ConstructorRepository>? createSource = null)
     {
         using var source = new AppDbContext(connections.Source.Path);
-        var repo = new ConstructorRepository(source) { Permissions = connections.Source.Permissions };
+        var repo = createSource?.Invoke(source) ?? new ConstructorRepository(source) { Permissions = connections.Source.Permissions };
         var contexts = new Dictionary<int, AppDbContext>();
         var repositories = new Dictionary<int, ConstructorRepository>();
         ConstructorRepository? Resolve(int dbId)

@@ -5,7 +5,6 @@ using Avalonia.Media;
 using SmartBase.Controls.Components;
 using SmartBase.Controls.Dialogs;
 using SmartBase.Database;
-using SmartBase.Database.Entities;
 using SmartBase.Database.Repositories;
 using SmartBase.Settings;
 using SmartBase.Utils;
@@ -153,8 +152,25 @@ public partial class ProfileView : UserControl
         DisplayNameText.Text = CurrentUser.DisplayName;
 
         if (_workspace is null) return;
+        if (_lastDisplayName == CurrentUser.DisplayName) return;
+        _lastDisplayName = CurrentUser.DisplayName;
         foreach (var db in _workspace.Mounted)
-            db.Permissions.SyncDisplayName();
+            _ = SyncDisplayNameAsync(db);
+    }
+
+    private string _lastDisplayName = CurrentUser.DisplayName;
+
+    private async Task SyncDisplayNameAsync(DatabaseManager db)
+    {
+        try
+        {
+            await db.Permissions.RunIsolatedAsync(db.Constructor.MountedBaseId,
+                p => { p.SyncDisplayName(); return true; }, write: true);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (ReferenceEquals(_workspace?.Get(db.DbId), db)) DbErrors.HandleRead(error, db.Path);
+        }
     }
 
     // ── Панель администратора ─────────────────────────────────────────────────
@@ -175,7 +191,7 @@ public partial class ProfileView : UserControl
         AdminContent.IsVisible     = hasAny;
         // Администрировать больше нечего (последнюю базу размонтировали или админство
         // отозвали) — открытая панель пользователей не должна остаться висеть.
-        if (!hasAny) { HeaderBar.SetAdminDbs([], -1); CloseUsersPanel(); return; }
+        if (!hasAny) { _adminDb = null; HeaderBar.SetAdminDbs([], -1); CloseUsersPanel(); return; }
 
         // Список баз — в навбаре, как у «Истории изменений»: выбор области стоит в одном месте
         // на все разделы, а не строкой среди настроек, которыми он же и управляет.
@@ -192,9 +208,7 @@ public partial class ProfileView : UserControl
     /// закрыта или база ее не касается — не трогаем (откроется свежей).</summary>
     public void OnRemoteUserChanges(int dbId)
     {
-        RefreshHistoryAccess();
-        // Сосед мог выдать или отозвать админство — опись показывает только свое.
-        RefreshSecrets();
+        OnDatabasesChanged();
 
         // Строка «Пользователи» показывает, сколько людей ждут допуска: сосед присоединился к базе
         // — число обязано измениться сразу, а не при следующем заходе в раздел.
@@ -245,6 +259,7 @@ public partial class ProfileView : UserControl
     private void RefreshPasswordRow()
     {
         if (_adminDb is null) return;
+        AdminContent.IsEnabled = !_adminWrites.Contains(_adminDb);
         var perms = _adminDb.Permissions;
         var has   = perms.HasPassword;
 
@@ -272,26 +287,33 @@ public partial class ProfileView : UserControl
     }
 
     // Сколько людей в базе и сколько ждут допуска — в самой строке: за этим в панель и заходят.
-    private void RefreshUsersRow()
+    private int _countsRevision;
+
+    private async void RefreshUsersRow()
     {
-        if (_adminDb is null) return;
-
-        List<DbUserEntity> users;
-        try { users = _adminDb.Permissions.GetUsers(); }
-        catch (Exception error)
+        if (_adminDb is not { } db) return;
+        var revision = ++_countsRevision;
+        UsersCountText.Text = "Загрузка…";
+        try
         {
-            // Файл базы сейчас недоступен (сетевую папку отключили): строка не врет числом, а
-            // молчит — таблица пользователей скажет о том же подробнее.
-            Serilog.Log.Warning(error, "Пользователи базы {Db:l} не сосчитались", _adminDb.Name);
-            UsersCountText.Text = "";
-            return;
+            var result = await db.Permissions.RunIsolatedAsync(db.Constructor.MountedBaseId,
+                p => p.IsAdmin ? p.ReadUserCounts() : (Total: -1, Pending: 0));
+            if (revision != _countsRevision || !IsAdminTarget(db) || UsersPanelOpen) return;
+            if (!result.Apply(false)) { RefreshUsersRow(); return; }
+            if (result.Value.Total < 0) { RebuildAdminPanel(); return; }
+            ShowUserCounts(result.Value.Total, result.Value.Pending);
         }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (revision != _countsRevision || !IsAdminTarget(db)) return;
+            UsersCountText.Text = "Не удалось загрузить";
+            DbErrors.HandleRead(error, db.Path);
+        }
+    }
 
-        // Ждут только те, по кому решения еще не было: отозванный допуск — это решение,
-        // и звать администратора разбираться с ним повторно незачем.
-        var pending = users.Count(u => !u.IsAdmin && !u.IsApproved && !u.AccessDecided);
-
-        UsersCountText.Text = Plural(users.Count, "пользователь", "пользователя", "пользователей")
+    private void ShowUserCounts(int count, int pending)
+    {
+        UsersCountText.Text = Plural(count, "пользователь", "пользователя", "пользователей")
                             + (pending > 0
                                 ? $" · {pending} {(pending == 1 ? "ждет" : "ждут")} допуска"
                                 : "");
@@ -331,10 +353,11 @@ public partial class ProfileView : UserControl
                 RefreshPasswordRow();
                 return;
             }
-            if (!RunAdminAction(() => db.Permissions.SetPassword(password))) return;
+            await RunAdminActionAsync(db, p => { p.SetPassword(password); p.SetPasswordAccess(true); });
+            return;
         }
 
-        if (RunAdminAction(() => db.Permissions.SetPasswordAccess(byPassword))) RefreshPasswordRow();
+        await RunAdminActionAsync(db, p => p.SetPasswordAccess(byPassword));
     }
 
     // ── Очистка журнала ────────────────────────────────────────────────────────
@@ -373,14 +396,13 @@ public partial class ProfileView : UserControl
         // «Бессрочно» не забывает прежний срок: в базу уходит выключенная автоочистка с последним
         // назначенным числом месяцев, и вернувшийся к сроку администратор видит свое значение, а
         // не подставленное программой.
-        _adminDb.Permissions.SetChangeLogRetention(
-            months > 0,
-            months > 0 ? months : _adminDb.Permissions.RetentionMonths);
+        _ = RunAdminActionAsync(_adminDb, p => p.SetChangeLogRetention(
+            months > 0, months > 0 ? months : p.RetentionMonths));
     }
 
     private async void OnPurgeChangeLog(object? sender, RoutedEventArgs e)
     {
-        if (_adminDb is null || TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (_adminDb is not { } db || TopLevel.GetTopLevel(this) is not Window owner) return;
 
         var tag = (PurgePeriodCombo.SelectedItem as ComboBoxItem)?.Tag as string;
         if (tag is null)
@@ -407,28 +429,28 @@ public partial class ProfileView : UserControl
             .ShowDialog<bool>(owner);
         if (!confirmed) return;
 
-        int deleted;
-        try { deleted = _adminDb.Constructor.PurgeChangeLog(cutoff); }
-        catch (Exception ex) when (DbErrors.Handle(ex, _adminDb.Constructor.DbPath)) { return; }
+        var deleted = 0;
+        if (!await RunAdminActionAsync(db, p => deleted = p.PurgeHistory(cutoff))) return;
+        db.Constructor.ForgetEditMerges();
+        if (!IsAdminTarget(db) || !owner.IsVisible) return;
 
         await ConfirmDialog.Info($"Удалено записей истории изменений: {deleted:N0}.").ShowDialog(owner);
 
         // Открыта история этой базы — перечитать, чтобы удаленное исчезло из таблицы.
-        if (HistoryPanel.IsVisible && ReferenceEquals(_historyDb, _adminDb))
+        if (HistoryPanel.IsVisible && ReferenceEquals(_historyDb, db))
             ReloadHistoryRows();
     }
 
     private async void OnPasswordSet(object? sender, RoutedEventArgs e)
     {
-        if (_adminDb is null || TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (_adminDb is not { } db || TopLevel.GetTopLevel(this) is not Window owner) return;
         var name = string.IsNullOrWhiteSpace(_adminDb.Name) ? "База данных" : _adminDb.Name;
         var password = await PasswordDialog
             .ForSet(name, _adminDb.Permissions.HasPassword)
             .ShowDialog<string?>(owner);
         if (string.IsNullOrEmpty(password)) return;
 
-        _adminDb.Permissions.SetPassword(password);
-        RefreshPasswordRow();
+        await RunAdminActionAsync(db, p => p.SetPassword(password));
     }
 
     private async void OnPasswordRemove(object? sender, RoutedEventArgs e)
@@ -444,7 +466,7 @@ public partial class ProfileView : UserControl
         // Пока окно было открыто, в панели могли выбрать другую базу — чужой базе пароль не снимаем.
         if (!confirmed || !ReferenceEquals(db, _adminDb)) return;
 
-        if (RunAdminAction(() => db.Permissions.RemovePassword())) RefreshPasswordRow();
+        await RunAdminActionAsync(db, p => p.RemovePassword());
     }
 
     // ── Хелперы ресурсов (fallback — как в SidebarRow) ────────────────────────

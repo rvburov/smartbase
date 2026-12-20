@@ -107,6 +107,7 @@ public partial class ConstructorRepository(AppDbContext db)
     // значение — строка убирается совсем (события нет).
     private sealed record EditMerge(ChangeLogEntity Row, string OriginalOld, DateTime LastAt);
     private readonly Dictionary<(string Kind, int RecordId, int SubId), EditMerge> _editMerges = [];
+    internal void ForgetEditMerges() => _editMerges.Clear();
     private static readonly TimeSpan EditMergeWindow = TimeSpan.FromSeconds(30);
 
     // Исходное «до» для цели: недавняя строка той же цели снимается (ее заменит новая);
@@ -652,7 +653,9 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.DuplicateCollection);
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyBulkPerformancePragmas();
-        return new ConstructorRepository(ctx).DuplicateGroupCore(groupId, progress, batchSize);
+        var repo = OpenStructureOperation(ctx);
+        repo.Demand(PermAction.DuplicateCollection);
+        return repo.DuplicateGroupCore(groupId, progress, batchSize);
     }
 
     // Рекурсивно копирует только СТРУКТУРУ групп (без коллекций): новая группа под targetParentId,
@@ -778,8 +781,9 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.DeleteCollection);
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyBulkPerformancePragmas();
-        new ConstructorRepository(ctx) { ReferenceViewer = Permissions }
-            .DeleteGroupData(groupId, progress, collectionsTogether: collectionsTogether);
+        var repo = OpenStructureOperation(ctx);
+        repo.Demand(PermAction.DeleteCollection);
+        repo.DeleteGroupData(groupId, progress, collectionsTogether: collectionsTogether);
     }
 
     /// <summary>
@@ -821,6 +825,12 @@ public partial class ConstructorRepository(AppDbContext db)
     }
 
     // ── Коллекции ─────────────────────────────────────────────────────────────
+
+    internal DbCollection? GetCollection(int id) =>
+        db.DbCollections.Where(c => c.Id == id).Select(c => new DbCollection
+        {
+            Id = c.Id, Name = c.Name, GroupId = c.GroupId, Position = c.Position, Icon = c.Icon, Color = c.Color,
+        }).FirstOrDefault();
 
     public List<DbCollection> GetAllCollections() =>
         db.DbCollections
@@ -884,8 +894,8 @@ public partial class ConstructorRepository(AppDbContext db)
     /// пакетами по <paramref name="batchSize"/> — каждый пакет в СВОЕЙ транзакции (WAL не
     /// разрастается на весь объем, отмена срабатывает между пакетами). Записи и значения пишутся
     /// сырым ADO.NET (prepared INSERT), а НЕ через EF: EF на каждую из миллионов сущностей тратит
-    /// построение графа и чтение сгенерированного Id — ≈60× медленнее сырого пути. Внутри своей
-    /// транзакции мы единственный писатель → id пакета непрерывны: RecordId = firstNew + индекс.
+    /// построение графа и чтение сгенерированного Id — ≈60× медленнее сырого пути. Идентификаторы
+    /// записей получаем через RETURNING в порядке вставки строк пакета.
     /// Отмена или любая ошибка после shell-транзакции (включая ошибки источника строк) → созданная
     /// коллекция удаляется целиком (батч-удаление), исключение пробрасывается (SqliteException —
     /// дружелюбной ImportException). Имя занято → «(копия)»-вариант (мульти-файловый импорт).
@@ -979,19 +989,14 @@ public partial class ConstructorRepository(AppDbContext db)
         catch { /* best-effort */ }
     }
 
-    // Батч-цикл записи (модель транзакций — DeleteCollectionRows): prepared-команды создаются один
-    // раз, на каждый пакет переприсваивается транзакция. Прогресс — раз в пакет.
-    private void WriteRowsBatched(int collectionId, List<int> fieldIds, ImportSchema schema,
-        IEnumerable<ImportRow> rows, CancellationToken ct, IProgress<long>? rowsWritten, int batchSize,
-        Action<IReadOnlyList<ImportRow>, IReadOnlyList<long>>? onBatch = null)
+    // EF может закрыть соединение после каждого пакета. В общей SQLite без пула
+    // следующий BEGIN открывает новый файл и заново сверяет его номер. Подготовленные
+    // команды должны жить только в своем пакете, иначе они используют старый дескриптор.
+    private static (DbParameter Position, DbParameter Title, DbParameter RecordId, DbParameter FieldId, DbParameter Value)
+        ConfigureRecordInserts(DbCommand insRec, DbCommand insVal, DbTransaction tx,
+            int collectionId, string now, string author, System.Data.DbType recordIdType)
     {
-        // Шаг Position: 1000 (есть куда вставлять строки между импортированными), но на
-        // многомиллионных объемах — 1: (idx+1)*1000 в int переполняется после ~2,1 млн строк.
-        var posStep = schema.RowCount > 2_000_000 ? 1L : 1000L;
-        var now     = DateTime.Now.ToString("o");
-        var conn    = db.Database.GetDbConnection();
-
-        using var insRec = conn.CreateCommand();
+        insRec.Transaction = insVal.Transaction = tx;
         // RETURNING Id (SQLite ≥3.35 и PG): id каждой записи получаем из самой вставки — без
         // допущения «новые id непрерывны» (на PG identity-последовательность делят все клиенты).
         insRec.CommandText =
@@ -1004,16 +1009,28 @@ public partial class ConstructorRepository(AppDbContext db)
         var rTitle   = AddParam(insRec, "@title",   System.Data.DbType.String);
         rCid.Value     = collectionId;
         rCreated.Value = now;
-        rAuthor.Value  = CurrentUser.DisplayName;
+        rAuthor.Value  = author;
 
-        using var insVal = conn.CreateCommand();
         insVal.CommandText = "INSERT INTO db_field_values (RecordId, FieldId, Value) VALUES (@rid, @fid, @val)";
-        var vRid = AddParam(insVal, "@rid", System.Data.DbType.Int64);
+        var vRid = AddParam(insVal, "@rid", recordIdType);
         var vFid = AddParam(insVal, "@fid", System.Data.DbType.Int32);
         var vVal = AddParam(insVal, "@val", System.Data.DbType.String);
 
+        return (rPos, rTitle, vRid, vFid, vVal);
+    }
+
+    private void WriteRowsBatched(int collectionId, List<int> fieldIds, ImportSchema schema,
+        IEnumerable<ImportRow> rows, CancellationToken ct, IProgress<long>? rowsWritten, int batchSize,
+        Action<IReadOnlyList<ImportRow>, IReadOnlyList<long>>? onBatch = null)
+    {
+        // Шаг Position: 1000 (есть куда вставлять строки между импортированными), но на
+        // многомиллионных объемах — 1: (idx+1)*1000 в int переполняется после ~2,1 млн строк.
+        var posStep = schema.RowCount > 2_000_000 ? 1L : 1000L;
+        var now     = DateTime.Now.ToString("o");
+        var conn    = db.Database.GetDbConnection();
+        var author  = CurrentUser.DisplayName;
+
         long written  = 0;
-        var  prepared = false;
         var  batch    = new List<ImportRow>(Math.Min(batchSize, 4096));
         var  newIds   = new List<long>(Math.Min(batchSize, 4096));
         using var e   = rows.GetEnumerator();
@@ -1031,9 +1048,11 @@ public partial class ConstructorRepository(AppDbContext db)
             using var tx = db.Database.CurrentTransaction is null ? db.Database.BeginTransaction() : null;
             var dbTx = db.Database.CurrentTransaction!.GetDbTransaction();
             var useBatch = conn.CanCreateBatch;   // PostgreSQL: пакет команд = один сетевой ход
-            insRec.Transaction = dbTx;
-            insVal.Transaction = dbTx;
-            if (!prepared && !useBatch) { insRec.Prepare(); insVal.Prepare(); prepared = true; }
+            using var insRec = conn.CreateCommand();
+            using var insVal = conn.CreateCommand();
+            var (rPos, rTitle, vRid, vFid, vVal) = ConfigureRecordInserts(
+                insRec, insVal, dbTx, collectionId, now, author, System.Data.DbType.Int64);
+            if (!useBatch) { insRec.Prepare(); insVal.Prepare(); }
 
             newIds.Clear();
             if (useBatch)
@@ -1131,25 +1150,7 @@ public partial class ConstructorRepository(AppDbContext db)
         var posStep = rowCount > 2_000_000 ? 1L : 1000L;
         var now     = DateTime.Now.ToString("o");
         var conn    = db.Database.GetDbConnection();
-
-        using var insRec = conn.CreateCommand();
-        insRec.CommandText =
-            "INSERT INTO db_records (CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, AllDay, Title) " +
-            "VALUES (@cid, @created, @created, @author, @author, @pos, 0, @title) RETURNING Id";
-        var rCid     = AddParam(insRec, "@cid",     System.Data.DbType.Int32);
-        var rCreated = AddParam(insRec, "@created", System.Data.DbType.String);
-        var rAuthor  = AddParam(insRec, "@author",  System.Data.DbType.String);
-        var rPos     = AddParam(insRec, "@pos",     System.Data.DbType.Int64);
-        var rTitle   = AddParam(insRec, "@title",   System.Data.DbType.String);
-        rCid.Value     = collectionId;
-        rCreated.Value = now;
-        rAuthor.Value  = CurrentUser.DisplayName;
-
-        using var insVal = conn.CreateCommand();
-        insVal.CommandText = "INSERT INTO db_field_values (RecordId, FieldId, Value) VALUES (@rid, @fid, @val)";
-        var vRid = AddParam(insVal, "@rid", System.Data.DbType.Int32);
-        var vFid = AddParam(insVal, "@fid", System.Data.DbType.Int32);
-        var vVal = AddParam(insVal, "@val", System.Data.DbType.String);
+        var author  = CurrentUser.DisplayName;
 
         // Id записи в модели — int (DbRecordEntity.Id), поэтому сужение из ExecuteScalar
         // безопасно; long тут только потому, что SQLite отдает INTEGER как Int64.
@@ -1157,7 +1158,6 @@ public partial class ConstructorRepository(AppDbContext db)
         var batch = new List<BulkRecordRow>(Math.Min(batchSize, 4096));
 
         long written  = 0;
-        var  prepared = false;
         using var e   = rows.GetEnumerator();
         var  more     = true;
 
@@ -1173,9 +1173,11 @@ public partial class ConstructorRepository(AppDbContext db)
             using var tx = db.Database.CurrentTransaction is null ? db.Database.BeginTransaction() : null;
             var dbTx = db.Database.CurrentTransaction!.GetDbTransaction();
             var useBatch = conn.CanCreateBatch;   // PostgreSQL: пакет команд = один сетевой ход
-            insRec.Transaction = dbTx;
-            insVal.Transaction = dbTx;
-            if (!prepared && !useBatch) { insRec.Prepare(); insVal.Prepare(); prepared = true; }
+            using var insRec = conn.CreateCommand();
+            using var insVal = conn.CreateCommand();
+            var (rPos, rTitle, vRid, vFid, vVal) = ConfigureRecordInserts(
+                insRec, insVal, dbTx, collectionId, now, author, System.Data.DbType.Int32);
+            if (!useBatch) { insRec.Prepare(); insVal.Prepare(); }
 
             var first = ids.Count;
             if (useBatch)
@@ -1284,8 +1286,9 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.DeleteCollection, collectionId);
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyBulkPerformancePragmas();
-        new ConstructorRepository(ctx) { ReferenceViewer = Permissions }
-            .DeleteCollectionData(collectionId, progress, collectionsTogether: collectionsTogether);
+        var repo = OpenStructureOperation(ctx);
+        repo.Demand(PermAction.DeleteCollection, collectionId);
+        repo.DeleteCollectionData(collectionId, progress, collectionsTogether: collectionsTogether);
         // Хвост журнала переносит закрытие контекста (AppDbContext.Dispose массового профиля).
     }
 
@@ -2085,7 +2088,8 @@ public partial class ConstructorRepository(AppDbContext db)
     {
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyBulkPerformancePragmas();
-        var repo  = new ConstructorRepository(ctx);
+        var repo  = OpenStructureOperation(ctx);
+        repo.Demand(PermAction.DuplicateCollection, srcCollectionId);
         var shell = repo.DuplicateCollectionCore(srcCollectionId, progress);
         repo.LogNow("duplicate", "collection", shell.Collection.Name, count: shell.SourceRecordCount);
         return shell.Collection.Id ?? 0;
@@ -3334,42 +3338,88 @@ public partial class ConstructorRepository(AppDbContext db)
     // Приводит десятичный разделитель всех значений числового поля к выбранному (канон хранения):
     // одиночная замена символа, цифры сохраняются; нечисловые значения не трогаются. Пишем сырым
     // ADO.NET пакетом в одной транзакции (значений может быть сотни тысяч) — как смена типа.
-    private void NormalizeNumberSeparatorValues(int fieldId, DecimalMark mark)
+    private void NormalizeNumberSeparatorValues(int fieldId, DecimalMark mark) =>
+        RewriteFieldValues(fieldId, value => NumberFormatValue.NormalizeStorage(value, mark));
+
+    // Не держим в памяти весь исходный столбец и его преобразованную копию.
+    // Курсор по индексу коллекции не меняется при обновлении значений. Читатель
+    // закрываем до каждого пакета записи, в том числе на PostgreSQL.
+    private void RewriteFieldValues(int fieldId, Func<string, string> convert)
     {
-        var rows = db.DbFieldValues.AsNoTracking()
-            .Where(v => v.FieldId == fieldId && v.Value != "")
-            .Select(v => new { v.RecordId, v.Value })
-            .ToList();
-
-        var updates = new List<(int RecordId, string Value)>();
-        foreach (var r in rows)
+        if (CollectionOfField(fieldId) is not int collection ||
+            !db.DbFieldValues.Any(v => v.FieldId == fieldId && v.Value != "")) return;
+        using var own = db.Database.CurrentTransaction is null ? db.Database.BeginTransaction() : null;
+        var connection = db.Database.GetDbConnection();
+        using var read = connection.CreateCommand();
+        using var update = connection.CreateCommand();
+        read.Transaction = update.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
+        read.CommandText = @"SELECT r.Position, r.Id, v.Value FROM db_records r
+            LEFT JOIN db_field_values v ON v.RecordId = r.Id AND v.FieldId = @field
+            WHERE r.CollectionId = @collection AND (r.Position, r.Id) > (@position, @id)
+            ORDER BY r.Position, r.Id LIMIT 2048";
+        AddParam(read, "@collection").Value = collection;
+        AddParam(read, "@field").Value = fieldId;
+        var position = AddParam(read, "@position");
+        var after = AddParam(read, "@id");
+        position.Value = int.MinValue;
+        after.Value = int.MinValue;
+        // На сервер передаем одну порцию одним запросом. У SQLite нет сетевого
+        // обмена на каждую команду, там повторно исполняем один подготовленный UPDATE.
+        var batch = db.IsPostgres;
+        update.CommandText = batch
+            ? @"UPDATE db_field_values AS v SET Value = x.new_value
+                FROM unnest(@id, @before, @value) AS x(record_id, old_value, new_value)
+                WHERE v.RecordId = x.record_id AND v.FieldId = @field AND v.Value = x.old_value"
+            : @"UPDATE db_field_values SET Value = @value
+                WHERE RecordId = @id AND FieldId = @field AND Value = @before";
+        AddParam(update, "@field").Value = fieldId;
+        var id = AddParam(update, "@id", batch ? null : System.Data.DbType.Int32);
+        var value = AddParam(update, "@value", batch ? null : System.Data.DbType.String);
+        var before = AddParam(update, "@before", batch ? null : System.Data.DbType.String);
+        if (!batch) update.Prepare();
+        const string changed = "Значение свойства изменилось во время преобразования.";
+        var changes = new List<(int Id, string Original, string Next)>();
+        while (true)
         {
-            var converted = NumberFormatValue.NormalizeStorage(r.Value, mark);
-            if (converted != r.Value) updates.Add((r.RecordId, converted));
-        }
-        if (updates.Count == 0) return;
-
-        var conn    = db.Database.GetDbConnection();
-        var wasOpen = conn.State == System.Data.ConnectionState.Open;
-        if (!wasOpen) conn.Open();
-        using (var tx  = conn.BeginTransaction())
-        using (var upd = conn.CreateCommand())
-        {
-            upd.Transaction = tx;
-            upd.CommandText = $"UPDATE db_field_values SET Value = @val WHERE RecordId = @rid AND FieldId = {fieldId}";
-            var pVal = AddParam(upd, "@val", System.Data.DbType.String);
-            var pRid = AddParam(upd, "@rid", System.Data.DbType.Int32);
-            upd.Prepare();
-
-            foreach (var (recordId, value) in updates)
+            changes.Clear();
+            var count = 0;
+            int lastPosition = 0, lastId = 0;
+            using (var reader = read.ExecuteReader())
             {
-                pVal.Value = value;
-                pRid.Value = recordId;
-                upd.ExecuteNonQuery();
+                while (reader.Read())
+                {
+                    count++;
+                    lastPosition = reader.GetInt32(0);
+                    lastId = reader.GetInt32(1);
+                    if (reader.IsDBNull(2)) continue;
+                    var original = reader.GetString(2);
+                    if (original.Length == 0) continue;
+                    var next = convert(original);
+                    if (next != original) changes.Add((lastId, original, next));
+                }
             }
-            tx.Commit();
+            if (batch && changes.Count != 0)
+            {
+                id.Value = changes.Select(row => row.Id).ToArray();
+                value.Value = changes.Select(row => row.Next).ToArray();
+                before.Value = changes.Select(row => row.Original).ToArray();
+                if (update.ExecuteNonQuery() != changes.Count) throw new DbUpdateConcurrencyException(changed);
+            }
+            else
+            {
+                foreach (var change in changes)
+                {
+                    id.Value = change.Id;
+                    before.Value = change.Original;
+                    value.Value = change.Next;
+                    if (update.ExecuteNonQuery() != 1) throw new DbUpdateConcurrencyException(changed);
+                }
+            }
+            if (count < 2048) break;
+            position.Value = lastPosition;
+            after.Value = lastId;
         }
-        if (!wasOpen) conn.Close();
+        own?.Commit();
     }
 
     // Записать значение авто-file ячейки напрямую (мимо SetFieldValue: без прав-повторов и без
@@ -3418,40 +3468,7 @@ public partial class ConstructorRepository(AppDbContext db)
         var fromDate = oldType == "date" && newType != "date";
         if (!toDate && !fromDate) return;
 
-        var rows = db.DbFieldValues.AsNoTracking()
-            .Where(v => v.FieldId == fieldId && v.Value != "")
-            .Select(v => new { v.RecordId, v.Value })
-            .ToList();
-
-        var updates = new List<(int RecordId, string Value)>();
-        foreach (var r in rows)
-        {
-            var converted = ConvertValueForType(r.Value, oldType, newType);
-            if (converted != r.Value) updates.Add((r.RecordId, converted));
-        }
-        if (updates.Count == 0) return;
-
-        var conn    = db.Database.GetDbConnection();
-        var wasOpen = conn.State == System.Data.ConnectionState.Open;
-        if (!wasOpen) conn.Open();
-        using (var tx  = conn.BeginTransaction())
-        using (var upd = conn.CreateCommand())
-        {
-            upd.Transaction = tx;
-            upd.CommandText = $"UPDATE db_field_values SET Value = @val WHERE RecordId = @rid AND FieldId = {fieldId}";
-            var pVal = AddParam(upd, "@val", System.Data.DbType.String);
-            var pRid = AddParam(upd, "@rid", System.Data.DbType.Int32);
-            upd.Prepare();
-
-            foreach (var (recordId, value) in updates)
-            {
-                pVal.Value = value;
-                pRid.Value = recordId;
-                upd.ExecuteNonQuery();
-            }
-            tx.Commit();
-        }
-        if (!wasOpen) conn.Close();
+        RewriteFieldValues(fieldId, value => ConvertValueForType(value, oldType, newType));
     }
 
     public DbField DuplicateField(int fieldId)
@@ -3539,6 +3556,10 @@ public partial class ConstructorRepository(AppDbContext db)
         if (fieldIds.Count == 0) return [];
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
+        var reader = OpenStructureOperation(ctx, write: false);
+        foreach (var collection in ctx.DbFields.AsNoTracking().Where(f => fieldIds.Contains(f.Id))
+                     .Select(f => f.CollectionId).Distinct().ToList())
+            reader.Demand(PermAction.ViewCollection, collection);
         var byField = ctx.DbFieldValues
             .Where(v => fieldIds.Contains(v.FieldId))
             .GroupBy(v => v.FieldId)
@@ -3555,7 +3576,7 @@ public partial class ConstructorRepository(AppDbContext db)
         // переносится в файл уже в фоне, после того как дубль виден (WalCheckpointer).
         ctx.ApplyBulkPerformancePragmas();
         ctx.DeferCheckpoint();
-        var repo = new ConstructorRepository(ctx);
+        var repo = OpenStructureOperation(ctx);
         // Владельца-коллекцию ищем через СВЕЖИЙ контекст: обертку зовут из фонового
         // потока, а общий контекст — только для UI-потока (сама Demand читает кеш).
         Demand(PermAction.DuplicateField, repo.CollectionOfField(fieldId));
@@ -3569,7 +3590,7 @@ public partial class ConstructorRepository(AppDbContext db)
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyBulkPerformancePragmas();
         ctx.DeferCheckpoint();   // перенос журнала — в фоне, см. DuplicateFieldIsolated
-        var repo = new ConstructorRepository(ctx);
+        var repo = OpenStructureOperation(ctx);
         // Лукап через свежий контекст — обертка работает в фоне (см. DuplicateFieldIsolated).
         Demand(PermAction.DeleteField, repo.CollectionOfField(fieldId));
         repo.DeleteFieldData(fieldId, progress);
@@ -3846,8 +3867,13 @@ public partial class ConstructorRepository(AppDbContext db)
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
         // Сырой читатель: на 10 млн id материализация EF стоила секунды сверх самого чтения индекса.
-        var conn = ctx.Database.GetDbConnection();
-        conn.Open();
+        return OpenStructureOperation(ctx, write: false).ReadRecordOrder(collectionId);
+    }
+
+    internal int[] ReadRecordOrder(int collectionId)
+    {
+        Demand(PermAction.ViewCollection, collectionId);
+        var conn = db.Database.GetDbConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT Id FROM db_records WHERE CollectionId = @c ORDER BY Position, Id";
         AddParam(cmd, "@c").Value = collectionId;
@@ -3912,7 +3938,9 @@ public partial class ConstructorRepository(AppDbContext db)
     /// точное число таблица уточняет в фоне (<see cref="CountRecordsAsync"/>), не задерживая первый кадр.</summary>
     public CollectionOpenSnapshot ReadOpenSnapshot(int collectionId, bool deferCount = false)
     {
-        var collection    = GetAllCollections().FirstOrDefault(c => c.Id == collectionId);
+        var fields = GetFields(collectionId);
+        var users = fields.Any(f => f.FieldType == "user") ? GetUserOptions() : null;
+        var collection    = GetCollection(collectionId);
         var recordDisplay = GetRecordDisplay(collectionId);
         var anyHidden     = recordDisplay.Any(kv => !kv.Value.Visible);
         if (deferCount)
@@ -3921,7 +3949,7 @@ public partial class ConstructorRepository(AppDbContext db)
             return new CollectionOpenSnapshot(
                 collection,
                 GetUiSettings(collectionId),
-                GetFields(collectionId),
+                fields,
                 GetSystemFieldNames(collectionId),
                 GetColumnOrder(collectionId),
                 GetColumnDisplay(collectionId),
@@ -3932,13 +3960,13 @@ public partial class ConstructorRepository(AppDbContext db)
                 GetRowStyles(collectionId),
                 estimate,
                 estimate,
-                CountIsEstimate: true);
+                CountIsEstimate: true, UserOptions: users);
         }
         var count = CountRecords(collectionId);
         return new CollectionOpenSnapshot(
             collection,
             GetUiSettings(collectionId),
-            GetFields(collectionId),
+            fields,
             GetSystemFieldNames(collectionId),
             GetColumnOrder(collectionId),
             GetColumnDisplay(collectionId),
@@ -3948,18 +3976,20 @@ public partial class ConstructorRepository(AppDbContext db)
             GetRowHeights(collectionId),
             GetRowStyles(collectionId),
             count,
-            anyHidden ? CountRecords(collectionId, excludeHidden: true) : count);
+            anyHidden ? CountRecords(collectionId, excludeHidden: true) : count, UserOptions: users);
     }
 
     /// <summary>То же в фоне на собственном контексте (общий контекст не потокобезопасен): UI-поток
     /// ждет один await вместо десятка обращений к файлу — на медленной сетевой папке это секунды.</summary>
     public Task<CollectionOpenSnapshot> ReadOpenSnapshotAsync(int collectionId, bool deferCount = false) =>
-        Task.Run(() =>
+        ReadOpenSnapshotAsync(collectionId, deferCount, CancellationToken.None);
+
+    internal Task<CollectionOpenSnapshot> ReadOpenSnapshotAsync(int collectionId, bool deferCount, CancellationToken ct) =>
+        StructureReadAsync(r =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
-            ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).ReadOpenSnapshot(collectionId, deferCount);
-        });
+            r.Demand(PermAction.ViewCollection, collectionId);
+            return r.ReadOpenSnapshot(collectionId, deferCount);
+        }, ct);
 
     public int CountRecords(int collectionId, bool excludeHidden = false) =>
         db.DbRecords.Count(r => r.CollectionId == collectionId
@@ -4606,7 +4636,7 @@ public partial class ConstructorRepository(AppDbContext db)
     {
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
-        var repo = new ConstructorRepository(ctx);
+        var repo = OpenStructureOperation(ctx);
         // Лукап через свежий контекст: обертку зовут из фонового потока, общий контекст —
         // только для UI-потока (Demand читает кеш, потокобезопасна).
         Demand(PermAction.DuplicateRecord, repo.CollectionOfRecord(recordId));
@@ -4620,7 +4650,7 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.CreateRecord, record.CollectionId);
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
-        var repo = new ConstructorRepository(ctx) { FileAutoPermissions = AutoFilePermissions };
+        var repo = OpenStructureOperation(ctx);
         if (afterRecordId is { } aid) return repo.AddRecordAfter(record, aid);
         record.Position = repo.AllocatePositions(record.CollectionId, null, 1).At(0);
         return repo.AddRecord(record);
@@ -4637,11 +4667,13 @@ public partial class ConstructorRepository(AppDbContext db)
     {
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
-        var repo = new ConstructorRepository(ctx) { ReferenceViewer = Permissions };
-        // Право проверяем по коллекции ПЕРВОЙ записи (мультивыделение таблицы всегда
-        // в одной коллекции); лукап — через свежий контекст (обертка работает в фоне).
-        if (recordIds.Count > 0)
-            Demand(PermAction.DeleteRecord, repo.CollectionOfRecord(recordIds[0]));
+        var repo = OpenStructureOperation(ctx);
+        foreach (var collection in ctx.DbRecords.AsNoTracking().Where(r => recordIds.Contains(r.Id))
+                     .Select(r => r.CollectionId).Distinct().ToList())
+        {
+            Demand(PermAction.DeleteRecord, collection);
+            repo.Demand(PermAction.DeleteRecord, collection);
+        }
         repo.DeleteRecordsData(recordIds, progress);
     }
 
@@ -4703,7 +4735,9 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.DuplicateRecord, collectionId);
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
-        return new ConstructorRepository(ctx).DuplicateRecordsData(collectionId, recordIds, progress);
+        var repo = OpenStructureOperation(ctx);
+        repo.Demand(PermAction.DuplicateRecord, collectionId);
+        return repo.DuplicateRecordsData(collectionId, recordIds, progress);
     }
 
     /// <summary>То же, что <see cref="DuplicateRecordsIsolated"/>, но возвращает СООТВЕТСТВИЕ
@@ -4721,7 +4755,8 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.DuplicateRecord, collectionId);
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
-        var repo = new ConstructorRepository(ctx);
+        var repo = OpenStructureOperation(ctx);
+        repo.Demand(PermAction.DuplicateRecord, collectionId);
         var ids  = recordIds.Distinct().ToList();
 
         // Порядок источников снимаем ДО дубля: сами выбранные записи он не двигает (сдвигается только
@@ -6661,7 +6696,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
     public (bool ColResize, bool RowResize, string ViewMode) GetUiSettings(int collectionId)
     {
-        var s = db.UiCollectionSettings.Find(collectionId);
+        var s = db.UiCollectionSettings.AsNoTracking().FirstOrDefault(item => item.CollectionId == collectionId);
         // Нет своей записи у коллекции → все три значения берем из настроек раздела
         // «Конструктор базы данных». Свои сохраненные (переключали вручную в меню коллекции)
         // имеют приоритет: настройка задает, с чего коллекция начинает, а не чем живет.
@@ -6708,7 +6743,7 @@ public partial class ConstructorRepository(AppDbContext db)
     // Подписи системных колонок «Название»/«Описание» (только заданные пользователем).
     // Ключ — TableRowVm.TitleKey; значение — отображаемое имя.
     public Dictionary<string, string> GetSystemFieldNames(int collectionId) =>
-        db.ColumnMeta
+        db.ColumnMeta.AsNoTracking()
           .Where(m => m.CollectionId == collectionId && m.DisplayName != null)
           .ToDictionary(m => m.Key, m => m.DisplayName!);
 
@@ -6754,7 +6789,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // Сохраненный порядок (key -> position); пусто, если в коллекции еще не двигали.
     public Dictionary<string, int> GetColumnOrder(int collectionId) =>
-        db.ColumnMeta
+        db.ColumnMeta.AsNoTracking()
           .Where(m => m.CollectionId == collectionId && m.Position != null)
           .ToDictionary(m => m.Key, m => m.Position!.Value);
 
@@ -6837,7 +6872,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// <summary>Ключ колонки → ручная ширина в DIP. Только заданные колонки: отсутствие
     /// ключа = ширина не задана (колонка получает стандартную).</summary>
     public Dictionary<string, double> GetColumnWidths(int collectionId) =>
-        db.ColumnMeta
+        db.ColumnMeta.AsNoTracking()
           .Where(m => m.CollectionId == collectionId && m.Width != null)
           .ToDictionary(m => m.Key, m => (double)m.Width!.Value);
 
@@ -6914,7 +6949,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // key → (Visible, Level). Только сохраненные строки; отсутствие ключа = (видима, 1).
     public Dictionary<string, (bool Visible, int Level)> GetColumnDisplay(int collectionId) =>
-        db.ColumnMeta
+        db.ColumnMeta.AsNoTracking()
           .Where(m => m.CollectionId == collectionId && m.Visible != null)
           .ToDictionary(m => m.Key, m => (m.Visible!.Value, m.Level ?? 1));
 
@@ -6947,7 +6982,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // recordId → (Visible, Level). Только сохраненные строки; отсутствие ключа = (видима, 1).
     public Dictionary<int, (bool Visible, int Level)> GetRecordDisplay(int collectionId) =>
-        db.RecordDisplay
+        db.RecordDisplay.AsNoTracking()
           .Where(d => d.CollectionId == collectionId)
           .ToDictionary(d => d.RecordId, d => (d.Visible, d.Level));
 
@@ -7146,30 +7181,32 @@ public partial class ConstructorRepository(AppDbContext db)
 
         var column = RowStyle.Column(aspect);
         var stamp  = RowStyle.StampColumn(aspect);
-        var conn   = db.Database.GetDbConnection();
+        var at = StyleStamps.Next();
 
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText =
-            $"INSERT INTO record_display (CollectionId, RecordId, Visible, Level, {column}, {stamp}) " +
-            "VALUES (@cid, @rid, @visible, @level, @val, @at) " +
-            $"ON CONFLICT (CollectionId, RecordId) DO UPDATE SET {column} = excluded.{column}, {stamp} = excluded.{stamp}";
-        var pCid = AddParam(cmd, "@cid", System.Data.DbType.Int32);
-        var pRid = AddParam(cmd, "@rid", System.Data.DbType.Int32);
-        // Visible/Level — дефолты сущности. Visible — ЧИСЛО 0/1, а не DbType.Boolean:
-        // bool-колонки в схемах ОБОИХ провайдеров хранятся как integer (BoolToZeroOneConverter,
-        // см. AppDbContext.OnModelCreating), и boolean-параметр на PostgreSQL падает уже на
-        // Prepare: 42804 «столбец visible имеет тип integer, а выражение — boolean».
-        var pVis = AddParam(cmd, "@visible", System.Data.DbType.Int32);
-        var pLvl = AddParam(cmd, "@level",   System.Data.DbType.Int32);
-        var pVal = AddParam(cmd, "@val",     System.Data.DbType.String);
-        var pAt  = AddParam(cmd, "@at",      System.Data.DbType.Int64);
-        pCid.Value = collectionId;
-        pVis.Value = 1;
-        pLvl.Value = 1;
-        pVal.Value = stored;
-        pAt.Value  = StyleStamps.Next();
+        RunBatched(recordIds.Count, batchSize, ct, cmd =>
+        {
+            cmd.CommandText =
+                $"INSERT INTO record_display (CollectionId, RecordId, Visible, Level, {column}, {stamp}) " +
+                "VALUES (@cid, @rid, @visible, @level, @val, @at) " +
+                $"ON CONFLICT (CollectionId, RecordId) DO UPDATE SET {column} = excluded.{column}, {stamp} = excluded.{stamp}";
+            var pCid = AddParam(cmd, "@cid", System.Data.DbType.Int32);
+            var pRid = AddParam(cmd, "@rid", System.Data.DbType.Int32);
+            // Visible/Level — дефолты сущности. Visible — ЧИСЛО 0/1, а не DbType.Boolean:
+            // bool-колонки в схемах ОБОИХ провайдеров хранятся как integer (BoolToZeroOneConverter,
+            // см. AppDbContext.OnModelCreating), и boolean-параметр на PostgreSQL падает уже на
+            // Prepare: 42804 «столбец visible имеет тип integer, а выражение — boolean».
+            var pVis = AddParam(cmd, "@visible", System.Data.DbType.Int32);
+            var pLvl = AddParam(cmd, "@level",   System.Data.DbType.Int32);
+            var pVal = AddParam(cmd, "@val",     System.Data.DbType.String);
+            var pAt  = AddParam(cmd, "@at",      System.Data.DbType.Int64);
+            pCid.Value = collectionId;
+            pVis.Value = 1;
+            pLvl.Value = 1;
+            pVal.Value = stored;
+            pAt.Value  = at;
 
-        RunBatched(cmd, recordIds.Count, batchSize, ct, i => pRid.Value = recordIds[i]);
+            return i => pRid.Value = recordIds[i];
+        });
     }
 
     /// <summary>Массовое оформление ячеек — то же, что <see cref="BulkSetRowStyle"/>, но по
@@ -7182,47 +7219,50 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.EditRecord, collectionId);
 
         var column = RowStyle.Column(aspect);
-        var conn   = db.Database.GetDbConnection();
 
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText =
-            $"INSERT INTO cell_style (CollectionId, RecordId, Key, {column}) " +
-            "VALUES (@cid, @rid, @key, @val) " +
-            $"ON CONFLICT (CollectionId, RecordId, Key) DO UPDATE SET {column} = excluded.{column}";
-        var pCid = AddParam(cmd, "@cid", System.Data.DbType.Int32);
-        var pRid = AddParam(cmd, "@rid", System.Data.DbType.Int32);
-        var pKey = AddParam(cmd, "@key", System.Data.DbType.String);
-        var pVal = AddParam(cmd, "@val", System.Data.DbType.String);
-        pCid.Value = collectionId;
-        pVal.Value = stored;
-
-        RunBatched(cmd, cells.Count, batchSize, ct, i =>
+        RunBatched(cells.Count, batchSize, ct, cmd =>
         {
-            pRid.Value = cells[i].RecordId;
-            pKey.Value = cells[i].Key;
+            cmd.CommandText =
+                $"INSERT INTO cell_style (CollectionId, RecordId, Key, {column}) " +
+                "VALUES (@cid, @rid, @key, @val) " +
+                $"ON CONFLICT (CollectionId, RecordId, Key) DO UPDATE SET {column} = excluded.{column}";
+            var pCid = AddParam(cmd, "@cid", System.Data.DbType.Int32);
+            var pRid = AddParam(cmd, "@rid", System.Data.DbType.Int32);
+            var pKey = AddParam(cmd, "@key", System.Data.DbType.String);
+            var pVal = AddParam(cmd, "@val", System.Data.DbType.String);
+            pCid.Value = collectionId;
+            pVal.Value = stored;
+
+            return i =>
+            {
+                pRid.Value = cells[i].RecordId;
+                pKey.Value = cells[i].Key;
+            };
         });
     }
 
     // Пакетный прогон подготовленной команды: пакет = транзакция (WAL не разрастается на весь
-    // объем, отмена срабатывает между пакетами), Prepare один раз на все пакеты.
+    // объем, отмена срабатывает между пакетами). Команда живет до конца пакета.
     // На PostgreSQL строки внутри транзакции уходят пачками DbBatch (см. NetBatcher):
     // поштучный ExecuteNonQuery — это сетевой ход на каждую строку.
-    private void RunBatched(DbCommand cmd, int count, int batchSize, CancellationToken ct,
-                            Action<int> bind)
+    private void RunBatched(int count, int batchSize, CancellationToken ct,
+                            Func<DbCommand, Action<int>> configure)
     {
-        var useBatch = db.Database.GetDbConnection().CanCreateBatch;
-        var prepared = false;
+        var conn = db.Database.GetDbConnection();
+        var useBatch = conn.CanCreateBatch;
         for (var start = 0; start < count; start += batchSize)
         {
             ct.ThrowIfCancellationRequested();
 
             using var tx = db.Database.BeginTransaction();
             var dbTx = tx.GetDbTransaction();
+            using var cmd = conn.CreateCommand();
+            var bind = configure(cmd);
             var end  = Math.Min(start + batchSize, count);
 
             if (useBatch)
             {
-                using var net = new NetBatcher(db.Database.GetDbConnection(), dbTx);
+                using var net = new NetBatcher(conn, dbTx);
                 for (var i = start; i < end; i++)
                 {
                     bind(i);
@@ -7233,7 +7273,7 @@ public partial class ConstructorRepository(AppDbContext db)
             else
             {
                 cmd.Transaction = dbTx;
-                if (!prepared) { cmd.Prepare(); prepared = true; }
+                cmd.Prepare();
                 for (var i = start; i < end; i++)
                 {
                     bind(i);
@@ -7569,9 +7609,18 @@ public partial class ConstructorRepository(AppDbContext db)
     }
 
     public Dictionary<int, int> GetRowHeights(int collectionId) =>
-        db.UiRowHeights
+        db.UiRowHeights.AsNoTracking()
           .Where(h => h.CollectionId == collectionId)
           .ToDictionary(h => h.RecordId, h => h.Height);
+
+    internal void SaveRowHeight(int collectionId, int recordId, int height) =>
+        db.Database.ExecuteSqlInterpolated($@"INSERT INTO ui_row_heights (CollectionId, RecordId, Height)
+            SELECT {collectionId}, {recordId}, {height}
+            WHERE EXISTS (SELECT 1 FROM db_records WHERE CollectionId = {collectionId} AND Id = {recordId})
+            ON CONFLICT(CollectionId, RecordId) DO UPDATE SET Height = excluded.Height");
+
+    internal void ClearRowHeights(int collectionId) =>
+        db.UiRowHeights.Where(h => h.CollectionId == collectionId).ExecuteDelete();
 
     public void SaveRowHeights(int collectionId, Dictionary<int, int> heights)
     {

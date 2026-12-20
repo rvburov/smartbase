@@ -12,6 +12,74 @@ namespace SmartBase.Tests.Integration;
 /// </summary>
 public sealed class PermissionServiceTests
 {
+    [Fact]
+    public async Task Isolated_admin_reads_a_consistent_table_and_changes_only_selected_bit()
+    {
+        using var db = new TempDatabase();
+        var cid = SampleData.AddCollection(db.Constructor).Id!.Value;
+        var user = new DbUserEntity { UserKey = "demo@localhost", DisplayName = "Пример", IsApproved = true };
+        db.Context.DbUsers.Add(user);
+        db.Context.SaveChanges();
+        db.Permissions.SetMask(user.Id, null, (int)PermAction.ViewCollection);
+        var old = await db.Permissions.RunIsolatedAsync(db.LinkId, p => p.ReadUserTable());
+        Assert.Equal((int)PermAction.ViewCollection, old.Value.Mask(user.Id, cid));
+        db.Permissions.SetMask(user.Id, null, (int)PermAction.CreateRecord);
+        var changed = await db.Permissions.RunIsolatedAsync(db.LinkId, p =>
+        {
+            p.SetRight(user.Id, cid, PermAction.EditRecord, true);
+            return p.ReadUserTable();
+        }, write: true);
+        Assert.True(changed.Apply(true));
+        Assert.False(old.Apply(false));
+        Assert.Equal((int)(PermAction.CreateRecord | PermAction.EditRecord), changed.Value.Mask(user.Id, cid));
+        Assert.Equal((int)PermAction.CreateRecord, changed.Value.Mask(user.Id, null));
+        Assert.Equal(changed.Value.Mask(user.Id, cid), db.Permissions.GetMask(user.Id, cid));
+    }
+
+    [Fact]
+    public async Task Isolated_admin_rechecks_role_and_file_before_write()
+    {
+        using var db = new TempDatabase();
+        var id = db.LinkId;
+        await Assert.ThrowsAsync<IOException>(() => db.Permissions.RunIsolatedAsync(id ^ 1, p =>
+            { p.SetChangeLogRetention(true, 2); return true; }, write: true));
+        var me = db.Context.DbUsers.Single(u => u.UserKey == CurrentUser.Key);
+        me.IsAdmin = false;
+        db.Context.SaveChanges();
+        Assert.True(db.Permissions.IsAdmin);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.Permissions.RunIsolatedAsync(id, p =>
+            { p.SetChangeLogRetention(true, 2); return true; }, write: true));
+        db.Permissions.Reload(false);
+        Assert.False(db.Permissions.RetentionEnabled);
+    }
+
+    [Fact]
+    public async Task Delayed_remote_snapshot_cannot_restore_access_after_local_revocation()
+    {
+        using var db = new TempDatabase();
+        var rights = db.Permissions;
+        var id = db.LinkId;
+        var changed = 0;
+        rights.Changed += (_, _) => changed++;
+        var old = await Task.Run(() => rights.ReadRemoteSqliteUpdate(id));
+        Demote(db, admin: false, approved: false);
+        old();
+        Assert.False(rights.AccessGranted);
+        Assert.Equal(0, changed);
+        var denied = await Task.Run(() => rights.ReadRemoteSqliteUpdate(id));
+        var me = db.Context.DbUsers.Single(u => u.UserKey == CurrentUser.Key);
+        me.IsApproved = true;
+        db.Context.SaveChanges();
+        var grant = await Task.Run(() => rights.ReadRemoteSqliteUpdate(id));
+        Assert.False(rights.AccessGranted);
+        grant();
+        denied();
+        Assert.True(rights.AccessGranted);
+        Assert.False(rights.IsAdmin);
+        Assert.Equal(1, changed);
+        Assert.Throws<IOException>(() => rights.ReadRemoteSqliteUpdate(id ^ 1));
+    }
+
     // Понижает текущего пользователя до заданной роли и перечитывает снапшот прав.
     private static void Demote(TempDatabase db, bool admin, bool approved)
     {

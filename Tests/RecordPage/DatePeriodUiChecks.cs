@@ -330,7 +330,7 @@ internal static class DatePeriodUiChecks
             renamed.Name = "Переименованный период";
             repository.UpdateField(renamed);
             table.RebuildColumn(automaticKey);
-            Pump();
+            Await(table.ColumnUpdate, "не загрузилось новое название периода");
             Expect(ReferenceEquals(unchangedRows, grid.Rows) && CachedPeriod("21600"),
                 "переименование периода сохраняет теплые страницы и правильное значение");
             var sourceChanged = repository.GetFields(collection).Single(property => property.Id == end);
@@ -443,10 +443,12 @@ internal static class DatePeriodUiChecks
 
         repository.SaveColumnDisplay(collection, [(key, false, 1)]);
         table.ReloadColumns();
-        Pump();
-        expect(grid.Surface.Columns.IndexOf(key) < 0, "колонка периода скрыта перед проверкой пустого отбора");
+        // Пока раскладка читается в фоне, приходит внешняя правка. Скрытие
+        // колонки должно сохранить уже запрошенный пересчет пустого отбора.
         repository.SetFieldValue(second, dates, "2026-10-28T07:00/2026-10-28T09:00");
         table.RefreshRecordRow(second);
+        Await(table.ColumnUpdate, "не завершилось скрытие колонки периода");
+        expect(grid.Surface.Columns.IndexOf(key) < 0, "колонка периода скрыта при проверке пустого отбора");
         Wait(() => HasIds(second), "из пустого вида не появилось новое совпадение после внешней правки");
         expect(HasIds(second), "внешняя правка возвращает ранее невидимую запись даже при скрытой колонке периода");
         repository.SetFieldValue(second, dates, "2026-10-28T07:00/2026-10-28T08:00");
@@ -468,7 +470,8 @@ internal static class DatePeriodUiChecks
         expect(HasIds(second, first), "сортировка ставит часовой диапазон перед двухчасовым");
         repository.SaveColumnDisplay(collection, [(key, true, 1)]);
         table.ReloadColumns();
-        Pump();
+        Await(table.ColumnUpdate, "не завершился показ колонки периода");
+        expect(grid.Surface.Columns.IndexOf(key) >= 0, "колонка периода снова видна");
         grid.ScrollToCell(0, key);
         Wait(() => grid.Rows?.FindCachedByRecordId(first) is not null
             && grid.Rows.FindCachedByRecordId(second) is not null, "строки сортировки не загрузились");

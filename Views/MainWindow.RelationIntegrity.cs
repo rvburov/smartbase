@@ -1,3 +1,4 @@
+using SmartBase.Database.Repositories;
 using Avalonia.Threading;
 using SmartBase.Core.Models;
 using SmartBase.Database;
@@ -10,6 +11,7 @@ public partial class MainWindow
     private readonly Dictionary<int, string> _integrityNotices = [];
     private CancellationTokenSource _integrityCancellation = new();
     private DispatcherTimer? _integrityTimer;
+    private readonly RelationMountDelay _integrityMountDelay = new();
     private bool _integrityRunning;
     private bool _integrityClosed;
     private bool _integrityPending;
@@ -38,17 +40,23 @@ public partial class MainWindow
         _integrityCancellation.Cancel();
         _integrityCancellation = new();
         _integrityPending = true;
-        _integrityTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _integrityTimer.Tick -= RunRelationIntegrityChecks;
-        _integrityTimer.Tick += RunRelationIntegrityChecks;
-        _integrityTimer.Stop();
-        _integrityTimer.Start();
+        if (_integrityTimer is null)
+        {
+            _integrityTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _integrityTimer.Tick += RunRelationIntegrityChecks;
+        }
+        if (!_integrityRunning && !_integrityTimer.IsEnabled) _integrityTimer.Start();
     }
 
     private async void RunRelationIntegrityChecks(object? sender, EventArgs args)
     {
         _integrityTimer?.Stop();
         if (_integrityClosed || _integrityRunning || !_integrityPending) return;
+        if (_integrityMountDelay.Wait(MountsInProgress(), Environment.TickCount64))
+        {
+            _integrityTimer?.Start();
+            return;
+        }
         _integrityPending = false;
         _integrityRunning = true;
         var token = _integrityCancellation.Token;
@@ -56,11 +64,13 @@ public partial class MainWindow
         var mounted = _integrityMounted.ToArray();
         try
         {
+            var scan = ConstructorRepository.CaptureStartupIntegrityScan();
             foreach (var manager in mounted)
             {
                 token.ThrowIfCancellationRequested();
-                var report = await manager.Constructor.ScanRelationIntegrityAsync(ct: token);
+                var report = await scan(manager.Constructor, token);
                 if (_integrityClosed || token.IsCancellationRequested) return;
+                if (report is null) { _integrityNotices.Remove(manager.DbId); continue; }
                 if (report.Status != RelationIntegrityStatus.Completed) continue;
                 if (report.ConfirmedIssues == 0 && report.UnverifiedIssues == 0)
                 {

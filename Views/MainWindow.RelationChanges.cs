@@ -12,6 +12,8 @@ public partial class MainWindow
     private HashSet<DatabaseManager> _relationMounted = [];
     private DispatcherTimer? _relationChangesTimer;
     private bool _relationChangesRunning;
+    private bool _relationRefreshAll;
+    private readonly RelationMountDelay _relationMountDelay = new();
     private bool _relationChangesClosed;
     private string? _relationFailureFingerprint;
 
@@ -43,36 +45,58 @@ public partial class MainWindow
                 RecordId = previous.RecordId == change.RecordId ? change.RecordId : null,
             };
         _relationChanges[key] = change;
-        _relationChangesTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        _relationChangesTimer.Tick -= FlushRelationChanges;
-        _relationChangesTimer.Tick += FlushRelationChanges;
-        _relationChangesTimer.Stop();
-        _relationChangesTimer.Start();
+        _relationChangesTimer?.Stop();
+        ScheduleRelationChanges();
     }
+
+    private void ScheduleRelationChanges()
+    {
+        if (_relationChangesRunning) return;
+        if (_relationChangesTimer is null)
+        {
+            _relationChangesTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            _relationChangesTimer.Tick += FlushRelationChanges;
+        }
+        if (!_relationChangesTimer.IsEnabled) _relationChangesTimer.Start();
+    }
+
+    private bool MountsInProgress() =>
+        _mountQueue.Pending().Any(s => s.State != MountQueue.ItemState.Failed);
 
     // У поллера нет надежных id измененных свойств; возвращение базы также могло пропустить
     // несколько правок. Проверяем правила всех открытых источников, сохраняя недоступные цели.
-    private void QueueAllRelationRefreshes()
+    private void QueueAllRelationRefreshes(bool mountsOnly = false)
     {
         if (_relationChangesClosed) return;
-        FileAutoMountsChanged();
         var mounted = _workspace.Mounted.Where(m => m.Permissions.AccessGranted).ToArray();
-        if (!_relationMounted.SetEquals(mounted))
+        if (_relationMounted.SetEquals(mounted))
         {
+            if (mountsOnly) return;
+        }
+        else
+        {
+            FileAutoMountsChanged();
             // Отключение/смена допуска отменяет работу, захватившую прежние подключения.
             _relationChangesCancellation.Cancel();
             _relationChangesCancellation = new();
             _relationMounted = mounted.ToHashSet();
         }
-        // Нулевой id означает полную проверку правил и обновление вычислений/подписей.
-        // Он нужен и тогда, когда auto-полей нет вообще: lookup и ручные связи тоже меняются.
-        foreach (var manager in mounted) QueueRelationChange(new(manager.Path, RelationDbResolver.DbIdFor(manager.Constructor), 0));
+        // Один проход на все базы, включая вычисляемые и ручные связи.
+        _relationRefreshAll = true;
+        ScheduleRelationChanges();
     }
 
     private async void FlushRelationChanges(object? sender, EventArgs args)
     {
         _relationChangesTimer?.Stop();
-        if (_relationChangesClosed || _relationChangesRunning || _relationChanges.Count == 0) return;
+        if (_relationChangesClosed || _relationChangesRunning || !_relationRefreshAll && _relationChanges.Count == 0) return;
+        if (_relationMountDelay.Wait(_relationChanges.Count == 0 && MountsInProgress(), Environment.TickCount64))
+        {
+            _relationChangesTimer?.Start();
+            return;
+        }
+        var refreshAll = _relationRefreshAll;
+        _relationRefreshAll = false;
         _relationChangesRunning = true;
         var changes = _relationChanges.Values.ToArray();
         _relationChanges.Clear();
@@ -81,7 +105,7 @@ public partial class MainWindow
             // Только адреса и права. Даже граф конфигов строится в фоне на своих подключениях.
             var mounted = _workspace.Mounted.Where(m => m.Permissions.AccessGranted).ToArray();
             var work = ConstructorRepository.CaptureAutoRefreshGraph(mounted.Select(m => m.Constructor).ToArray(),
-                changes, refreshAll: changes.Any(c => c.CollectionId == 0));
+                changes, refreshAll: refreshAll || changes.Any(c => c.CollectionId == 0), mountedOnly: true);
             var token = _relationChangesCancellation.Token;
             var results = await Task.Run(() => work(token));
             if (!_relationChangesClosed && !token.IsCancellationRequested)
@@ -98,15 +122,15 @@ public partial class MainWindow
                 }
                 else if (failures.Length == 0 && results.Any(r => r.Applied)) _relationFailureFingerprint = null;
             }
-            if (!_relationChangesClosed)
+            if (!_relationChangesClosed && !token.IsCancellationRequested)
             {
                 // Ребра поменял только подбор, который что-то записал; без этого блоку ссылок
                 // перечитывать нечего — иначе он читался бы после каждой паузы в наборе.
-                var links = results.Any(r => r.Applied);
-                foreach (var dbId in mounted.Select(m => m.DbId))
-                    ApplyLocalChanges(dbId, structural: false, ChangeBus.Now(), links);
+                var links = results.Any(r => r.Applied && r.Changed > 0);
+                RefreshRelationViews(mounted, structural: false, links);
             }
         }
+        catch (OperationCanceledException) when (_relationChangesClosed || _relationRefreshAll) { }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Serilog.Log.Warning(ex, "Не удалось запланировать фоновый подбор связей");
@@ -114,7 +138,42 @@ public partial class MainWindow
         finally
         {
             _relationChangesRunning = false;
-            if (!_relationChangesClosed && _relationChanges.Count > 0) _relationChangesTimer?.Start();
+            if (!_relationChangesClosed && (_relationRefreshAll || _relationChanges.Count > 0)) ScheduleRelationChanges();
         }
+    }
+
+    // Общим разделам достаточно одной отметки, остальным нужны только показанные базы.
+    private void RefreshRelationViews(IReadOnlyList<DatabaseManager> mounted, bool structural, bool links = true)
+    {
+        if (mounted.Count == 0) return;
+        var stamp = ChangeBus.Now();
+        var ids = new HashSet<int>();
+        bool backlinks = links && _recordPanelLogicalOpen;
+        foreach (var manager in mounted)
+        {
+            if (manager.DbId == _currentConstructorDbId || _recordPanelLogicalOpen && RecordPanel.Shows(manager.Constructor))
+                ids.Add(manager.DbId);
+            if (backlinks && RecordPanel.BacklinksWatch(manager.Constructor))
+            {
+                ids.Add(manager.DbId);
+                backlinks = false;
+            }
+        }
+        if (ids.Count == 0) ids.Add(mounted[0].DbId);
+        foreach (var id in ids) ApplyLocalChanges(id, structural, stamp, links);
+    }
+}
+
+// Медленный сетевой путь не должен надолго задержать обновление доступных баз.
+internal sealed class RelationMountDelay
+{
+    private long? _since;
+
+    public bool Wait(bool mounting, long now)
+    {
+        _since ??= now;
+        if (mounting && now - _since.Value < 5000) return true;
+        _since = null;
+        return false;
     }
 }

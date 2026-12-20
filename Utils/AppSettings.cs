@@ -65,7 +65,12 @@ public static class AppSettings
     private static ISettingsDatabase? _store;
 
     /// <summary>Подключить хранилище настроек (app.db). Вызывается на старте после открытия app.db.</summary>
-    public static void AttachStore(ISettingsDatabase store) => _store = store;
+    public static void AttachStore(ISettingsDatabase store)
+    {
+        var view = ConstructorViewOrDefault(store.Get(KeyConstructorView));
+        _store = store;
+        _constructorView = view;
+    }
 
     // ── Масштаб ───────────────────────────────────────────────────────────────
 
@@ -432,16 +437,21 @@ public static class AppSettings
     // сохранен свой режим (переключали вручную), он имеет приоритет над этим значением.
     public const string ConstructorViewDefault = "table";
 
-    public static string LoadConstructorView()
-    {
-        var v = _store?.Get(KeyConstructorView);
-        return v is "table" or "list" ? v : ConstructorViewDefault;
-    }
+    // Фоновое открытие коллекций не может использовать общий контекст app.db
+    // одновременно с окном. Публикуем вид при подключении профиля и после удачной записи.
+    private static volatile string _constructorView = ConstructorViewDefault;
+
+    private static string ConstructorViewOrDefault(string? value) =>
+        value is "table" or "list" ? value : ConstructorViewDefault;
+
+    public static string LoadConstructorView() => _constructorView;
 
     public static void SaveConstructorView(string mode)
     {
-        if (mode == ConstructorViewDefault) _store?.Remove(KeyConstructorView);
-        else                                _store?.Set(KeyConstructorView, mode);
+        if (_store is not { } store) return;
+        if (mode == ConstructorViewDefault) store.Remove(KeyConstructorView);
+        else                                store.Set(KeyConstructorView, mode);
+        _constructorView = ConstructorViewOrDefault(mode);
     }
 
     // ── Раздел «Настройки → Конструктор базы данных» ─────────────────────────────

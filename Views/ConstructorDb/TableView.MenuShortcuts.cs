@@ -180,7 +180,7 @@ public partial class TableView
         if (TargetColumnKey() is not { } key) return false;
         if (!CanMoveColumn(key, left)) return false;
 
-        MoveColumn(key, left);
+        _ = MoveColumn(key, left);
         return true;
     }
 

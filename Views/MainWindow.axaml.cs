@@ -22,6 +22,7 @@ using SmartBase.Settings;
 using SmartBase.Utils;
 using SmartBase.Core.Models;
 using SmartBase.ViewModels;
+using SmartBase.ViewModels.ConstructorDb;
 
 namespace SmartBase.Views;
 
@@ -91,7 +92,7 @@ public partial class MainWindow : Window
         // Резервное копирование по расписанию (раздел «Настройки → Резервное копирование»).
         _backup      = new BackupService(workspace.Registry);
         // Резолвер чужих баз для межбазовых связей (тип «relation» с TargetDbId>0).
-        RelationDbResolver.Configure(workspace);
+        RelationDbResolver.Configure(workspace, mountedOnly: true);
         ConfigureRelationChanges();
         ConfigureRelationBases();
         ConfigureFileAutoChanges();
@@ -107,6 +108,9 @@ public partial class MainWindow : Window
         // Ошибки записи на пользовательских действиях (правка ячейки, CRUD): «занята» —
         // карточка + сигнал монитору (на сетевой базе BUSY бывает признаком мертвых хендлов
         // после перезагрузки сервера), «недоступна» — карточка + сигнал монитору. См. Utils/DbErrors.
+        SharedCellEdits.RecoveryChanged += RefreshDraftButton;
+        SharedDraftsButton.Click += async (_, _) => await new SharedDraftsDialog(_workspace).ShowDialog(this);
+        RefreshDraftButton();
         DbErrors.Notify        = Notify;
         DbErrors.ReportFailure = _health.ReportFailureByPath;
         DbErrors.ReportBusy    = _health.ReportBusyByPath;
@@ -154,15 +158,17 @@ public partial class MainWindow : Window
                 // Список БД в настройках живет теми же процентами/временем, что и сайдбар.
                 _settingsView?.UpdateQueueStatus(dbId, st.Text, failed);
             }
-            if (stateChanged) _settingsView?.RefreshDatabases();
+            if (stateChanged && _settingsView is not null) RequestSettingsRefresh();
         });
         _mountQueue.Completed += (dbId, manager) => Dispatcher.UIThread.Post(() =>
         {
             // Базу отключили в настройках, пока она монтировалась, — запись из реестра
             // уже удалена: тихо размонтируем, чтобы не осталось «призрака».
-            if (manager is not null && _workspace.Registry.GetAll().All(d => d.Id != dbId))
+            if (_relationBaseClosed || manager is not null && _workspace.Get(dbId) != manager) return;
+            var entry = _workspace.Registry.Find(dbId);
+            if (manager is not null && entry is null)
             {
-                _workspace.Unmount(dbId);
+                ReleaseInBackground(dbId);
                 return;
             }
             var returned = false;
@@ -170,7 +176,6 @@ public partial class MainWindow : Window
             {
                 // Не смонтировалась (нет сети/файла) — отдаем монитору под фоновые ретраи:
                 // сервер включится — база подключится сама, без действий пользователя.
-                var entry = _workspace.Registry.GetAll().FirstOrDefault(d => d.Id == dbId);
                 if (entry is not null)
                     _health.TrackFailed(entry, _mountQueue.StatusOf(dbId)?.Reason ?? "не удалось подключиться");
             }
@@ -179,7 +184,7 @@ public partial class MainWindow : Window
                 _health.Forget(dbId);   // база живая — ретраи и счетчики ей больше не нужны
                 returned = _lostDbIds.Remove(dbId);
             }
-            SyncMountedToUi();   // узел «оживает»: календарь/задачи подхватывают данные
+            RequestMountRefresh();
             // Вернувшаяся база: вместо всплывашки — надпись «снова доступна» под именем базы
             // в сайдбарах и в «Управление базой данных» (там же, где висело «недоступна…»).
             if (returned) ShowReturnedDbStatus(dbId);
@@ -197,7 +202,13 @@ public partial class MainWindow : Window
 
         // Чужие правки из другой копии приложения → обновить затронутые части UI.
         _changes.RemoteChanges += (dbId, rows) =>
-            Dispatcher.UIThread.Post(() => OnRemoteChanges(dbId, rows));
+        {
+            if (_workspace.Get(dbId) is not { } db) return;
+            Action? update = null;
+            if (rows.Any(c => c.TargetType == "user"))
+                update = db.Permissions.ReadRemoteUpdate(db.Constructor.MountedBaseId);
+            Dispatcher.UIThread.Post(() => OnRemoteChanges(db, rows, update));
+        };
         // Свои коммиты из любого места процесса (разделы, панель записи, окна расширений,
         // фоновые операции) → обновить те части UI, что читали данные раньше (см. FlushLocalChanges).
         ChangeBus.Committed += OnLocalCommit;
@@ -316,7 +327,8 @@ public partial class MainWindow : Window
         // Если центральный блок был скрыт (свернут из записи) — снова показываем его.
         ConstructorSidebar.CollectionSelected += (_, sel) =>
         {
-            var db = _workspace.Get(sel.DbId) ?? _workspace.Default;
+            // Отложенный выбор исчезнувшей базы не должен открыть совпавший номер в основной.
+            if (_workspace.Get(sel.DbId) is not { } db) return;
             _currentConstructorDbId = db.DbId;
             ConstructorModule.OpenFrom(db.Constructor, sel.Id);
             if (!_collectionOpen)
@@ -390,12 +402,8 @@ public partial class MainWindow : Window
             {
                 // Переоткрываем ИМЕННО ту запись и в ТОЙ базе, что была открыта (межбазовую — в ее
                 // БД); если открывать нечего — первая запись текущей коллекции (DbId=0).
-                var last = _lastOpened
-                           ?? (FirstRecordIdOfCurrentCollection() is int f
-                               ? (DbId: 0, RecordId: f)
-                               : ((int DbId, int RecordId)?)null);
-                if (last is { } l) OpenRecordPanel(l.DbId, l.RecordId);
-                else ConstructorModule.SetRecordPanelOpen(false); // нечего открывать → откат
+                if (_lastOpened is { } l) OpenRecordPanel(l.DbId, l.RecordId);
+                else OpenRecordPanelCore(0, null);
             }
             else CloseRecordPanel();
         };
@@ -440,7 +448,7 @@ public partial class MainWindow : Window
         // автопроверка обновления держит флаг _updateChecked.
         Opened += async (_, _) =>
         {
-            // Остальные БД реестра — в фоновую очередь (мелкие первыми): окно уже показано,
+            // Остальные БД реестра — в фоновую очередь. Окно уже показано,
             // пользователь работает с дефолтной базой, остальные оживают по мере готовности.
             // Затем — монитор доступности (пропажа сервера/файла) и синхронизация чужих правок.
             StartBackgroundMounts();
@@ -488,11 +496,13 @@ public partial class MainWindow : Window
             if (e.CloseReason != WindowCloseReason.WindowClosing) return;
 
             if (_closeConfirmed) return;
+            if (_confirmingClose) { e.Cancel = true; return; }
             var busy = _mountQueue.Pending().FirstOrDefault(p => p.State == MountQueue.ItemState.Mounting);
-            if (busy is null) return;
+            if (busy is null && !SmartBase.ViewModels.ConstructorDb.SharedCellEdits.HasDrafts) return;
 
             e.Cancel = true;
-            var ok = await new ConfirmDialog(
+            if (!await ConfirmDraftsAsync()) return;
+            var ok = busy is null || await new ConfirmDialog(
                 $"База данных «{busy.Name}» сейчас обновляется ({busy.Text}). " +
                 "Можно выйти: прогресс сохранен, обновление продолжится с этого места " +
                 "при следующем запуске.", "Выйти")
@@ -513,6 +523,7 @@ public partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            SharedCellEdits.RecoveryChanged -= RefreshDraftButton;
             ChangeBus.Committed -= OnLocalCommit;   // событие статическое — не держать окно
             _localFlushTimer?.Stop();
             _changes.Dispose();
@@ -541,6 +552,27 @@ public partial class MainWindow : Window
 
     // Выход уже подтвержден диалогом «база обновляется» — повторно не спрашиваем.
     private bool _closeConfirmed;
+    private bool _confirmingClose;
+
+    private void RefreshDraftButton()
+    {
+        var count = SharedCellEdits.VisibleDrafts().Length;
+        SharedDraftsButton.IsVisible = count > 0;
+        SharedDraftsButton.Content = $"Несохраненные правки ({count})";
+    }
+
+    internal async Task<bool> ConfirmDraftsAsync()
+    {
+        if (_confirmingClose) return false;
+        if (!SmartBase.ViewModels.ConstructorDb.SharedCellEdits.HasDrafts) return true;
+        _confirmingClose = true;
+        try
+        {
+            if (!IsVisible) ShowFromTray();
+            return await SmartBase.ViewModels.ConstructorDb.SharedCellEdits.ConfirmExitAsync(this);
+        }
+        finally { _confirmingClose = false; }
+    }
 
     // Масштаб всего интерфейса: LayoutTransform на корне — содержимое перекомпоновывается в
     // логических пикселях и заполняет окно. 100 % → без трансформации (быстрый общий путь).
@@ -566,23 +598,15 @@ public partial class MainWindow : Window
         TransientPopups.CloseAll();
     }
 
-    // Поставить в фоновую очередь все БД реестра, кроме уже смонтированных (стартовая
-    // партия сортируется по размеру файла — мелкие оживают почти сразу). Вызывается после
-    // показа окна: пользователь сразу работает с дефолтной базой, остальные догружаются
-    // по одной, их узлы в сайдбаре показывают живой статус.
+    // После показа окна дополнительные базы проверяются независимо, без обхода файлов.
     private void StartBackgroundMounts()
     {
         var rest = _workspace.Registry.GetAll()
             .Where(d => !d.IsDefault && _workspace.Get(d.Id) is null)
             .ToList();
         if (rest.Count == 0) return;
-        // Сортировка партии по размеру статит файлы — зависший сетевой путь не должен
-        // держать UI-поток, поэтому постановка в очередь тоже в фоне.
-        _ = Task.Run(() =>
-        {
-            _mountQueue.EnqueueStartupBatch(rest);
-            Dispatcher.UIThread.Post(SyncMountedToUi);   // заглушки «в очереди…»
-        });
+        _mountQueue.EnqueueStartupBatch(rest);
+        SyncMountedToUi();
     }
 
     // Клик по заглушке немонтированной базы: короткая подсказка, что с ней происходит.
@@ -728,6 +752,13 @@ public partial class MainWindow : Window
         if (db is null) return;   // уже размонтирована (гонка с отключением из настроек)
         var name = db.Name;
 
+        // Панель могла открыться по ссылке из другой базы. Не оставляем в ней
+        // редактор закрытого контекста и не переносим id записи на запасную базу.
+        if (RecordPanel.Shows(db.Constructor)) CloseRecordPanel();
+        if (_lastOpened is { } last && (last.DbId == 0 ? _currentConstructorDbId == dbId
+                                                       : last.DbId == db.Constructor.MountedBaseId))
+            _lastOpened = null;
+
         if (_currentConstructorDbId == dbId)
         {
             _currentConstructorDbId = _workspace.Default.DbId;
@@ -747,6 +778,32 @@ public partial class MainWindow : Window
     // сервера) сливаются в одну — она выполняется, когда очередь UI-потока дойдет до фоновых
     // задач, то есть после всех уже отправленных OnDatabaseLost.
     private bool _syncRequested;
+    private bool _mountRefreshPending;
+    private bool _settingsRefreshPending;
+
+    // Срок идет от первого ответа. Медленная база не отодвигает показ уже открытых.
+    private void RequestMountRefresh()
+    {
+        if (_mountRefreshPending) return;
+        _mountRefreshPending = true;
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (!_mountRefreshPending || _relationBaseClosed) return;
+            SyncMountedToUi(mountsOnly: true);
+        }, TimeSpan.FromMilliseconds(180));
+    }
+
+    private void RequestSettingsRefresh()
+    {
+        if (_settingsRefreshPending) return;
+        _settingsRefreshPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_settingsRefreshPending || _relationBaseClosed) return;
+            _settingsRefreshPending = false;
+            _settingsView?.RefreshDatabases();
+        }, DispatcherPriority.Background);
+    }
 
     private void RequestSyncMountedToUi()
     {
@@ -755,7 +812,7 @@ public partial class MainWindow : Window
         Dispatcher.UIThread.Post(() =>
         {
             _syncRequested = false;
-            SyncMountedToUi();
+            if (!_relationBaseClosed) SyncMountedToUi(mountsOnly: true);
         }, DispatcherPriority.Background);
     }
 
@@ -780,11 +837,12 @@ public partial class MainWindow : Window
     // Чужие правки в БД (другой пользователь общей базы / другая копия приложения):
     // обновить только затронутое. Невидимые модули не трогаем — они и так перечитывают
     // данные при переключении на них (ShowModule → Refresh).
-    private void OnRemoteChanges(int dbId, IReadOnlyList<ChangePoller.RemoteChange> changes)
+    private void OnRemoteChanges(DatabaseManager changedDb, IReadOnlyList<ChangePoller.RemoteChange> changes,
+                                 Action? update, bool retry = false)
     {
-        var changedDb = _workspace.Get(dbId);
-        if (changedDb is null) return;   // база уже размонтирована/потеряна
-        if (changes.Any(c => c.TargetType is "record" or "records" or "field" or "collection" or "group"))
+        var dbId = changedDb.DbId;
+        if (_workspace.Get(dbId) != changedDb) return;
+        if (!retry && changes.Any(c => c.TargetType is "record" or "records" or "field" or "collection" or "group"))
             QueueAllRelationRefreshes();
 
         // Скрытый раздел перечитает данные при показе, если читал их раньше этого момента
@@ -796,10 +854,10 @@ public partial class MainWindow : Window
         // новый пользователь появляется «в моменте», у ожидающего допуск снимает замок
         // без перезапуска. До проверки IsCellEditing: правку ячеек эти события не трогают,
         // а задерживать допуск на ретраи незачем (повтор идемпотентен).
-        if (changes.Any(c => c.TargetType == "user"))
+        if (!retry && changes.Any(c => c.TargetType == "user"))
         {
             var wasGranted = changedDb.Permissions.AccessGranted;
-            changedDb.Permissions.Reload();
+            update?.Invoke();
             if (changedDb.Permissions.AccessGranted != wasGranted)
             {
                 SyncMountedToUi();   // замок в сайдбарах, наборы БД календаря/задач
@@ -815,7 +873,7 @@ public partial class MainWindow : Window
         // (refresh идемпотентен, лишний повтор безвреден).
         if (ConstructorModule.IsCellEditing)
         {
-            DispatcherTimer.RunOnce(() => OnRemoteChanges(dbId, changes), TimeSpan.FromSeconds(3));
+            DispatcherTimer.RunOnce(() => OnRemoteChanges(changedDb, changes, null, retry: true), TimeSpan.FromSeconds(3));
             return;
         }
 
@@ -933,7 +991,8 @@ public partial class MainWindow : Window
             CellEditing:             ConstructorModule.IsCellEditing,
             RecordPanelShowsDb:      _recordPanelLogicalOpen && RecordPanel.Shows(db.Constructor),
             RecordPanelStamp:        RecordPanel.DataStamp,
-            RecordPanelFocused:      RecordPanel.IsKeyboardFocusWithin,
+            RecordPanelFocused:      RecordPanel.IsKeyboardFocusWithin ||
+                                     SmartBase.ViewModels.ConstructorDb.SharedCellEdits.Busy(db.Constructor),
             RecordPanelBacklinkSource: links && _recordPanelLogicalOpen && RecordPanel.BacklinksWatch(db.Constructor),
             RecordPanelBacklinksStamp: RecordPanel.BacklinksStamp));
 
@@ -1172,9 +1231,17 @@ public partial class MainWindow : Window
             await SettingsModule.StartFoundUpdateAsync();
     }
 
-    // Явный выход (трей «Выход», Ctrl+Q): не скрывать окно, а завершить приложение.
-    private void QuitExplicit()
+    private void ReleaseInBackground(int dbId)
     {
+        if (_workspace.Detach(dbId) is { } db) _ = Task.Run(() => Workspace.Release(db));
+    }
+
+    // Явный выход (трей «Выход», Ctrl+Q): не скрывать окно, а завершить приложение.
+    private async void QuitExplicit()
+    {
+        if (_confirmingClose) return;
+        ConstructorModule.CommitCellEdit();
+        if (!await ConfirmDraftsAsync()) return;
         _explicitQuit = true;
         Program.ExitReason = "выход из трея или Ctrl+Q";
         (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
@@ -1221,21 +1288,22 @@ public partial class MainWindow : Window
     // Пересобрать боковые панели и обновить набор БД календаря после монтирования/
     // размонтирования/получения допуска. Немонтированные БД очереди показываются
     // заглушками со статусом во всех сайдбарах баз.
-    private void SyncMountedToUi()
+    private void SyncMountedToUi(bool mountsOnly = false)
     {
+        _mountRefreshPending = _settingsRefreshPending = false;
         HookPermissionEvents();
         QueueRelationBaseMigration();
-        QueueAllRelationRefreshes();
+        QueueAllRelationRefreshes(mountsOnly: true);
         QueueRelationIntegrityChecks();
         var pending = PendingDbs();
-        ConstructorSidebar.InitializeWorkspace(_workspace.Mounted, Controls.Components.SidebarMode.Constructor, pending);
-        CalendarSidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Calendar, pending);
-        TasksSidebar.InitializeWorkspace(GrantedDbs(), Controls.Components.SidebarMode.Tasks, pending);
-        _calendarView?.SetDatabases(GrantedDbs());
-        _tasksView?.SetDatabases(GrantedDbs());
-        ConstructorModule.SetDatabases(GrantedDbs());
-        _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
-        _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds());
+        var mounted = _workspace.Mounted;
+        var granted = mounted.Where(m => m.Permissions.AccessGranted).ToList();
+        ConstructorSidebar.InitializeWorkspace(mounted, Controls.Components.SidebarMode.Constructor, pending, mountsOnly);
+        CalendarSidebar.InitializeWorkspace(granted, Controls.Components.SidebarMode.Calendar, pending, mountsOnly);
+        TasksSidebar.InitializeWorkspace(granted, Controls.Components.SidebarMode.Tasks, pending, mountsOnly);
+        _calendarView?.SetDatabases(granted, CalendarSidebar.GetActiveIds());
+        _tasksView?.SetDatabases(granted, TasksSidebar.GetActiveIds());
+        ConstructorModule.SetDatabases(granted);
         _settingsView?.RefreshDatabases();   // обновить статус «подключена/не подключена»
         _profileView?.OnDatabasesChanged();  // история — только базы с допуском, панель администратора — свои базы
         if (_recordPanelLogicalOpen) RecordPanel.RefreshBacklinks();   // ссылки из подключенной или отключенной базы
@@ -1250,20 +1318,23 @@ public partial class MainWindow : Window
     // он приходит от его же действия в панели, у остальных — из поллера чужих правок
     // (OnRemoteChanges → Reload). По нему перечитываем открытые списки, чтобы
     // выпадающие не приходилось «оживлять» перезапуском.
-    private readonly HashSet<int> _permHooked = [];
+    private readonly HashSet<DatabaseManager> _permHooked = [];
 
     private void HookPermissionEvents()
     {
         // База размонтирована (отключили/потеряли) — забываем: при повторном
         // монтировании будет новый DatabaseManager со своим сервисом прав.
-        _permHooked.RemoveWhere(id => _workspace.Get(id) is null);
+        _permHooked.RemoveWhere(db => _workspace.Get(db.DbId) != db);
 
         foreach (var db in _workspace.Mounted)
         {
-            if (!_permHooked.Add(db.DbId)) continue;
+            if (!_permHooked.Add(db)) continue;
             var dbId = db.DbId;
             db.Permissions.Changed += (_, _) =>
-                Dispatcher.UIThread.Post(() => OnDbUsersChanged(dbId));
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_relationBaseClosed && _workspace.Get(dbId) == db) OnDbUsersChanged(dbId);
+                });
         }
     }
 
@@ -1290,30 +1361,61 @@ public partial class MainWindow : Window
     // Клик по запертой базе в сайдбаре — это и есть просьба о доступе. Включен доступ по
     // паролю — диалог ввода (верный пароль дает допуск сразу), выключен или пароля нет —
     // пояснение про подтверждение администратором.
+    private readonly HashSet<DatabaseManager> _accessRequests = [];
+
     private async Task RequestDatabaseUnlock(int dbId)
     {
         var db = _workspace.Get(dbId);
-        if (db is null) return;
+        if (db is null || !_accessRequests.Add(db)) return;
+        try { await RequestDatabaseUnlockAsync(db); }
+        finally { _accessRequests.Remove(db); }
+    }
 
+    private async Task RequestDatabaseUnlockAsync(DatabaseManager db)
+    {
+        bool Current() => !_relationBaseClosed && _workspace.Get(db.DbId) == db;
+        var number = db.Constructor.MountedBaseId;
         try
         {
-            // Допуск и политику читаем свежими: пока висел замок, администратор мог уже пустить
-            // или выключить вход паролем.
-            db.Permissions.Reload(notify: false);
-            // Убрали из базы, пока она была открыта, — запрос заводится заново: иначе администратор
-            // не увидел бы ни человека, ни запроса до следующего открытия базы.
-            db.Permissions.RequestAccess();
+            var access = await db.Permissions.RunIsolatedAsync(number, service =>
+            {
+                service.RequestAccess();
+                return service.PasswordAccess;
+            }, write: true);
+            if (!Current() || !access.Apply(false)) return;
         }
         catch (Exception ex) when (DbErrors.Handle(ex, db.Constructor.DbPath)) { return; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Log.Warning("Запрос доступа не выполнен ({ErrorType})", ex.GetType().Name);
+            if (Current()) Notify("Не удалось проверить доступ к базе. Повторите попытку позже.");
+            return;
+        }
 
         if (db.Permissions.AccessGranted) { SyncMountedToUi(); return; }
+        if (!IsVisible) return;
 
         if (db.Permissions.PasswordAccess)
         {
-            var unlocked = await PasswordDialog
-                .ForUnlock(db.Name, db.Permissions.Unlock)
+            await PasswordDialog
+                .ForUnlockAsync(db.Name, async password =>
+                {
+                    const string changed = "Подключение или права изменились. Откройте базу заново.";
+                    if (!Current()) return changed;
+                    try
+                    {
+                        var result = await db.Permissions.RunIsolatedAsync(number, p => p.Unlock(password), write: true);
+                        if (!Current() || !result.Apply(result.Value.Length == 0)) return changed;
+                        if (result.Value.Length == 0) SyncMountedToUi();
+                        return result.Value;
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        DbErrors.HandleRead(ex, db.Constructor.DbPath);
+                        return "Не удалось проверить пароль. Проверьте доступность базы.";
+                    }
+                })
                 .ShowDialog<bool>(this);
-            if (unlocked) SyncMountedToUi();
         }
         else
         {
@@ -1575,6 +1677,7 @@ public partial class MainWindow : Window
     // Последняя открытая в панели запись — ВМЕСТЕ с ее базой (DbId=0 — текущая). База обязательна:
     // переоткрытие по toggle навбара иначе теряло бы ее и искало межбазовую запись в текущей БД.
     private (int DbId, int RecordId)? _lastOpened;
+    private long _recordRequest;
 
     private int? FirstRecordIdOfCurrentCollection()
     {
@@ -1609,8 +1712,14 @@ public partial class MainWindow : Window
         // Сохранен номер реестра этого компьютера; панель открывается по номеру базы для связей.
         var repo = RelationDbResolver.RegistryRepoFor(last.DbId);
         if (repo is null) return;
-        var linkId = RelationDbResolver.DbIdFor(repo);
+        var linkId = repo.NeedsRelationSnapshot ? repo.MountedBaseId : RelationDbResolver.DbIdFor(repo);
         if (linkId <= 0 && repo != CurrentConstructorRepo) return;
+
+        if (repo.NeedsRelationSnapshot)
+        {
+            OpenRecordPanelCore(linkId > 0 ? linkId : 0, last.RecordId, restore: true);
+            return;
+        }
 
         try
         {
@@ -1630,8 +1739,11 @@ public partial class MainWindow : Window
     // см. RelationDbResolver): панель открывается из
     // репозитория ЦЕЛЕВОЙ БД (ее схема/правки), активную коллекцию НЕ переключаем — панель
     // самодостаточна. dbId=0 — обычный переход в текущей БД.
-    private void OpenRecordPanel(int dbId, int recordId)
+    private void OpenRecordPanel(int dbId, int recordId) => OpenRecordPanelCore(dbId, recordId);
+
+    private async void OpenRecordPanelCore(int dbId, int? requestedId, bool restore = false)
     {
+        var request = ++_recordRequest;
         var repo = dbId > 0 ? RelationDbResolver.RepoFor(dbId) : CurrentConstructorRepo;
         if (repo is null)
         {
@@ -1642,7 +1754,29 @@ public partial class MainWindow : Window
 
         // Коллекцию берем У САМОЙ ЗАПИСИ (переход по чипу связи открывает запись ДРУГОЙ
         // коллекции — панель должна показать ее собственную схему полей).
-        var ownCollectionId = repo.GetRecord(recordId)?.CollectionId;
+        ViewModels.ConstructorDb.RecordPageViewModel? snapshot = null;
+        if (repo.NeedsRelationSnapshot)
+        {
+            var firstIn = ConstructorModule.CurrentCollectionId;
+            var page = await ConstructorDb.RecordPageView.ReadSharedAsync(repo, requestedId, firstIn);
+            if (request != _recordRequest || !IsLoaded ||
+                !ReferenceEquals(repo, dbId > 0 ? RelationDbResolver.RepoFor(dbId) : CurrentConstructorRepo)
+                || requestedId is null && firstIn != ConstructorModule.CurrentCollectionId) return;
+            if (page?.Model is null)
+            {
+                if (!restore && requestedId is not null && page is not null)
+                    Notify(page.Denied ? "Нет доступа к коллекции связанной записи." : "Запись не найдена.");
+                if (!_recordPanelLogicalOpen) ConstructorModule.SetRecordPanelOpen(false);
+                return;
+            }
+            snapshot = page.Model;
+        }
+        if ((snapshot?.RecordId ?? requestedId ?? FirstRecordIdOfCurrentCollection()) is not int recordId)
+        {
+            ConstructorModule.SetRecordPanelOpen(false);
+            return;
+        }
+        var ownCollectionId = snapshot?.CollectionId ?? repo.GetRecord(recordId)?.CollectionId;
         if (ownCollectionId is int protectedCollection &&
             !(repo.Permissions?.Can(PermAction.ViewCollection, protectedCollection) ?? true))
         {
@@ -1664,7 +1798,7 @@ public partial class MainWindow : Window
 
         // dbId прокидываем в панель: ее внутрибазовые связи должны резолвиться в базе ПОКАЗЫВАЕМОЙ
         // записи, а не в активной (панель могла быть открыта межбазовым переходом).
-        RecordPanel.Show(repo, recordId, collectionId.Value, dbId);
+        RecordPanel.Show(repo, recordId, collectionId.Value, dbId, snapshot);
         _recordPanelLogicalOpen = true;
         // Запоминаем ВМЕСТЕ С БАЗОЙ: SetRecordPanelOpen ниже переключает кнопку навбара, та поднимает
         // RecordPanelToggled, и его обработчик переоткрывает запись по _lastOpened. Пока хранился
@@ -1684,6 +1818,7 @@ public partial class MainWindow : Window
 
     private void CloseRecordPanel()
     {
+        _recordRequest++;
         RecordPanel.Clear();
         _recordPanelLogicalOpen = false;
         // При закрытии записи коллекция всегда должна быть видна —

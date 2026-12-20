@@ -88,6 +88,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     private bool    _syncingBars;
     private double? _pendingOffsetY;
     private int?    _pendingScrollRecord;   // прокрутка к записи, заказанная, пока список считался в фоне
+    private CancellationTokenSource? _rowSettings;
+    private int _layoutGeneration;
     private int     _countGeneration;       // отбрасывает точный счет, пришедший к устаревшему открытию
     private TableViewportRange _lastRange = TableViewportRange.Empty;
 
@@ -254,6 +256,9 @@ public sealed class GridPanel : Avalonia.Controls.Grid
                      IReadOnlyList<TableColumnDef>? defs = null, bool keepOffsets = false,
                      IReadOnlyDictionary<string, HashSet<string>>? filters = null, string? sortKey = null, bool sortAsc = true)
     {
+        _rowSettings?.Cancel();
+        _rowSettings = null;
+        ++_layoutGeneration;
         var (colResize, rowResize, _) = snapshot.UiSettings;
         var sameList = keepOffsets && _rows is not null && _repo == repo && _collectionId == collectionId;
 
@@ -295,11 +300,15 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     /// <summary>Забыть коллекцию: пустая поверхность, фоновые запросы отменены.</summary>
     public void Clear()
     {
+        _rowSettings?.Cancel();
+        _rowSettings = null;
+        ++_layoutGeneration;
         _query?.Cancel();  _query = null;
         _ranks?.Cancel();  _ranks = null;
         _countGeneration++;
         if (_rows is not null)
         {
+            _rows.StopLoading();
             _rows.CollectionChanged -= OnRowsCollectionChanged;
             _rows.RecordEdited      -= OnRecordEdited;
         }
@@ -486,7 +495,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     internal bool IsLayoutInteractionActive => _resizeKey is not null || _resizeRow >= 0;
 
     // Список строк еще считается в фоне: _query жив до подключения результата (или отмены новым запросом).
-    private bool QueryPending => _query is not null;
+    private bool QueryPending => _query is not null || _rowSettings is not null;
 
     private Task StartQuery(bool keepY, Func<bool>? canReplaceRows = null, CancellationToken cancellationToken = default)
     {
@@ -564,12 +573,42 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     public void ReloadRows()
     {
         if (_repo is null || _snapshot is null) return;
-        var display    = _repo.GetRecordDisplay(_collectionId);
-        _hiddenRecords = display.Any(kv => !kv.Value.Visible);
-        _rowHeights    = _manualRow ? _repo.GetRowHeights(_collectionId) : [];
-        _rowStyles     = _repo.GetRowStyles(_collectionId);
-        // Число записей могло измениться (видимость, создание, удаление): до точного счета из фона
-        // список живет последним известным — оно ближе к правде, чем оценка по позициям.
+        _rowSettings?.Cancel();
+        var request = _rowSettings = new CancellationTokenSource();
+        QueryTask = ReloadRowSettingsAsync(_repo, _collectionId, request);
+    }
+
+    private async Task ReloadRowSettingsAsync(ConstructorRepository repo, int collection, CancellationTokenSource request)
+    {
+        var generation = _layoutGeneration;
+        var manual = _manualRow;
+        try
+        {
+            var data = await repo.StructureReadAsync(r =>
+            {
+                var display = r.GetRecordDisplay(collection);
+                return (Display: display, Hidden: display.Any(kv => !kv.Value.Visible),
+                    Heights: manual ? r.GetRowHeights(collection) : [], Styles: r.GetRowStyles(collection));
+            }, request.Token);
+            if (!ReferenceEquals(_rowSettings, request) || _snapshot is null || !repo.CanReadRelationCollection(collection)) return;
+            _rowSettings = null;
+            _hiddenRecords = data.Hidden;
+            if (generation == _layoutGeneration) _rowHeights = data.Heights;
+            _rowStyles = data.Styles;
+            ApplyRowSettings(data.Display);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, repo.DbPath); }
+        finally
+        {
+            if (ReferenceEquals(_rowSettings, request)) _rowSettings = null;
+            request.Dispose();
+        }
+    }
+
+    private void ApplyRowSettings(Dictionary<int, (bool Visible, int Level)> display)
+    {
+        if (_snapshot is null) return;
         var lastKnown  = _exactCount ?? _snapshot.VisibleRecordCount;
         _exactCount    = null;
         _snapshot      = _snapshot with { RecordDisplay = display, RowHeights = _rowHeights, RowStyles = _rowStyles,
@@ -666,6 +705,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
                                       knownCount: known, source: source, countIsEstimate: estimate);
         if (_rows is not null)
         {
+            _rows.StopLoading();
             _rows.CollectionChanged -= OnRowsCollectionChanged;
             _rows.RecordEdited      -= OnRecordEdited;
         }
@@ -829,24 +869,40 @@ public sealed class GridPanel : Avalonia.Controls.Grid
 
     /// <summary>Ручная или стандартная ширина столбцов. Выключение стирает сохраненные ширины;
     /// включение вид не меняет — ширины появятся в модели с первым перетаскиванием.</summary>
+    // События изменения размеров сразу обновляют раскладку. В очередь записи попадают
+    // только подтвержденные размеры, без промежуточных перемещений указателя.
+    internal Task LayoutSave { get; private set; } = Task.CompletedTask;
+
+    private void SaveLayout(Action<ConstructorRepository, int> save)
+    {
+        ++_layoutGeneration;
+        if (_repo is not { } source) return;
+        var collection = _collectionId;
+        LayoutSave = PersistAsync();
+        async Task PersistAsync()
+        {
+            try { await source.StructureWriteAsync(r => save(r, collection)); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            }
+        }
+    }
+
     public void SetColResizeMode(bool manual)
     {
         _manualCol = manual;
-        if (!manual)
+        if (!manual) _widths.Clear();
+        SaveLayout((r, id) =>
         {
-            _widths.Clear();
-            _repo?.ClearColumnWidths(_collectionId);
-        }
-        if (_repo is not null)
-        {
-            var (_, rowResize, viewMode) = _repo.GetUiSettings(_collectionId);
-            _repo.SaveUiSettings(_collectionId, manual, rowResize, viewMode);
-        }
+            if (!manual) r.ClearColumnWidths(id);
+            var (_, rowResize, viewMode) = r.GetUiSettings(id);
+            r.SaveUiSettings(id, manual, rowResize, viewMode);
+        });
         Surface.ColumnGripsEnabled = manual;
         if (_rows is not null) Surface.SetColumns(BuildLayout());
     }
 
-    /// <summary>Ручная или стандартная высота строк. Выключение стирает сохраненные высоты.</summary>
     public void SetRowResizeMode(bool manual)
     {
         _manualRow = manual;
@@ -854,25 +910,21 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         {
             _rowHeights.Clear();
             _rowIndexes = [];
-            _repo?.SaveRowHeights(_collectionId, []);
+            if (_snapshot is not null) _snapshot = _snapshot with { RowHeights = [] };
         }
-        else if (_repo is not null && _rowHeights.Count == 0)
+        else if (_snapshot is not null && _rowHeights.Count == 0) _rowHeights = new(_snapshot.RowHeights);
+        SaveLayout((r, id) =>
         {
-            _rowHeights = _repo.GetRowHeights(_collectionId);
-        }
-        if (_repo is not null)
-        {
-            var (colResize, _, viewMode) = _repo.GetUiSettings(_collectionId);
-            _repo.SaveUiSettings(_collectionId, colResize, manual, viewMode);
-        }
+            if (!manual) r.ClearRowHeights(id);
+            var (colResize, _, viewMode) = r.GetUiSettings(id);
+            r.SaveUiSettings(id, colResize, manual, viewMode);
+        });
         Surface.RowGripsEnabled = manual;
         Surface.SetRowLayout(BuildRowLayout());
         ResolveRowIndexes();
     }
 
-    // ── Жест ширины колонки ───────────────────────────────────────────────────
-
-    // Движимые показанные колонки слева направо — те, у кого есть полоска-захват.
+    // ── Ширина столбцов ─────────────────────────────────────────────────────────
     private List<string> MovableKeys()
     {
         var keys = new List<string>();
@@ -924,7 +976,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         if (commit)
         {
             // Один раз на отпускание мыши — точечным upsert'ом, а не на каждый кадр.
-            _repo?.SaveColumnWidths(_collectionId, _widths);
+            var widths = new Dictionary<string, double>(_widths);
+            SaveLayout((r, id) => r.SaveColumnWidths(id, widths));
             return;
         }
         // Захват потерян (Alt+Tab, модальное окно поверх): вернуть, что было на старте, без записи.
@@ -961,7 +1014,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
             var height = (int)Math.Round(Math.Clamp(h, Surface.RowHeight, RowHeightMax));
             _rowHeights[_resizeRecordId] = height;
             _rowIndexes[_resizeRecordId] = index;
-            _repo?.SaveRowHeights(_collectionId, _rowHeights);
+            var record = _resizeRecordId;
+            SaveLayout((r, id) => r.SaveRowHeight(id, record, height));
         }
         _resizeRow        = -1;
         _resizeLiveHeight = null;

@@ -42,10 +42,14 @@ public record ExportRequest(ExportSpec Spec, ExportDraft Draft);
 public partial class ImportExportDialog : Window
 {
     private readonly IReadOnlyList<DbOption> _dbs;
-    private List<(string Label, int? Id)> _groups = [];
+    private readonly GroupLocationLoader _location;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly ExportDraft? _prefill;
+    private bool _checking, _pickerStarted;
+    private static readonly SemaphoreSlim PathChecks = new(4, 4);
 
     // Пикер коллекций (экспорт): доступные строки и текущий выбор.
-    private readonly List<CollectionPickerFlyout.Item> _pickerItems;
+    private readonly List<CollectionPickerFlyout.Item> _pickerItems = [];
     private readonly HashSet<(int Db, int Col)> _selectedCols = [];
 
     private ConstructorRepository CurrentRepo => _dbs[Math.Max(0, DbCombo.SelectedIndex)].Repo;
@@ -70,19 +74,11 @@ public partial class ImportExportDialog : Window
         DbCombo.ItemsSource   = _dbs.Select(d => d.Name).ToList();
         DbCombo.SelectedIndex = IndexOfDb(prefill?.DbId ?? currentDbId);
 
-        RebuildLocation();
-        if (prefill is not null) SelectLocation(prefill.ParentId);
-        DbCombo.SelectionChanged += (_, _) => RebuildLocation();
-
-        // Коллекции для экспорта: все допущенные базы (запертые отфильтрованы вызывающим),
-        // из каждой — коллекции, разрешенные к просмотру (право ViewCollection).
-        _pickerItems = _dbs
-            .SelectMany(d => d.Repo.GetAllCollections()
-                .Where(c => c.Id is int cid && (d.Repo.Permissions?.Can(PermAction.ViewCollection, cid) ?? true))
-                // Пункт списка — одна строка (TitleText); выбор идет по паре (DbId, Id).
-                .Select(c => new CollectionPickerFlyout.Item(
-                    d.Id, c.Id!.Value, TitleText.FirstLine(c.Name), TitleText.FirstLine(d.Name))))
-            .ToList();
+        _prefill = exportPrefill;
+        _location = new(this, LocationCombo, _ => UpdateConfirm(), ShowError);
+        Closed += (_, _) => _lifetime.Cancel();
+        _ = _location.LoadAsync(CurrentRepo, prefill?.ParentId);
+        DbCombo.SelectionChanged += (_, _) => _ = _location.LoadAsync(CurrentRepo, null);
 
         // «В одну» и «в разные» коллекции взаимоисключающие: отметка одного снимает другой.
         MergeSheetsCheck.IsCheckedChanged += (_, _) =>
@@ -119,10 +115,6 @@ public partial class ImportExportDialog : Window
             IncludeHiddenCheck.IsChecked = exportPrefill.IncludeHidden;
             SingleFileCheck.IsChecked    = exportPrefill.SingleFile;
 
-            // Восстанавливаем только еще существующие коллекции (могли удалить).
-            foreach (var key in exportPrefill.Selected)
-                if (_pickerItems.Any(i => (i.DbId, i.CollectionId) == key))
-                    _selectedCols.Add(key);
         }
         UpdateStandardHelp();
         UpdateExportHelp(keepPosition: false);
@@ -157,17 +149,37 @@ public partial class ImportExportDialog : Window
         return 0;
     }
 
-    private void RebuildLocation()
-    {
-        _groups = GroupLocationOptions.Build(CurrentRepo.GetAllGroups());
-        LocationCombo.ItemsSource   = _groups.Select(g => g.Label).ToList();
-        LocationCombo.SelectedIndex = 0;
-    }
+    private void UpdateConfirm() => ConfirmBtn.IsEnabled = !_checking &&
+        (ModeCombo.SelectedIndex == 1 ? _pickerItems.Count != 0 : _location.Ready);
 
-    private void SelectLocation(int? parentId)
+    // Импорт не ждет опроса всех баз. При экспорте показываем доступные коллекции
+    // по мере готовности, сохраняя порядок баз и выбранные id.
+    private async Task LoadCollectionsAsync(DbOption entry)
     {
-        var idx = _groups.FindIndex(g => g.Id == parentId);
-        LocationCombo.SelectedIndex = idx >= 0 ? idx : 0;
+        try
+        {
+            var items = await entry.Repo.StructureReadAsync(repo => repo.GetAllCollections()
+                .Where(c => c.Id is int cid && repo.CanReadRelationCollection(cid))
+                .Select(c => new CollectionPickerFlyout.Item(entry.Id, c.Id!.Value,
+                    TitleText.FirstLine(c.Name), TitleText.FirstLine(entry.Name))).ToList(), _lifetime.Token);
+            if (_lifetime.IsCancellationRequested) return;
+            var next = _dbs.SkipWhile(d => d.Id != entry.Id).Skip(1).Select(d => d.Id).ToHashSet();
+            var at = _pickerItems.FindIndex(i => next.Contains(i.DbId));
+            _pickerItems.InsertRange(at < 0 ? _pickerItems.Count : at, items);
+            if (_prefill is not null)
+                foreach (var key in _prefill.Selected)
+                    if (items.Any(i => (i.DbId, i.CollectionId) == key)) _selectedCols.Add(key);
+            CollectionPickerBtn.IsEnabled = _pickerItems.Count != 0;
+            UpdatePickerDependent();
+            UpdateConfirm();
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (_lifetime.IsCancellationRequested) return;
+            Utils.DbErrors.HandleRead(ex, entry.Repo.DbPath);
+            if (ModeCombo.SelectedIndex == 1) ShowError($"Не удалось прочитать коллекции базы «{entry.Name}».");
+        }
     }
 
     // Режим «Импорт»/«Экспорт»: переключаем набор полей левой колонки и подпись кнопки,
@@ -176,6 +188,13 @@ public partial class ImportExportDialog : Window
     {
         var pos    = Position;
         var export = ModeCombo.SelectedIndex == 1;
+        if (export && !_pickerStarted)
+        {
+            _pickerStarted = true;
+            CollectionPickerBtn.IsEnabled = false;
+            foreach (var entry in _dbs) _ = LoadCollectionsAsync(entry);
+        }
+        UpdateConfirm();
         ImportFields.IsVisible = !export;
         ExportFields.IsVisible = export;
         ConfirmBtn.Content     = export ? "Экспортировать" : "Импортировать";
@@ -342,9 +361,57 @@ public partial class ImportExportDialog : Window
     // ── Подтверждение ─────────────────────────────────────────────────────────
 
     // Валидируем ввод и возвращаем заявку. Ошибки ввода показываем в баннере (окно остается).
-    private void TryConfirm()
+    // Проверка пути в недоступной папке может надолго остаться внутри драйвера.
+    // Слот освобождает сама проверка, в том числе после закрытия диалога.
+    private static async Task<bool> CheckPathAsync(string path, bool folder, CancellationToken ct)
     {
-        if (ModeCombo.SelectedIndex == 1) { TryConfirmExport(); return; }
+        await PathChecks.WaitAsync(ct).ConfigureAwait(false);
+        try { return await Task.Run(() => folder ? Directory.Exists(path) : File.Exists(path), ct).ConfigureAwait(false); }
+        finally { PathChecks.Release(); }
+    }
+
+    private async void TryConfirm()
+    {
+        if (!ConfirmBtn.IsEnabled || _checking) return;
+        var export = ModeCombo.SelectedIndex == 1;
+        var path = (export ? ExportFolderBox : PathBox).Text?.Trim() ?? "";
+        var folder = export || FolderCheck.IsChecked == true;
+        var source = CurrentRepo;
+        var parent = _location.SelectedId;
+        var name = NameBox.Text?.Trim() ?? "";
+        _checking = true;
+        UpdateConfirm();
+        try
+        {
+            if (!folder && name.Length > 0)
+            {
+                var duplicate = await _location.ExistsAsync(source, r => r.CollectionNameExists(name, parent));
+                if (duplicate is null || _lifetime.IsCancellationRequested) return;
+                if (duplicate.Value) { ShowError("Коллекция с таким названием уже существует"); return; }
+            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var exists = path.Length > 0 && await CheckPathAsync(path, folder, timeout.Token).WaitAsync(timeout.Token);
+            if (_lifetime.IsCancellationRequested || export != (ModeCombo.SelectedIndex == 1) ||
+                path != ((export ? ExportFolderBox : PathBox).Text?.Trim() ?? "")) return;
+            if (!export && (!ReferenceEquals(source, CurrentRepo) || !_location.Ready || parent != _location.SelectedId ||
+                folder != (FolderCheck.IsChecked == true) || name != (NameBox.Text?.Trim() ?? ""))) return;
+            if (export) TryConfirmExport(exists);
+            else TryConfirmImport(exists);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_lifetime.IsCancellationRequested) ShowError("Путь не отвечает. Проверьте подключение.");
+        }
+        finally
+        {
+            _checking = false;
+            if (!_lifetime.IsCancellationRequested) UpdateConfirm();
+        }
+    }
+
+    private void TryConfirmImport(bool exists)
+    {
 
         var manual = TypeCombo.SelectedIndex == 1;
         // Режим папки — общий (живет при поле «Файл»); листовые чекбоксы — часть ручного
@@ -353,7 +420,7 @@ public partial class ImportExportDialog : Window
         var merge  = manual && MergeSheetsCheck.IsChecked == true;
         var split  = manual && SplitSheetsCheck.IsChecked == true;
 
-        var parentId = _groups.Count > 0 ? _groups[Math.Max(0, LocationCombo.SelectedIndex)].Id : null;
+        var parentId = _location.SelectedId;
         var dbId     = CurrentDbId;
         var path     = PathBox.Text?.Trim() ?? "";
         var name     = NameBox.Text?.Trim() ?? "";
@@ -361,20 +428,13 @@ public partial class ImportExportDialog : Window
         if (folder)
         {
             if (path.Length == 0)         { ShowError("Укажите папку для импорта"); return; }
-            if (!Directory.Exists(path))  { ShowError("Папка не найдена"); return; }
+            if (!exists)  { ShowError("Папка не найдена"); return; }
         }
         else
         {
             if (name.Length == 0) { ShowError("Укажите название коллекции"); NameBox.Focus(); return; }
-            if (CurrentRepo.CollectionNameExists(name, parentId))
-            {
-                ShowError("Коллекция с таким названием уже существует");
-                NameBox.Focus();
-                return;
-            }
-
             if (path.Length == 0)   { ShowError("Укажите файл для импорта"); return; }
-            if (!File.Exists(path)) { ShowError("Файл не найден"); return; }
+            if (!exists) { ShowError("Файл не найден"); return; }
             if (!ImportPlanner.IsSupported(path))
             { ShowError($"Формат файла не поддерживается. Доступны: {ImportPlanner.SupportedList}"); return; }
             if (manual && !ImportPlanner.IsExcel(path))
@@ -436,7 +496,7 @@ public partial class ImportExportDialog : Window
 
     // Валидируем ввод экспорта и возвращаем заявку. Чекбоксы и поля ручной панели
     // действуют только в ручном типе (в стандартном их состояние игнорируется).
-    private void TryConfirmExport()
+    private void TryConfirmExport(bool exists)
     {
         var manual   = ExportTypeCombo.SelectedIndex == 1;
         var folder   = ExportFolderBox.Text?.Trim() ?? "";
@@ -450,7 +510,7 @@ public partial class ImportExportDialog : Window
         var exclude       = manual ? ExportExcludeColsBox.Text?.Trim() ?? "" : "";
 
         if (folder.Length == 0)        { ShowError("Укажите папку для экспорта"); return; }
-        if (!Directory.Exists(folder)) { ShowError("Папка не найдена"); return; }
+        if (!exists) { ShowError("Папка не найдена"); return; }
         if (_selectedCols.Count == 0)  { ShowError("Выберите хотя бы одну коллекцию"); return; }
         if (manual && !ExportPlanner.IsExcel(format))
         { ShowError("Ручная выгрузка доступна только для форматов Excel"); return; }

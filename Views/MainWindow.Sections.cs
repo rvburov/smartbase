@@ -184,7 +184,13 @@ public partial class MainWindow
             // SQLite, это проверяется на месте.
             dbId => _workspace.Get(dbId) is { } m && m.Permissions.IsAdmin,
             // Стадии задач всех допущенных баз — для списка «Стадия новой задачи».
-            taskStages: () => GrantedDbs().SelectMany(m => m.Constructor.GetTaskStages()).Distinct().ToList(),
+            taskStages: async () =>
+            {
+                var parts = await Task.WhenAll(GrantedDbs().Select(m =>
+                    SectionRead.RunAsync(m.Constructor, m.Name, () =>
+                        SectionRead.Isolated(m.Constructor, repo => repo.GetTaskStages()))));
+                return parts.SelectMany(p => p ?? []).Distinct().ToList();
+            },
             // Проверка целостности связей использует актуальный список допущенных баз.
             databases: GrantedDbs);
 
@@ -207,7 +213,7 @@ public partial class MainWindow
             _mountQueue.Forget(dbId);
             _health.Forget(dbId);
             _lostDbIds.Remove(dbId);
-            _workspace.Unmount(dbId);
+            ReleaseInBackground(dbId);
             SyncMountedToUi();
         };
         view.DatabaseReconnectRequested += (_, dbId) =>

@@ -1,0 +1,25 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SmartBase.Controls.Dialogs.SharedDraftsDialog"
+        Title="Несохраненные правки"
+        Width="{StaticResource DialogWidthBase}" MinWidth="{StaticResource DialogWidthBase}"
+        Height="420" MinHeight="370" WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BrushBg}">
+    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="{StaticResource DialogPadding}">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+            <Button x:Name="PrevBtn" Classes="dialog" Content="Назад" />
+            <TextBlock Grid.Column="1" x:Name="PositionLabel" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Button Grid.Column="2" x:Name="NextBtn" Classes="dialog" Content="Далее" />
+        </Grid>
+        <TextBlock Grid.Row="1" x:Name="AddressLabel" Margin="0,12,0,8"
+                   TextTrimming="CharacterEllipsis" FontWeight="{StaticResource FontWeightBold}" />
+        <TextBox Grid.Row="2" x:Name="ValueBox" IsReadOnly="True" AcceptsReturn="True"
+                 TextWrapping="Wrap" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+        <TextBlock Grid.Row="3" x:Name="StatusLabel" TextWrapping="Wrap" Margin="0,10" />
+        <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto,8,Auto">
+            <Button x:Name="DiscardBtn" Classes="dialog" Content="Удалить черновик" />
+            <Button Grid.Column="2" x:Name="CopyBtn" Classes="dialog" Content="Скопировать" />
+            <Button Grid.Column="4" x:Name="RetryBtn" Classes="dialog accent" Content="Сохранить" />
+        </Grid>
+    </Grid>
+</Window>

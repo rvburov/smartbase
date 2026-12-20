@@ -173,7 +173,7 @@ public partial class PropertyEditorDialog
         if (!RelationCondition.IsChoice(p.FieldType)) return;
         var dbId = (RelationDbCombo.SelectedItem as RelationDbItem)?.Id ?? _currentDbId;
         var options = p.FieldType == "user"
-            ? RepoForDb(dbId)?.GetUserOptions() ?? []
+            ? TargetUsers(dbId)
             : ParseOptions(p.ConfigJson).ToList();
         row.ChoicesKey = p.Key;
         foreach (var value in options.Concat(restore.Where(v => !options.Contains(v))).Distinct())

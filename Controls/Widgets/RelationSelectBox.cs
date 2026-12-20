@@ -65,6 +65,22 @@ public sealed class RelationSelectBox : Panel
     private CancellationTokenSource? _pickerSearch;
     private int _searchGeneration;
     private bool _canSelectForList;
+    private bool NeedsWorker => _cfg.IsCrossDb || _repo.NeedsRelationSnapshot;
+    private CancellationTokenSource? _read;
+    private int _selectionGeneration;
+    private int? _sourceCollection;
+    private Dictionary<string, string>? _propertyNames;
+    private bool _saving;
+    internal string SelectedText => _valueText.Text ?? "";
+    internal bool HasLinks => _selected.Count > 0;
+
+    private void CancelRead()
+    {
+        _selectionGeneration++;
+        _read?.Cancel();
+        _read?.Dispose();
+        _read = null;
+    }
 
     /// <summary>Поднимается после изменения набора связей.</summary>
     public event EventHandler? Changed;
@@ -148,7 +164,7 @@ public sealed class RelationSelectBox : Panel
             Children.Add(_popup);
             _popup.Closed += (_, _) => CancelSearch();
         }
-        DetachedFromVisualTree += (_, _) => CancelSearch();
+        DetachedFromVisualTree += (_, _) => { CancelRead(); CancelSearch(); };
 
         // Повторный показ (после выхода из правки ячейки) — перечитать связи СВЕЖИМИ (мимо кеша),
         // чтобы текст отражал только что сделанную правку.
@@ -190,18 +206,63 @@ public sealed class RelationSelectBox : Panel
 
     private void ReloadSelected(bool preferCache)
     {
+        CancelRead();
+        CancelSearch();
+        _shown.Clear();
         _selected.Clear();
         _titles.Clear();
+        _propertyNames = null;
+        _sourceCollection = null;
         if (_recordId > 0)
         {
-            if (preferCache && _cache is not null && _cache.TryGetTargets(_fieldId, _recordId, out var cached))
+            if (preferCache && !_editing && _cache is not null && _cache.TryGetTargets(_fieldId, _recordId, out var cached))
             {
                 foreach (var (target, display) in cached) { _selected.Add(target); _titles[target] = display; }
             }
+            else if (NeedsWorker) { BeginSelectionRead(); return; }
             else LoadSelected();
         }
         RefreshDisplay();
         if (_popup is { IsOpen: true }) RefreshList(_search?.Text);
+    }
+
+    private void BeginSelectionRead()
+    {
+        RefreshDisplay();
+        _placeholder.Text = "Загрузка…";
+        _read = new CancellationTokenSource();
+        _ = ReadSelectionAsync(_recordId, _selectionGeneration, _read.Token);
+    }
+
+    private async Task ReadSelectionAsync(int record, int generation, CancellationToken ct)
+    {
+        try
+        {
+            var selection = await _repo.ReadSelectionAsync(_fieldId, record, _cfg.Auto is not null, ct);
+            if (ct.IsCancellationRequested || generation != _selectionGeneration || record != _recordId) return;
+            if (!_repo.CanReadRelationCollection(selection.Collection))
+            {
+                _placeholder.Text = "Нет доступа";
+                return;
+            }
+            _sourceCollection = selection.Collection;
+            _propertyNames = selection.Properties;
+            foreach (var (target, display) in selection.Links) { _selected.Add(target); _titles[target] = display; }
+            RefreshDisplay();
+            if (_popup is { IsOpen: true }) { UpdateAutoHint(); RefreshList(_search?.Text); }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (generation != _selectionGeneration || record != _recordId) return;
+            Serilog.Log.Warning("Не удалось прочитать связи записи: {ErrorType}", ex.GetType().Name);
+            _placeholder.Text = ex is PermissionDeniedException ? "Нет доступа" : "Связи недоступны";
+            if (_moreHint is not null) { _moreHint.Text = _placeholder.Text; _moreHint.IsVisible = true; }
+        }
+        finally
+        {
+            if (generation == _selectionGeneration) { _read?.Dispose(); _read = null; }
+        }
     }
 
     private void LoadSelected()
@@ -222,7 +283,8 @@ public sealed class RelationSelectBox : Panel
     {
         get
         {
-            if (!_editing || _cfg.Auto is not null || _repo.GetRecord(_recordId)?.CollectionId is not int collection) return false;
+            if (!_editing || _saving || _cfg.Auto is not null) return false;
+            if ((NeedsWorker ? _sourceCollection : _repo.GetRecord(_recordId)?.CollectionId) is not int collection) return false;
             return _repo.CanReadRelationCollection(collection)
                 && (_repo.Permissions?.Can(PermAction.EditRecord, collection) ?? true);
         }
@@ -250,8 +312,8 @@ public sealed class RelationSelectBox : Panel
         }
         try
         {
-            var collection = _repo.GetRecord(_recordId)?.CollectionId ?? 0;
-            var names = _repo.GetRelationPropertyOptions(collection).ToDictionary(o => o.Key, o => o.Name);
+            var names = NeedsWorker ? _propertyNames ?? new Dictionary<string, string>()
+                : _repo.GetRelationPropertyOptions(_repo.GetRecord(_recordId)?.CollectionId ?? 0).ToDictionary(o => o.Key, o => o.Name);
             var list = auto.SourceKeys.Select(k => $"«{names.GetValueOrDefault(k, "?")}»").ToList();
             var joined = list.Count == 1 ? list[0] : string.Join(", ", list.Take(list.Count - 1)) + " и " + list[^1];
             _autoHint.Text = $"Подбирается автоматически: {joined}.";
@@ -311,6 +373,7 @@ public sealed class RelationSelectBox : Panel
         _valueText.Text        = string.Join(_separator,
             _selected.Select(id => TitleText.FirstLine(_titles.GetValueOrDefault(id, ""))));
         _valueText.IsVisible   = _selected.Count > 0;
+        _placeholder.Text = "связи нет";
         _placeholder.IsVisible = _selected.Count == 0;
     }
 
@@ -498,15 +561,31 @@ public sealed class RelationSelectBox : Panel
                 Child      = BuildIcon("IconPencil"),
                 Cursor     = new Cursor(StandardCursorType.Hand),
             };
-            editHit.PointerPressed += (s, e) =>
+            editHit.PointerPressed += async (s, e) =>
             {
                 e.Handled = true;
                 if ((s as Control)?.DataContext is RelationOptionVm vm)
                 {
-                    var targetRepo = vm.DbId == 0 ? _repo : RelationDbResolver.RepoFor(vm.DbId);
-                    var collection = targetRepo?.GetRecord(vm.Id)?.CollectionId;
-                    if (collection is null) return;
-                    if (!targetRepo!.CanReadRelationCollection(collection.Value))
+                    var generation = _selectionGeneration;
+                    var search = _searchGeneration;
+                    var targetRepo = vm.DbId == 0 ? _repo : RelationDbResolver.MountedRepoFor(vm.DbId);
+                    if (targetRepo is null) return;
+                    var id = vm.Id;
+                    int? collection;
+                    try
+                    {
+                        collection = NeedsWorker || vm.DbId > 0
+                            ? await targetRepo.RelationWorkAsync(r => r.GetRecord(id)?.CollectionId)
+                            : targetRepo.GetRecord(id)?.CollectionId;
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        Serilog.Log.Warning("Связанная запись недоступна: {ErrorType}", ex.GetType().Name);
+                        return;
+                    }
+                    if (collection is null || generation != _selectionGeneration || search != _searchGeneration ||
+                        _popup is not { IsOpen: true } || vm.DbId > 0 && !ReferenceEquals(targetRepo, RelationDbResolver.MountedRepoFor(vm.DbId))) return;
+                    if (!targetRepo.CanReadRelationCollection(collection.Value))
                     {
                         SmartBase.Controls.Dialogs.PermissionNotice.Show(this, PermAction.ViewCollection);
                         return;
@@ -542,6 +621,11 @@ public sealed class RelationSelectBox : Panel
     private async Task RefreshListAsync(string? query)
     {
         CancelSearch();
+        if (NeedsWorker && _sourceCollection is null)
+        {
+            if (_recordId > 0 && _read is null) BeginSelectionRead();
+            return;
+        }
         var generation = _searchGeneration;
         var cancel = _pickerSearch = new CancellationTokenSource();
         var ct = cancel.Token;
@@ -633,38 +717,55 @@ public sealed class RelationSelectBox : Panel
 
     private async Task ConfirmOutsideRemovalAsync(List<RelationTarget> next, List<RelationTarget> lost, bool replacing)
     {
+        var generation = _selectionGeneration;
         var name = TitleText.FirstLine(_titles.GetValueOrDefault(lost[0], ""));
         var text = replacing
             ? $"Прежняя связь «{name}» не подходит под условие выбора: вернуть ее после замены будет нельзя."
             : $"Запись «{name}» не подходит под условие выбора: снятую связь выбрать снова будет нельзя.";
         var ok = TopLevel.GetTopLevel(this) is Window owner && await new SmartBase.Controls.Dialogs.ConfirmDialog(
             text, replacing ? "Заменить" : "Снять связь").ShowDialog<bool>(owner);
+        if (generation != _selectionGeneration || !CanSelect) return;
         if (ok) Apply(next);
         else foreach (var item in _shown) item.Refresh();
     }
 
-    private void Apply(List<RelationTarget> next)
+    private async void Apply(List<RelationTarget> next)
     {
+        var record = _recordId;
+        var generation = _selectionGeneration;
+        if (record <= 0 || !CanSelect) return;
+        _saving = true;
         try
         {
-            if (_recordId > 0) _repo.SetLinkEdges(_fieldId, _recordId, next);
+            if (NeedsWorker && _sourceCollection is int collection)
+                await _repo.SaveSelectionAsync(_fieldId, record, collection, _cfg, _selected, next);
+            else _repo.SetLinkEdges(_fieldId, record, next);
+            _cache?.Invalidate(_fieldId, record);
+            if (generation != _selectionGeneration || record != _recordId) return;
+            _selected.Clear();
+            _selected.AddRange(next);
+            RefreshDisplay();
+            Changed?.Invoke(this, EventArgs.Empty);
         }
         catch (PermissionDeniedException)
         {
-            SmartBase.Controls.Dialogs.PermissionNotice.Show(this, PermAction.EditRecord);
-            foreach (var item in _shown) item.Refresh();
-            return;
+            if (generation == _selectionGeneration) SmartBase.Controls.Dialogs.PermissionNotice.Show(this, PermAction.EditRecord);
         }
         catch (RelationConditionException ex)
         {
-            // Список устарел: запись перестала подходить, пока он был открыт.
-            AppNotifications.Info(ex.Message + " Список обновлен.");
-            RefreshList(_search?.Text);
-            return;
+            if (generation == _selectionGeneration) AppNotifications.Info(ex.Message + " Список обновлен.");
         }
-        _cache?.Invalidate(_fieldId, _recordId);
-        ReloadSelected(preferCache: false);
-        Changed?.Invoke(this, EventArgs.Empty);
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Serilog.Log.Warning("Не удалось сохранить связь: {ErrorType}", ex.GetType().Name);
+            if (generation == _selectionGeneration) AppNotifications.Error("Не удалось подтвердить сохранение. Проверьте список связей.");
+        }
+        finally
+        {
+            _saving = false;
+            if (generation == _selectionGeneration || (record == _recordId && TopLevel.GetTopLevel(this) is not null))
+                ReloadSelected(preferCache: false);
+        }
     }
 
     private static IBrush Brush(string key, Color fallback) =>

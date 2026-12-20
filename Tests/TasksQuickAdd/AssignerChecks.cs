@@ -38,21 +38,33 @@ internal static class AssignerChecks
             var second = Open(7202, "Вторая", "Второй исполнитель");
             var firstCollection = Prepare(first, "Задачи первой базы");
             var secondCollection = Prepare(second, "Задачи второй базы");
-            var firstTarget = new QuickCollectionOption(first.DbId, firstCollection, "Первая");
-            var secondTarget = new QuickCollectionOption(second.DbId, secondCollection, "Вторая");
 
-            // Скрыт только список: после записи контроллер не запускает лишнюю фоновую перезагрузку.
-            // Создание идет тем же событием формы и тем же QuickAdd, что у настоящего раздела.
-            var controller = new TasksControllerView { IsVisible = false };
+            // Как при показе раздела, ждем фоновой загрузки коллекций и пользователей
+            // обеих баз. Подмена списка коллекций пропустила бы загрузку исполнителей.
+            var controller = new TasksControllerView();
             controller.Initialize(databases);
             var list = controller.FindControl<TaskListView>("TaskList")!;
-            list.SetCollectionOptions([firstTarget, secondTarget], firstTarget);
-            Call(controller, "UpdateQuickUserOptions", first.DbId);
             var title = list.FindControl<TextBox>("QuickTitle")!;
             var executor = list.FindControl<ComboBox>("QuickExecutor")!;
             var collection = list.FindControl<ComboBox>("QuickCollection")!;
             var add = list.FindControl<Button>("QuickAddBtn")!;
             list.FindControl<DateField>("QuickDateField")!.Date = null;
+
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (collection.Items.Count < 2 && DateTime.UtcNow < deadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            var options = collection.Items.OfType<QuickCollectionOption>().ToList();
+            var firstTarget = options.Single(c => c.DbId == first.DbId && c.ColId == firstCollection);
+            var secondTarget = options.Single(c => c.DbId == second.DbId && c.ColId == secondCollection);
+            // После выбора из загруженных данных скрываем раздел, чтобы проверять
+            // каждую запись без дополнительной перезагрузки списка после создания.
+            collection.SelectedItem = firstTarget;
+            controller.IsVisible = false;
+            Expect(executor.Items.Contains("Первый исполнитель") && !executor.Items.Contains("Второй исполнитель"),
+                "первая база предлагает только своих исполнителей");
 
             executor.SelectedItem = "Первый исполнитель";
             Submit("Задача другому исполнителю");

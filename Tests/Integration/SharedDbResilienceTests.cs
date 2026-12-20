@@ -191,7 +191,11 @@ public sealed class SharedDbResilienceTests
             using var defDb    = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
             using var ws       = Workspace.Attach(registry, defDb);
 
-            foreach (var p in new[] { a, b, c }) NetworkPath.ForceNetwork(p);
+            foreach (var p in new[] { a, b, c })
+            {
+                NetworkPath.ForceNetwork(p);
+                DatabaseManager.CreateSqliteFile(p);
+            }
             NetworkPath.ForceServerRoot(a, @"\\stand\share");
             NetworkPath.ForceServerRoot(b, @"\\stand\share");
             NetworkPath.ForceServerRoot(c, @"\\other\share");
@@ -242,6 +246,7 @@ public sealed class SharedDbResilienceTests
             using var defDb    = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
             using var ws       = Workspace.Attach(registry, defDb);
             NetworkPath.ForceNetwork(shared);
+            DatabaseManager.CreateSqliteFile(shared);
             Assert.NotNull(ws.Mount(new DatabaseRefEntity { Id = 21, Name = "S", Path = shared, Provider = "sqlite" }));
 
             using var monitor = new DbHealthMonitor(ws, new MountQueue(ws));

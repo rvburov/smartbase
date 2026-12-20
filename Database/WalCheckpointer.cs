@@ -40,15 +40,22 @@ public static class WalCheckpointer
     public static void Watch(string dbPath)
     {
         if (PgConnectionInfo.IsPostgresConnectionString(dbPath) || NetworkPath.IsNetwork(dbPath)) return;
-        if (!_watched.TryAdd(dbPath, 0)) return;
-        lock (_watched) _timer ??= new Timer(_ => Tick(), null, 1000, 1000);
+        lock (_watched)
+        {
+            if (!_watched.TryAdd(dbPath, 0)) return;
+            _timer ??= new Timer(_ => Tick(), null, 1000, 1000);
+        }
     }
 
     /// <summary>База закрывается: перестать следить и дождаться идущего переноса (не дольше
     /// 30 с), чтобы его соединение не держало файл.</summary>
     public static void Unwatch(string dbPath)
     {
-        _watched.TryRemove(dbPath, out _);
+        lock (_watched)
+        {
+            _watched.TryRemove(dbPath, out _);
+            if (_watched.IsEmpty) { _timer?.Dispose(); _timer = null; }
+        }
         _again.TryRemove(dbPath, out _);
         _notBefore.TryRemove(dbPath, out _);
         var wait = System.Diagnostics.Stopwatch.StartNew();
@@ -65,13 +72,19 @@ public static class WalCheckpointer
 
     private static void Tick()
     {
-        foreach (var path in _watched.Keys)
+        foreach (var (path, _) in _watched)
         {
-            long length;
-            try { length = new FileInfo(path + "-wal").Length; }
+            // Размер сам по себе не повод ставить повтор каждую секунду, пока
+            // предыдущий перенос ждет читателей. Новые записи смогут вызвать Schedule.
+            if (_running.ContainsKey(path)) continue;
+            try
+            {
+                var wal = new FileInfo(path + "-wal");
+                if (wal.Exists && wal.Length > AppDbContext.WalSizeLimitBytes && _watched.ContainsKey(path))
+                    Schedule(path);
+            }
             catch (IOException) { continue; }
             catch (UnauthorizedAccessException) { continue; }
-            if (length > AppDbContext.WalSizeLimitBytes) Schedule(path);
         }
     }
 
@@ -104,7 +117,10 @@ public static class WalCheckpointer
                 _again.TryRemove(dbPath, out _);
                 await Hold(dbPath);   // отсрочку могли заказать, пока шел прошлый проход
                 using var conn = SqliteGate.NewConnection(
-                    new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString());
+                    new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+                    {
+                        DataSource = dbPath, Pooling = false, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite
+                    }.ToString());
                 conn.Open();
                 for (var attempt = 0; attempt < 120; attempt++)
                 {

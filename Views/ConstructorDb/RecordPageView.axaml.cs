@@ -149,12 +149,9 @@ public partial class RecordPageView : UserControl
     // программное MarkdownEditor.Text не приняли за правку пользователя (иначе перечитанное из БД
     // значение тут же писалось бы обратно и дергало таблицу). Имя гасит сам NavbarPage (SetTitle).
     //
-    // ВАЖНО: TextBox поднимает TextChanged ОТЛОЖЕННО, через диспетчер, — событие приходит уже
-    // после снятия флага, в том числе на установку текста при построении карточки. Поэтому флаг —
-    // не единственная защита: обработчики еще сверяют текст со значением и молчат, если оно не
-    // изменилось. Без этой сверки каждое построение карточек писало то же значение в базу и
-    // поднимало RecordChanged, а таблица по нему отменяла открытую правку ячейки — набор текста в
-    // таблице обрывался на первой паузе.
+    // Обрабатываем TextChanging сразу. Отложенный TextChanged может прийти уже
+    // после отключения базы и очистки панели, когда введенное значение потеряно.
+    // Служебные изменения текста фильтруем флагом и сверкой с текущей моделью.
     private bool _suppressAutoSave;
 
     // ── Нижний блок = редактор активного ТЕКСТОВОГО свойства ───────────────────
@@ -246,11 +243,11 @@ public partial class RecordPageView : UserControl
         // текстовое поле или «Название») задает _bottomTarget. Guard _suppressAutoSave — для
         // служебной установки текста. Параллельно синхронизируем инлайн-поле карточки той же цели
         // («Название» синхронизирует его само — сохраненным значением, см. ApplyTitleEdit).
-        MarkdownEditor.TextChanged += (_, _) =>
+        MarkdownEditor.TextChanging += (_, _) =>
         {
             if (_vm is null || _suppressAutoSave || _bottomTarget is null) return;
             var text = MarkdownEditor.Text ?? "";
-            if (text == _bottomTarget.Read()) return;   // отложенное TextChanged от установки текста — не правка
+            if (text == _bottomTarget.Read()) return;   // установка текста кодом — не правка
             _bottomTarget.Write(text);   // сохраняет значение и уведомляет таблицу
 
             if (!_bottomTarget.IsTitle && _bottomTarget.Inline is { } inline) ApplyInlineText(inline, text);
@@ -264,8 +261,24 @@ public partial class RecordPageView : UserControl
     /// <summary>Синхронизирует визуальное состояние кнопки с фактической видимостью блока коллекции.</summary>
     public void SetCollectionPanelOpen(bool isOpen) => HeaderBar.SetCollectionPanelOpen(isOpen);
 
+    internal sealed record SharedPage(RecordPageViewModel? Model, bool Denied = false);
+
+    internal static Task<SharedPage?> ReadSharedAsync(ConstructorRepository source, int? recordId, int? firstIn = null) =>
+        SectionRead.RunAsync(source, source.IsPostgres ? "PostgreSQL" : System.IO.Path.GetFileName(source.DbPath), () =>
+            SectionRead.Isolated(source, reader =>
+            {
+                using var scope = reader.OpenRelationReadScope();
+                var id = recordId ?? (firstIn is int cid
+                    ? reader.GetRecordsPageAfter(cid, null, null, 1).FirstOrDefault()?.Id : null);
+                if (id is not int rid || reader.GetRecord(rid)?.CollectionId is not int collection)
+                    return new SharedPage(null);
+                if (!reader.CanReadRelationCollection(collection)) return new SharedPage(null, Denied: true);
+                return new SharedPage(new RecordPageViewModel(reader, rid, collection, source));
+            }), budget: TimeSpan.FromSeconds(8));
+
     /// <param name="dbId">База показываемой записи: 0 — активная, &gt;0 — открыта межбазовым переходом.</param>
-    public void Show(ConstructorRepository repository, int recordId, int collectionId, int dbId = 0)
+    public void Show(ConstructorRepository repository, int recordId, int collectionId, int dbId = 0,
+                     RecordPageViewModel? snapshot = null)
     {
         // Порог медленности: список свойств рисованный, и открытие не зависит от числа свойств;
         // сюда уходит только чтение записи и полей.
@@ -278,7 +291,8 @@ public partial class RecordPageView : UserControl
         _reloadAfterList = false;   // показ строит панель заново — отложенное перечитывание не нужно
         _repo = repository;
         _dbId = dbId;
-        _vm = new RecordPageViewModel(repository, recordId, collectionId);
+        _vm = snapshot ?? new RecordPageViewModel(repository, recordId, collectionId);
+        ObserveSharedEdits(_vm);
         DataContext = _vm;
 
         HeaderBar.SetTitle(_vm.EditableTitle);
@@ -307,16 +321,48 @@ public partial class RecordPageView : UserControl
     /// не трогаем — чтобы не затереть набираемый текст; режим просмотра markdown сохраняется.
     /// WireAutoSave повторно НЕ вызываем (его LostFocus-подписки читают актуальный _vm).
     /// </summary>
-    public void ReloadFromDb()
+    public async void ReloadFromDb()
     {
+        if (SharedCellEdits.Applying is { } edit)
+        {
+            if (_vm is null || !ReferenceEquals(_repo, edit.Repo) || edit.Record != _vm.RecordId) return;
+            Touch();
+            if (edit.Field is int id)
+            {
+                if (_rowsByField.TryGetValue(id, out var row)) row.SetConfirmedValue(edit.Receipt.Value);
+                if (_fieldTargets.TryGetValue(id, out var target) && target.Inline is { IsFocused: false } inline)
+                    ApplyInlineText(inline, edit.Receipt.Value);
+                if (_bottomTarget?.FieldId == id && !MarkdownEditor.IsFocused) SetBottomText(edit.Receipt.Value);
+            }
+            else
+            {
+                _vm.SetConfirmedTitle(edit.Receipt.Value);
+                if (!HeaderBar.IsTitleEditing) HeaderBar.SetTitle(_vm.EditableTitle);
+                if (_titleTarget?.Inline is { IsFocused: false } title) ApplyInlineText(title, _vm.EditableTitle);
+                if (_bottomTarget is { IsTitle: true } && !MarkdownEditor.IsFocused) SetBottomText(_vm.EditableTitle);
+            }
+            ApplyFileSideEffects(edit.Receipt.Derived);
+            return;
+        }
         if (_vm is null || _repo is null || DeferReloadForList()) return;
         Touch();
 
         var recordId     = _vm.RecordId;
         var collectionId = _vm.CollectionId;
-        var preview      = FooterBar.IsPreview;
-
-        _vm = new RecordPageViewModel(_repo, recordId, collectionId);
+        var previous = _vm;
+        var repo = _repo;
+        if (repo.NeedsRelationSnapshot)
+        {
+            var stamp = DataStamp;
+            var page = await ReadSharedAsync(repo, recordId);
+            if (DataStamp != stamp || !ReferenceEquals(_vm, previous) || SharedCellEdits.Busy(repo)
+                || page?.Model is not { } snapshot || snapshot.CollectionId != collectionId
+                || !repo.CanReadRelationCollection(collectionId) || DeferReloadForList()) return;
+            _vm = snapshot;
+        }
+        else _vm = new RecordPageViewModel(repo, recordId, collectionId);
+        var preview = FooterBar.IsPreview;
+        ObserveSharedEdits(_vm);
         DataContext = _vm;
 
         // Заголовок — только если он не в режиме редактирования (SetTitle сам не дергает сохранение).
@@ -551,8 +597,14 @@ public partial class RecordPageView : UserControl
         _titleIndex    = -1;
         _titleSelected = false;
         _bottomTarget  = null;
-        _userOptions   = null;   // состав читаем заново на каждую сборку панели, но ОДИН раз
+        _userOptions   = _vm?.Users;
         if (_vm is null) return;
+        if (_vm.Relations is { } relations)
+            foreach (var (id, relation) in relations)
+            {
+                _relationText[id] = relation.Text;
+                _relationHasValues[id] = relation.HasLinks;
+            }
 
         // Цели нижнего блока заводятся здесь, по модели: открыть свойство снизу и вернуть его после
         // перечитывания нужно и без редактора на карточке. Инлайн-поле цели подставляется, пока над
@@ -745,10 +797,10 @@ public partial class RecordPageView : UserControl
     {
         var tb = FlatValueBox(watermark: PlaceholderTitle);
         ApplyInlineText(tb, _vm?.EditableTitle ?? "");
-        tb.TextChanged += (_, _) =>
+        tb.TextChanging += (_, _) =>
         {
             // Многострочное название в карточке усечено до первой строки и не правится (см.
-            // ApplyInlineText); установка текста кодом приходит сюда отложенно — сверка с
+            // ApplyInlineText); при установке текста кодом сверка с
             // сохраненным значением отличает ее от правки.
             if (_suppressBottomSync || tb.IsReadOnly) return;
             var text = tb.Text ?? "";
@@ -876,6 +928,16 @@ public partial class RecordPageView : UserControl
 
     private enum TitleSource { Header, Inline, Bottom }
 
+    private void ObserveSharedEdits(RecordPageViewModel page)
+    {
+        page.SharedSaved += receipt =>
+        {
+            if (!ReferenceEquals(_vm, page)) return;
+            ApplyFileSideEffects(receipt.Derived);
+            NotifyRecordChanged();
+        };
+    }
+
     // Сохранить набранное название и показать сохраненное в остальных местах. Источник правки не
     // трогаем: человек в нем печатает, и крайний пробел законно живет там, пока слово не допечатано
     // (сохраняется название без него — правило шапки, RecordPageViewModel.SaveTitleInput).
@@ -883,7 +945,7 @@ public partial class RecordPageView : UserControl
     {
         if (_vm is null) return;
         ApplyFileSideEffects(_vm.SaveTitleInput(text));   // «Название» — источник авто-file: обновить файл-ячейки
-        NotifyRecordChanged();
+        if (_repo?.UsesSharedCellQueue != true) NotifyRecordChanged();
 
         var shown = _vm.EditableTitle;
         if (source != TitleSource.Header) HeaderBar.SetTitle(shown);
@@ -1492,7 +1554,7 @@ public partial class RecordPageView : UserControl
     private void PersistProperty(PropertyRowVm row)
     {
         ApplyFileSideEffects(row.Persist());
-        NotifyRecordChanged();
+        if (_repo?.UsesSharedCellQueue != true) NotifyRecordChanged();
         PropertiesHost.RefreshValues();
     }
 
@@ -1503,7 +1565,7 @@ public partial class RecordPageView : UserControl
         foreach (var (fid, val) in changes)
         {
             // В модель — всегда: карточка файла могла быть не показана и построится позже.
-            if (_rowsByField.TryGetValue(fid, out var row)) row.Value = val;
+            if (_rowsByField.TryGetValue(fid, out var row)) row.SetConfirmedValue(val);
             if (_fileEditors.TryGetValue(fid, out var ed)) ed.SyncStorage(val);
         }
         PropertiesHost.RefreshValues();
@@ -1587,10 +1649,10 @@ public partial class RecordPageView : UserControl
                 if (fmt.Kind == NumberFormatKind.Plain)
                     tb.AddHandler(InputElement.TextInputEvent, OnNumberTextInput, RoutingStrategies.Tunnel);
                 tb.LostFocus += (_, _) => { suppress = true; tb.Text = NumberFormatValue.Format(row.Value, fmt); suppress = false; };
-                tb.TextChanged += (_, _) =>
+                tb.TextChanging += (_, _) =>
                 {
                     if (suppress) return;   // программная подмена показа — не значение
-                    // Событие отложенное и приходит уже после снятия suppress, поэтому сверяем не
+                    // При установке показа проверяем не
                     // флаг, а результат: отформатированный показ разбирается обратно в то же самое
                     // значение — значит это установка, а не правка.
                     var text    = tb.Text ?? "";
@@ -1674,10 +1736,10 @@ public partial class RecordPageView : UserControl
             case "url":
             {
                 var tb = FlatValueBox(row.Value, "https://");
-                tb.TextChanged += (_, _) =>
+                tb.TextChanging += (_, _) =>
                 {
                     var text = tb.Text ?? "";
-                    if (text == (row.Value ?? "")) return;   // отложенное TextChanged от установки текста — не правка
+                    if (text == (row.Value ?? "")) return;   // установка текста кодом — не правка
                     row.Value = text;
                     PersistProperty(row);
                 };
@@ -1720,10 +1782,13 @@ public partial class RecordPageView : UserControl
                     RecordId            = _vm?.RecordId ?? 0,
                 };
                 rel.Navigate += (_, t) => NavigateTo(t.DbId, t.RecordId);
+                var page = _vm;
                 rel.Changed += (_, _) =>
                 {
-                    _relationText.Remove(relFid);
-                    _relationHasValues.Remove(relFid);
+                    if (!ReferenceEquals(page, _vm) || page is null || page.RecordId != rel.RecordId) return;
+                    _relationText[relFid] = rel.SelectedText;
+                    _relationHasValues[relFid] = rel.HasLinks;
+                    if (page.Relations is { } relations) relations[relFid] = (rel.SelectedText, rel.HasLinks);
                     NotifyRecordChanged();
                     PropertiesHost.RefreshValues();
                     SchedulePropertyFilter();
@@ -1735,15 +1800,15 @@ public partial class RecordPageView : UserControl
             {
                 var tb = FlatValueBox();
                 ApplyInlineText(tb, row.Value ?? "");
-                tb.TextChanged += (_, _) =>
+                tb.TextChanging += (_, _) =>
                 {
                     if (_suppressBottomSync) return;   // программная установка из нижнего блока
                     // Значение многострочное — в поле лежит только первая строка (read-only):
                     // писать ее обратно нельзя, иначе остальные строки пропали бы. Проверка
-                    // дублирует guard выше: TextChanged приходит и после его снятия.
+                    // защищает от обратной записи усеченной первой строки.
                     if (tb.IsReadOnly) return;
                     var text = tb.Text ?? "";
-                    if (text == (row.Value ?? "")) return;   // отложенное TextChanged от установки текста — не правка
+                    if (text == (row.Value ?? "")) return;   // установка текста кодом — не правка
                     row.Value = text;
                     PersistProperty(row);
                     SyncBottomFromInline(tb);          // если поле открыто снизу — обновить большой редактор

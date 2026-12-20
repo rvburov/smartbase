@@ -287,10 +287,7 @@ public partial class TableView
     /// </summary>
     private const int MaxRangeRows = 100_000;
 
-    /// <summary>До скольких строк выделение читается сразу, без фона: такие диапазоны в основном
-    /// уже лежат в кеше таблицы, а недостающее дочитывается за доли секунды.
-    /// Значение живет в <see cref="VirtualRowList"/>: кеш страниц обязан вмещать этот диапазон,
-    /// иначе синхронный путь пошел бы читать строки из базы прямо на UI-потоке.</summary>
+    /// <summary>До скольких строк используем кеш, если в нем есть все нужные поля.</summary>
     private const int SyncRangeRows = VirtualRowList.SyncRangeRows;
 
     /// <summary>Больше ли строк, чем обрабатывается за раз. Если да — человеку сказано, почему
@@ -326,13 +323,28 @@ public partial class TableView
         var source = RowsSource;
         if (source is null || count <= 0) return [];
         if (TooManyRows(count)) return null;
-        if (count <= SyncRangeRows) return source.MaterializeRange(top, count, fieldIds);
+        if (count <= SyncRangeRows && source.CachedRange(top, count, fieldIds) is { } cached) return cached;
 
         // Порог медленности: чтение большого выделения (копирование, очистка, вставка, цвет).
         using var slow = SmartBase.Logging.Diag.Measure("чтение выделенных строк", SmartBase.Logging.Diag.UiQuery,
                                                         $"коллекция {_collectionId}, строк {count}, свойств {fieldIds.Count}");
-        return await WithProgressAsync<IReadOnlyList<TableRowVm>>("Чтение выделенных строк…",
-            async (progress, ct) => await source.MaterializeRangeAsync(top, count, fieldIds, progress, ct));
+        var repository = _repository;
+        var columns = _columnGeneration;
+        try
+        {
+            var rows = await WithProgressAsync<IReadOnlyList<TableRowVm>>("Чтение выделенных строк…",
+                async (progress, ct) => await source.MaterializeRangeAsync(top, count, fieldIds, progress, ct));
+            return ReferenceEquals(source, RowsSource) && columns == _columnGeneration ? rows : null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (ReferenceEquals(source, RowsSource))
+            {
+                DbErrors.HandleRead(ex, repository?.DbPath);
+                AppNotifications.Error("Не удалось прочитать выделенные строки. Операция прервана.");
+            }
+            return null;
+        }
     }
 
     /// <summary>
@@ -347,10 +359,20 @@ public partial class TableView
         using var cts = new CancellationTokenSource();
         Controls.Dialogs.ProgressDialog? dialog = null;
         var progress = new Progress<double>(f => dialog?.SetProgress(f, phase));
+        var source   = RowsSource;
+        var remoteWrite = !cancellable && _repository?.NeedsRelationSnapshot == true;
         var task     = work(progress, cts.Token);
 
-        if (VisualRoot is Avalonia.Controls.Window window && await Task.WhenAny(task, Task.Delay(400)) != task)
+        if (VisualRoot is Avalonia.Controls.Window window && await Task.WhenAny(task, Task.Delay(400)) != task
+            && ReferenceEquals(source, RowsSource))
         {
+            // Ожидание файловой системы может длиться минуты. Не запираем окно
+            // модальным диалогом без отмены и не выдаем ожидание за отказ записи.
+            if (remoteWrite)
+            {
+                AppNotifications.Info(phase + " Можно продолжать работу в другой базе.");
+                return await task;
+            }
             dialog = new Controls.Dialogs.ProgressDialog { Title = "Выделенные ячейки" };
             dialog.SetProgress(0, phase);
             if (cancellable) dialog.EnableCancel(() => cts.Cancel());

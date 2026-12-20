@@ -41,13 +41,15 @@ public sealed partial class ConstructorRepository
         Demand(PermAction.ViewCollection, collectionId);
         var path   = db.DbPath;
         var fields = fieldIds.ToList();
+        var paths  = SnapshotGridPaths();
 
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
             using var ctx = new AppDbContext(path);
-            ctx.ApplyPerformancePragmas();
-            var repo = new ConstructorRepository(ctx);
+            PrepareGridRead(ctx);
+            var repo = new ConstructorRepository(ctx) { Permissions = Permissions };
+            using var scope = new ForeignPropertyReader(paths).OpenScope();
 
             var page   = records(repo);
             var ids    = page.Records.Select(r => r.Id!.Value).ToList();
@@ -61,6 +63,26 @@ public sealed partial class ConstructorRepository
         }, ct);
     }
 
+    private int GridWriteBaseId()
+    {
+        if (!UsesSharedCellQueue) return 0;
+        return MountedBaseId > 0 ? MountedBaseId
+            : throw new DbUpdateConcurrencyException("Не удалось подтвердить номер общей базы.");
+    }
+
+    // У вставки, связей и отмены свои транзакции. Сохраняем одно подключение
+    // с проверенным номером и для досоздания, и для удаления пустых строк.
+    internal Task<T> GridBatchWorkAsync<T>(Func<ConstructorRepository, T> work) =>
+        RelationWorkAsync(repo =>
+        {
+            if (UsesSharedCellQueue)
+            {
+                repo.AutoContext.ExpectedBaseId = GridWriteBaseId();
+                repo.AutoContext.Database.OpenConnection();
+            }
+            return work(repo);
+        });
+
     /// <summary><see cref="SetCellsBulk"/> на отдельном подключении — для больших пакетов.</summary>
     public async Task<CellBulkResult> SetCellsBulkIsolatedAsync(int collectionId, IReadOnlyList<CellWrite> cells,
                                                                 IReadOnlyList<TitleWrite>? titles, string operation)
@@ -70,20 +92,25 @@ public sealed partial class ConstructorRepository
 
         var result = await Task.Run(() =>
         {
-            using var ctx = new AppDbContext(path);
+            using var ctx = new AppDbContext(path) { ExpectedBaseId = GridWriteBaseId() };
             // Столбец целиком — правка страницы каждой записи; перенос журнала в файл — в фоне,
             // после того как значения видны (WalCheckpointer).
             ctx.ApplyBulkPerformancePragmas();
             ctx.DeferCheckpoint();
+            if (ctx.ExpectedBaseId > 0) ctx.Database.OpenConnection();
             return new ConstructorRepository(ctx) { FileAutoPermissions = AutoFilePermissions }
                 .SetCellsBulk(collectionId, cells, titles, operation);
         });
 
         // Итог без списка изменений (больше предела отмены) не говорит, какие ячейки тронуты, —
         // тогда берем все, что просили записать.
-        ForgetTracked(result.ChangesTruncated
-            ? cells.Select(c => (c.RecordId, (int?)c.FieldId)).Concat((titles ?? []).Select(t => (t.RecordId, (int?)null)))
-            : result.Changes.Select(c => (c.RecordId, c.FieldId)));
+        try
+        {
+            ForgetTracked(result.ChangesTruncated
+                ? cells.Select(c => (c.RecordId, (int?)c.FieldId)).Concat((titles ?? []).Select(t => (t.RecordId, (int?)null)))
+                : result.Changes.Select(c => (c.RecordId, c.FieldId)));
+        }
+        catch (ObjectDisposedException) { /* запись завершилась после отключения базы, старого кеша уже нет */ }
         return result;
     }
 
@@ -91,36 +118,34 @@ public sealed partial class ConstructorRepository
     public async Task<LinkBulkResult> SetLinksBulkIsolatedAsync(int collectionId, IReadOnlyList<LinkWrite> writes, string operation)
     {
         Demand(PermAction.EditRecord, collectionId);
-        var path = db.DbPath;
-
-        var result = await Task.Run(() =>
+        var result = await GridBatchWorkAsync(repo =>
         {
-            using var ctx = new AppDbContext(path);
-            ctx.ApplyBulkPerformancePragmas();
-            ctx.DeferCheckpoint();   // перенос журнала — в фоне, см. SetCellsBulkIsolatedAsync
-            return new ConstructorRepository(ctx) { Permissions = Permissions }.SetLinksBulk(collectionId, writes, operation);
+            repo.AutoContext.ApplyBulkPerformancePragmas();
+            repo.AutoContext.DeferCheckpoint();
+            return repo.SetLinksBulk(collectionId, writes, operation);
         });
 
         var touched = (result.ChangesTruncated ? writes.Select(w => (w.RecordId, w.FieldId))
             : result.Changes.Select(c => (c.RecordId, c.FieldId))).ToHashSet();
-        foreach (var link in db.DbRecordLinks.Local.Where(l => touched.Contains((l.FromRecordId, l.FieldId))).ToList())
-            db.Entry(link).State = EntityState.Detached;
-        ForgetTracked(touched.Select(c => (c.RecordId, (int?)null)));
+        try
+        {
+            foreach (var link in db.DbRecordLinks.Local.Where(l => touched.Contains((l.FromRecordId, l.FieldId))).ToList())
+                db.Entry(link).State = EntityState.Detached;
+            ForgetTracked(touched.Select(c => (c.RecordId, (int?)null)));
+        }
+        catch (ObjectDisposedException) { /* связи сохранены, прежняя база уже отключена */ }
         return result;
     }
 
     /// <summary><see cref="ResolveRelationTitles"/> на отдельном подключении.</summary>
     public Task<Dictionary<string, TitleResolution>> ResolveRelationTitlesIsolatedAsync(int fieldId, IReadOnlyCollection<string> texts)
     {
-        Demand(PermAction.ViewCollection, CollectionOfField(fieldId));
-        var path = db.DbPath;
         var list = texts.ToList();
-
-        return Task.Run(() =>
+        return RelationWorkAsync(repo =>
         {
-            using var ctx = new AppDbContext(path);
-            ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx) { Permissions = Permissions }.ResolveRelationTitles(fieldId, list);
+            PrepareGridRead(repo.AutoContext);
+            repo.Demand(PermAction.ViewCollection, repo.CollectionOfField(fieldId));
+            return repo.ResolveRelationTitles(fieldId, list);
         });
     }
 

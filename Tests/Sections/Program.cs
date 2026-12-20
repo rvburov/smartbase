@@ -70,6 +70,7 @@ var detailMs = double.Parse(Arg("--detail") ?? "1000");   // пауза не к�
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 if (only == "sidebarfilter") return SidebarFilterChecks.Run();
+if (only == "dbload") return DatabaseLoadChecks.Run(args.Contains("--test-pg"));
 if (only == "mainwindow") return RemovedLibraryMainWindowChecks.Run();
 if (only == "theme") return ThemeSwitchChecks.Run();
 
@@ -1748,7 +1749,7 @@ async Task SidebarOps()
     File.Copy(Path.Combine(srcDir, "main.db"), extraPath);
     var entry = registry.Add("Подключенная", extraPath);
     Call(Get(main, "_mountQueue")!, "Enqueue", entry);
-    Call(main, "SyncMountedToUi");
+    Call(main, "SyncMountedToUi", false);
     Check("подключение: заглушка");
     await Settle(1, 120);
     Check("подключение: база подключена");
@@ -1765,7 +1766,7 @@ async Task SidebarOps()
     var lost  = registry.Add("Недоступная", Path.Combine(runDir, "нет-такой-папки", "недоступная.db"));
     var queue = Get(main, "_mountQueue")!;
     Call(queue, "MarkFailed", lost.Id, "Недоступная", "недоступна: файл не найден", null!);
-    Call(main, "SyncMountedToUi");
+    Call(main, "SyncMountedToUi", false);
     // Settle здесь не годится: недоступная база числится в очереди до уборки, и он прождал бы
     // каждый раз до упора. Хватает паузы, за которую окно разберет свою очередь работ.
     await Task.Delay(500);
@@ -1804,7 +1805,7 @@ async Task SidebarOps()
     Call(main, "SetDbStatus", back, null!);
     Call(queue, "Forget", lost.Id);
     registry.Remove(lost.Id);
-    Call(main, "SyncMountedToUi");
+    Call(main, "SyncMountedToUi", false);
     await Settle(0.5, 30);
     Check("недоступная база убрана");
 

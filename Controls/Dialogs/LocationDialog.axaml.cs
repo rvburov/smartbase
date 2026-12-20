@@ -14,7 +14,7 @@ public partial class LocationDialog : Window
     private readonly IReadOnlyList<DbOption> _dbs;
     private readonly int _originalDbId;
     private readonly IReadOnlySet<int>? _excludeGroupSubtrees;
-    private List<(string Label, int? Id)> _groups = [];
+    private readonly GroupLocationLoader _location;
 
     private ConstructorRepository CurrentRepo => _dbs[Math.Max(0, DbCombo.SelectedIndex)].Repo;
     private int                   CurrentDbId => _dbs[Math.Max(0, DbCombo.SelectedIndex)].Id;
@@ -25,6 +25,7 @@ public partial class LocationDialog : Window
                           IReadOnlySet<int>? excludeGroupSubtrees = null)
     {
         InitializeComponent();
+        _location = new(this, LocationCombo, ready => ConfirmBtn.IsEnabled = ready, message => SmartBase.Utils.DbErrors.Notify?.Invoke(message));
         _dbs = dbs;
         _originalDbId = currentDbId;
         _excludeGroupSubtrees = excludeGroupSubtrees;
@@ -39,7 +40,9 @@ public partial class LocationDialog : Window
 
         CancelBtn.Click  += (_, _) => Close(null);
         ConfirmBtn.Click += (_, _) =>
-            Close(new LocationDialogResult(_groups[Math.Max(0, LocationCombo.SelectedIndex)].Id, CurrentDbId));
+        {
+            if (_location.Ready) Close(new LocationDialogResult(_location.SelectedId, CurrentDbId));
+        };
     }
 
     private int IndexOfDb(int dbId)
@@ -53,9 +56,6 @@ public partial class LocationDialog : Window
     {
         // Ветки перемещаемых групп исключаем только в их собственной БД; при переносе в другую — все доступны.
         var exclude = CurrentDbId == _originalDbId ? _excludeGroupSubtrees : null;
-        _groups = GroupLocationOptions.Build(CurrentRepo.GetAllGroups(), excludeSubtreeRoots: exclude);
-        LocationCombo.ItemsSource = _groups.Select(g => g.Label).ToList();
-        var idx = selectGroupId.HasValue ? _groups.FindIndex(g => g.Id == selectGroupId) : -1;
-        LocationCombo.SelectedIndex = idx >= 0 ? idx : 0;
+        _ = _location.LoadAsync(CurrentRepo, selectGroupId, exclude);
     }
 }

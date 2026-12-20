@@ -11,7 +11,7 @@ public record CreateItemResult(string Type, string Name, int? ParentId, int DbId
 public partial class CreateItemDialog : Window
 {
     private readonly IReadOnlyList<DbOption> _dbs;
-    private List<(string Label, int? Id)> _groups = [];
+    private readonly GroupLocationLoader _location;
 
     private ConstructorRepository CurrentRepo => _dbs[Math.Max(0, DbCombo.SelectedIndex)].Repo;
     private int                   CurrentDbId => _dbs[Math.Max(0, DbCombo.SelectedIndex)].Id;
@@ -22,6 +22,7 @@ public partial class CreateItemDialog : Window
                             int? presetParentId = null)
     {
         InitializeComponent();
+        _location = new(this, LocationCombo, ready => ConfirmBtn.IsEnabled = ready, ShowError);
         _dbs = dbs;
 
         TypeCombo.ItemsSource   = new[] { "Коллекция", "Группа" };
@@ -51,14 +52,12 @@ public partial class CreateItemDialog : Window
     // Перестроить «Расположение» под выбранную БД; selectParentId — какую группу выделить.
     private void RebuildLocation(int? selectParentId)
     {
-        _groups = GroupLocationOptions.Build(CurrentRepo.GetAllGroups());
-        LocationCombo.ItemsSource = _groups.Select(g => g.Label).ToList();
-        var idx = selectParentId.HasValue ? _groups.FindIndex(g => g.Id == selectParentId) : -1;
-        LocationCombo.SelectedIndex = idx >= 0 ? idx : 0;
+        _ = _location.LoadAsync(CurrentRepo, selectParentId);
     }
 
-    private void TryConfirm()
+    private async void TryConfirm()
     {
+        if (!ConfirmBtn.IsEnabled || !_location.Ready) return;
         var name = NameBox.Text?.Trim() ?? "";
         var type = TypeCombo.SelectedIndex == 1 ? "group" : "collection";
 
@@ -69,12 +68,12 @@ public partial class CreateItemDialog : Window
             return;
         }
 
-        var parentId = _groups[Math.Max(0, LocationCombo.SelectedIndex)].Id;
-        var repo     = CurrentRepo;   // проверка уникальности — в выбранной БД
-
-        var exists = type == "group"
+        var parentId = _location.SelectedId;
+        var duplicate = await _location.ExistsAsync(CurrentRepo, repo => type == "group"
             ? repo.GroupNameExists(name, parentId)
-            : repo.CollectionNameExists(name, parentId);
+            : repo.CollectionNameExists(name, parentId));
+        if (duplicate is not bool exists || NameBox.Text?.Trim() != name ||
+            (TypeCombo.SelectedIndex == 1) != (type == "group")) return;
         if (exists)
         {
             ShowError(type == "group"

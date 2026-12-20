@@ -35,11 +35,11 @@ public partial class PropertyEditorDialog
     }
 
     private List<RelationPropertyItem> RelationProperties(ConstructorRepository? repo, int collectionId) =>
-        repo is null ? [] : repo.GetRelationPropertyOptions(collectionId)
+        repo is null ? [] : TargetOptions(repo, collectionId, false)
             .Select(p => new RelationPropertyItem(p.Key, p.Name, p.FieldType, p.ConfigJson)).ToList();
 
     private List<RelationPropertyItem> AutoRelationProperties(ConstructorRepository? repo, int collectionId) =>
-        repo is null ? [] : repo.GetAutoRelationPropertyOptions(collectionId)
+        repo is null ? [] : TargetOptions(repo, collectionId, true)
             .Select(p => new RelationPropertyItem(p.Key, p.Name, p.FieldType, p.ConfigJson)).ToList();
 
     private void PopulateRelationProperties()
@@ -82,7 +82,7 @@ public partial class PropertyEditorDialog
     private void PopulateComputedRelations()
     {
         if (_systemMode || _repository is null) return;
-        ComputedRelationCombo.ItemsSource = _repository.GetFields(_collectionId)
+        ComputedRelationCombo.ItemsSource = EditorFields
             .Where(f => f.FieldType == "relation" && f.Id != _editFieldId)
             .Select(f => new RelationFieldItem(f.Id!.Value, f.Name, f.ConfigJson)).ToList();
         ComputedRelationCombo.SelectedIndex = -1;

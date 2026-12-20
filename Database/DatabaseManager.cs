@@ -47,11 +47,15 @@ public sealed partial class DatabaseManager : IDisposable
     // Фоновые чистки, запущенные при монтировании (автоочистка журнала и очереди задач).
     // Их обязан дождаться Dispose — см. WaitMaintenance.
     private readonly List<Task> _maintenance = [];
+    private static int _sqliteCount;
+    private int _disposed;
+    internal static int OpenSqliteCount => Volatile.Read(ref _sqliteCount);
 
     // Что сделали миграции при монтировании — для записи об открытии базы.
     private readonly record struct MigrationReport(string From, string To, int Count, TimeSpan Elapsed);
 
-    private DatabaseManager(int dbId, string name, string path, string provider, Action<string, double?>? stage)
+    private DatabaseManager(int dbId, string name, string path, string provider, Action<string, double?>? stage,
+                            AppDbContext? verified = null)
     {
         DbId     = dbId;
         Name     = name;
@@ -94,7 +98,7 @@ public sealed partial class DatabaseManager : IDisposable
                 Log.Warning("База «{Name:l}»: путь {Path:l} определен как локальный, но файл помечен как общий — открываю как сетевую (журнал DELETE)",
                             name, path);
             }
-            Context  = new AppDbContext(path);
+            Context  = verified ?? new AppDbContext(path);
 
             // Все изменения схемы применяются автоматически через EF Core Migrations.
             // Любая будущая правка сущностей → `dotnet ef migrations add ...` →
@@ -157,12 +161,14 @@ public sealed partial class DatabaseManager : IDisposable
         // Постоянный номер базы для межбазовых связей (db_meta, одинаков на всех компьютерах).
         // Без права записи номер не заводится: база работает, но целью новой межбазовой связи
         // стать не может.
-        try { Constructor.EnsureRelationBaseId(RelationDbResolver.KnownLinkIds()); }
+        try { Constructor.MountedBaseId = Constructor.EnsureRelationBaseId(RelationDbResolver.KnownLinkIds()); }
         catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or IOException
                                       or InvalidOperationException)
         {
             Log.Warning("База «{Name:l}»: номер для межбазовых связей не заведен ({ErrorType})", name, ex.GetType().Name);
         }
+
+        if (IsShared && !Context.IsPostgres) Context.ExpectedBaseId = Constructor.MountedBaseId;
 
         // Незавершенный generic-перенос (kill посреди пакетной заливки из БД другого
         // провайдера) оставляет частичную копию под маркером crossmove.pending.* —
@@ -215,6 +221,7 @@ public sealed partial class DatabaseManager : IDisposable
 
         MountDuration = watch.Elapsed;
         LogMounted(migrated, calendar);
+        if (provider == "sqlite") Interlocked.Increment(ref _sqliteCount);
     }
 
     // Одна запись на монтирование — история работы с базами в журнале диагностики: где лежит,
@@ -276,21 +283,27 @@ public sealed partial class DatabaseManager : IDisposable
     /// видит «зависший» прогресс десятки секунд.</summary>
     public static DatabaseManager Open(int dbId, string name, string path,
         string provider = "sqlite", Action<string, double?>? stage = null)
-        => new(dbId, name, path, provider, stage);
+    {
+        // Первое открытие основной базы и стендов может создать файл.
+        // Для подключения из реестра служит OpenRegisteredSqlite.
+        if (provider != "postgres" && !File.Exists(path))
+        {
+            using var file = File.OpenHandle(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        }
+        return new(dbId, name, path, provider, stage);
+    }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (Provider == "sqlite") Interlocked.Decrement(ref _sqliteCount);
         WaitMaintenance();
         // Файл по этому адресу могут подменить другой базой — номер связи перечитается.
         ConstructorRepository.ForgetRelationBaseId(Context.DbPath);
         Context.Dispose();
         // Фоновый перенос журнала (WalCheckpointer) не должен держать файл закрытой базы.
         if (Provider == "sqlite") WalCheckpointer.Unwatch(Path);
-        // Закрыли базу — закрываем и пул подключений к ее файлу. Иначе простаивающие
-        // соединения пула держат файл открытым (в WAL — с общим замком: другой процесс не
-        // сможет перевести журнал в DELETE, стенд --check-pragmas ловил здесь «database is
-        // locked»), а после потери сетевой базы повторное монтирование брало бы из пула
-        // мертвый хендл (см. AppDbContext.ResetPool).
+        // Освобождаем дескрипторы локального пула. Общие файлы открываются без пула.
         if (Provider == "sqlite") AppDbContext.ResetPool(Path);
     }
 
@@ -389,7 +402,7 @@ public sealed partial class DatabaseManager : IDisposable
         {
             try
             {
-                using var ctx = new AppDbContext(path);
+                using var ctx = new AppDbContext(path) { ExpectedBaseId = db.ExpectedBaseId };
                 ctx.ApplyPerformancePragmas();
                 ctx.Database.OpenConnection();
                 try
@@ -437,7 +450,7 @@ public sealed partial class DatabaseManager : IDisposable
         {
             try
             {
-                using var ctx = new AppDbContext(path);
+                using var ctx = new AppDbContext(path) { ExpectedBaseId = db.ExpectedBaseId };
                 ctx.ApplyPerformancePragmas();
                 ctx.Database.OpenConnection();
                 try
@@ -538,10 +551,8 @@ public sealed partial class DatabaseManager : IDisposable
     // «уже примененную». После этого Migrate() накатит только последующие миграции.
     private static MigrationReport? ApplySchemaMigrations(AppDbContext db, string path, string name, Action<string, double?>? stage)
     {
-        var dbFileExists = File.Exists(path);
-
-        // Случай 1: БД еще не существует — Migrate() сам создаст ее и применит все миграции по порядку.
-        if (!dbFileExists)
+        // Миграции никогда не создают отсутствующий файл по пути из реестра.
+        if (new FileInfo(path).Length == 0)
         {
             var all   = db.Database.GetPendingMigrations().ToList();
             var fresh = Stopwatch.StartNew();

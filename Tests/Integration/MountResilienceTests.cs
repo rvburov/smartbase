@@ -198,6 +198,7 @@ public sealed class MountResilienceTests
             var defDb = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
             using var ws = Workspace.Attach(registry, defDb);
             NetworkPath.ForceNetwork(shared);
+            using (DatabaseManager.Open(31, "S", shared)) { }
             var entry = new DatabaseRefEntity { Id = 31, Name = "S", Path = shared, Provider = "sqlite" };
 
             var queue = new MountQueue(ws);
@@ -251,6 +252,7 @@ public sealed class MountResilienceTests
             using var registry = DatabaseRegistry.Open(def, appDb);
             var defDb = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
             var ws    = Workspace.Attach(registry, defDb);
+            DatabaseManager.CreateSqliteFile(other);
             Assert.NotNull(ws.Mount(new DatabaseRefEntity { Id = 41, Name = "O", Path = other, Provider = "sqlite" }));
 
             var sw = Stopwatch.StartNew();

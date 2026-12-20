@@ -554,10 +554,48 @@ public sealed class GridPagesTests
         Assert.Equal(view.Count - 1, sorted[view[^1]]);
     }
 
+    [Fact]
+    public async Task Grid_reads_never_query_the_callers_context()
+    {
+        using var db = new TempDatabase();
+        var s = Seed(db, 12);
+        var context = new SmartBase.Database.AppDbContext(db.Path);
+        var repo = new ConstructorRepository(context) { Permissions = db.Permissions };
+        context.Dispose(); // Любой SQL на контексте окна теперь приведет к ошибке.
+        var page = await repo.LoadPageAsync(s.Col, r => new ConstructorRepository.RecordPage(
+            r.GetRecordsPage(s.Col, 0, 5)), null);
+        Assert.Equal(5, page.Page.Records.Count);
+        var values = await repo.LoadValuesAsync(Ids(page.Page.Records), [s.Text]);
+        Assert.NotEmpty(values.Values);
+        var filters = new Dictionary<string, HashSet<string>> { [s.Text.ToString()] = ["Омск"] };
+        var ids = await repo.GetFilteredRecordIdsAsync(s.Col, filters, false, s.Num.ToString(), true, "number", default);
+        Assert.NotEmpty(ids);
+        Assert.All(ids, id => Assert.Equal("Омск", s.TextOf[id]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Title_sort_keeps_table_order_for_ties_and_empty_titles_last(bool asc)
+    {
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        var col = SampleData.AddCollection(repo).Id!.Value;
+        var a = SampleData.AddRecord(repo, col, "Б", 500).Id!.Value;
+        var b = SampleData.AddRecord(repo, col, "Б", 100).Id!.Value;
+        var hidden = SampleData.AddRecord(repo, col, "В", 200).Id!.Value;
+        var c = SampleData.AddRecord(repo, col, "А", 300).Id!.Value;
+        var empty = SampleData.AddRecord(repo, col, "", 400).Id!.Value;
+        repo.SaveRecordDisplay(col, [(hidden, false, 0)]);
+        var actual = await repo.GetFilteredRecordIdsAsync(col, new Dictionary<string, HashSet<string>>(), true,
+            TableRowVm.TitleKey, asc, "text", default);
+        Assert.Equal(asc ? new[] { c, b, a, empty } : new[] { b, a, c, empty }, actual);
+    }
+
     // Копирование и вставка (этап 3) читают диапазон строк синхронно из кеша страниц, а страницы
     // рисованной сетки несут значения только колонок окна: поле вне окна из кеша брать нельзя.
     [Fact]
-    public void Materialize_range_reads_fields_outside_the_column_window_from_the_database()
+    public async Task Materialize_range_reads_fields_outside_the_column_window_from_the_database()
     {
         using var db = new TempDatabase();
         var s    = Seed(db, 12);
@@ -572,10 +610,12 @@ public sealed class GridPagesTests
         Assert.Equal("", cached[s.Num.ToString()]);   // числа в кеше нет — колонка вне окна
 
         // Поле окна — из кеша (те же строки); поле вне окна — из базы, со значениями.
-        var fromCache = list.MaterializeRange(0, 5, [s.Text]);
+        var fromCache = list.CachedRange(0, 5, [s.Text]);
+        Assert.NotNull(fromCache);
         Assert.Same(cached, fromCache[1]);
 
-        var fromDb = list.MaterializeRange(0, 5, [s.Num]);
+        Assert.Null(list.CachedRange(0, 5, [s.Num]));
+        var fromDb = await list.MaterializeRangeAsync(0, 5, [s.Num], null, default);
         Assert.Equal(5, fromDb.Count);
         Assert.NotSame(cached, fromDb[1]);
         foreach (var row in fromDb)

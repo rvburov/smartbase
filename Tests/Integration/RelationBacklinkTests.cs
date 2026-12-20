@@ -348,6 +348,7 @@ public sealed class RelationBacklinkWorkspaceTests
             using var registry = DatabaseRegistry.Open(def, appDb);
             var defDb = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
             var ws = Workspace.Attach(registry, defDb);
+            DatabaseManager.CreateSqliteFile(other);
             var accounting = ws.Mount(registry.Add("Учет", other))!;
             var invoices = accounting.Constructor;
             RelationDbResolver.Configure(ws);

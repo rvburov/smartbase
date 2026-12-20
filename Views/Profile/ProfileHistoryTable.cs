@@ -41,7 +41,7 @@ public partial class ProfileView
 
     private List<DatabaseManager> _historyDbs = [];
     private DatabaseManager? _historyDb;
-    private bool _historyLoading;
+    private readonly HashSet<DatabaseManager> _historyLoading = [];
     private bool _historyEnd;
     // Поколение запроса: смена базы/фильтра во время чтения страницы обесценивает результат.
     private int _historyGen;
@@ -125,8 +125,7 @@ public partial class ProfileView
 
     private async Task LoadMoreHistoryAsync()
     {
-        if (_historyDb is null || _historyLoading || _historyEnd) return;
-        _historyLoading = true;
+        if (_historyDb is null || _historyEnd || !_historyLoading.Add(_historyDb)) return;
         var gen       = _historyGen;
         var requestDb = _historyDb;
         try
@@ -161,11 +160,11 @@ public partial class ProfileView
         }
         finally
         {
-            _historyLoading = false;
+            _historyLoading.Remove(requestDb);
             // Пока шло чтение, таблицу перезапросили (база, фильтр, сортировка): первая страница
             // нового запроса не стартовала — чтение было занято. Догоняем, иначе таблица так и
             // осталась бы пустой.
-            if (gen != _historyGen) _ = LoadMoreHistoryAsync();
+            if (gen != _historyGen && ReferenceEquals(_historyDb, requestDb)) _ = LoadMoreHistoryAsync();
         }
     }
 

@@ -1,3 +1,4 @@
+using SmartBase.Database.Repositories;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -207,7 +208,7 @@ public sealed class SecretsView : UserControl
                                            .ShowDialog<string?>(win);
 
         if (!string.IsNullOrEmpty(password))
-            await RunAdminAsync(win, db, () => db.Permissions.SetPassword(password));
+            await RunAdminAsync(win, db, p => p.SetPassword(password));
 
         Build();
     }
@@ -222,7 +223,7 @@ public sealed class SecretsView : UserControl
                 confirmText: "Убрать")
             .ShowDialog<bool>(win);
 
-        if (yes) await RunAdminAsync(win, db, () => db.Permissions.RemovePassword());
+        if (yes) await RunAdminAsync(win, db, p => p.RemovePassword());
 
         Build();
     }
@@ -246,25 +247,30 @@ public sealed class SecretsView : UserControl
         return null;
     }
 
-    /// <summary>
-    /// Действие администратора базы. Админство могли отозвать, пока было открыто окно ввода, —
-    /// тогда служба прав бросает, и причина показывается словами, как в панели администратора
-    /// (<c>ProfileView.RunAdminAction</c>); список после этого перестраивается и строка уходит.
-    /// </summary>
-    private static async Task RunAdminAsync(Window win, DatabaseManager db, Action action)
+    private readonly HashSet<DatabaseManager> _saving = [];
+
+    private async Task RunAdminAsync(Window win, DatabaseManager db, Action<PermissionService> action)
     {
+        if (!ReferenceEquals(_workspace?.Get(db.DbId), db) || !_saving.Add(db)) return;
         try
         {
-            action();
+            var result = await db.Permissions.RunIsolatedAsync(db.Constructor.MountedBaseId, p =>
+            {
+                if (!p.IsAdmin) return false;
+                action(p);
+                return true;
+            }, write: true);
+            if (!ReferenceEquals(_workspace?.Get(db.DbId), db)) return;
+            result.Apply(true);
+            if (!result.Value && win.IsVisible)
+                await ConfirmDialog.Info("Права администратора отозваны.").ShowDialog(win);
         }
-        catch (InvalidOperationException error)
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            await ConfirmDialog.Info(error.Message).ShowDialog(win);
+            DbErrors.HandleRead(error, db.Path);
+            DbErrors.Notify?.Invoke("Нет подтверждения изменения пароля. Проверьте состояние базы перед повтором.");
         }
-        catch (Exception error) when (DbErrors.Handle(error, db.Constructor.DbPath))
-        {
-            // Сетевая база отвалилась посреди записи: уведомление уже показано.
-        }
+        finally { _saving.Remove(db); }
     }
 
     // ── Пароль сервера PostgreSQL ─────────────────────────────────────────────

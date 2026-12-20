@@ -91,6 +91,7 @@ public sealed class PermissionMaskMigrationTests
         var path = TempDatabase.NewTempPath();
         try
         {
+            using (File.OpenHandle(path, FileMode.CreateNew, FileAccess.Write)) { }
             using (var old = new AppDbContext(path))
             {
                 old.GetService<IMigrator>().Migrate(PreviousMigration);

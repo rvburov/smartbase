@@ -24,6 +24,14 @@ public static class NetworkPath
     // Ключ кеша и пометок: UNC-строка остается как есть, остальное — полный путь.
     private static string Full(string path) => IsUnc(path) ? path : System.IO.Path.GetFullPath(path);
 
+    // Вызов с потока окна для уже открытых баз. Не обращается к файловой системе.
+    internal static bool IsKnownNetwork(string path)
+    {
+        if (IsUnc(path)) return true;
+        var full = Full(path);
+        return Forced.ContainsKey(full) || !Cache.TryGetValue(full, out var network) || network;
+    }
+
     public static bool IsNetwork(string path)
     {
         if (string.IsNullOrEmpty(path)) return false;

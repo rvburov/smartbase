@@ -14,7 +14,7 @@ public partial class PropertyEditorDialog
 
     private void InitializeDatePeriod()
     {
-        _datePeriodSources = _repository.GetFields(_collectionId)
+        _datePeriodSources = EditorFields
             .Where(field => field.FieldType == "date" && field.Id is not null && field.Id != _editFieldId)
             .Select(field => new DatePeriodFieldItem(field.Id!.Value, field.Name)).ToList();
         _types = FieldTypes.Select(type => type.Type != "date_period" ? type : new FieldTypeItem

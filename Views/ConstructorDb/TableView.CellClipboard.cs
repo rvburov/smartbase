@@ -45,17 +45,34 @@ public partial class TableView
         FollowSelectionIdentity();
         if (_cellRange is not { } range || _repository is null) return false;
 
+        var source = _repository;
+        var origin = RowsSource;
+        var collection = _collectionId;
+        bool Current() => ReferenceEquals(source, _repository) && ReferenceEquals(origin, RowsSource)
+            && collection == _collectionId && Equals(_cellRange, range) && source.CanReadRelationCollection(collection);
         var columns = range.VisibleColumns(VisibleDataColumns());
         if (columns.Count == 0 || TooManyCells((long)range.RowCount * columns.Count)) return false;
         if (await RowsOfRangeAsync(range.Top, range.RowCount, FieldIdsOf(columns)) is not { Count: > 0 } rows) return false;
 
         // Связь уходит в буфер названиями связанных записей через разделитель столбца — так ее
         // показывает ячейка, и так она вставляется обратно. Названия порциями на столбец.
+        if (!Current()) return false;
         var recordIds = rows.Select(r => r.RecordId).ToList();
-        var links     = new Dictionary<int, Dictionary<int, List<(RelationTarget Target, string Display)>>>();
+        var fields = new Dictionary<int, int>();
         foreach (var c in columns)
             if (FieldTypeInfo.IsRelation(_colDefs[c].FieldType) && int.TryParse(_colDefs[c].Key, out var relationField))
-                links[c] = LinksOf(relationField, recordIds);
+                fields[c] = relationField;
+        var links = new Dictionary<int, Dictionary<int, List<(RelationTarget Target, string Display)>>>();
+        if (fields.Count > 0)
+        {
+            try
+            {
+                links = await source.RelationWorkAsync(reader => fields.ToDictionary(pair => pair.Key,
+                    pair => LinksOf(reader, pair.Value, recordIds)));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); return false; }
+            if (!Current()) return false;
+        }
 
         string Text(TableRowVm row, int c) =>
             links.TryGetValue(c, out var byRecord)
@@ -77,17 +94,16 @@ public partial class TableView
         var payload = relationCells.Count == 0 ? null : new RelationClipboard(1, text,
             RelationDbResolver.DbIdFor(_repository), _repository.RelationDatabaseIdentity,
             _repository.GetRelationDatabaseIdentities(relationCells.SelectMany(c => c.Targets)), relationCells);
-        return await SetClipboardTextAsync(text, payload);
+        return await SetClipboardTextAsync(text, payload) && Current();
     }
 
     // Связи столбца для многих записей — порциями: список id уходит в запрос параметром.
-    private Dictionary<int, List<(RelationTarget Target, string Display)>> LinksOf(int fieldId, List<int> recordIds)
+    private static Dictionary<int, List<(RelationTarget Target, string Display)>> LinksOf(ConstructorRepository reader, int fieldId, List<int> recordIds)
     {
         var all = new Dictionary<int, List<(RelationTarget Target, string Display)>>();
-        if (_repository is null) return all;
 
         foreach (var chunk in recordIds.Chunk(5_000))
-            foreach (var (recordId, list) in _repository.GetRelationLinksBatch(fieldId, chunk.ToList()))
+            foreach (var (recordId, list) in reader.GetRelationLinksBatch(fieldId, chunk.ToList()))
                 all[recordId] = list;
         return all;
     }
@@ -97,7 +113,7 @@ public partial class TableView
     public async Task CutCellsAsync()
     {
         if (!Can(PermAction.EditRecord)) { PermissionNotice.Show(this, PermAction.EditRecord); return; }
-        if (!await CopyCellsAsync()) return;
+        if (!await CopyCellsAsync() || !Can(PermAction.EditRecord)) return;
         await ClearCellsAsync("Вырезание");
     }
 
@@ -147,12 +163,22 @@ public partial class TableView
 
     /// <summary>Стереть значения выделенных ячеек. Сами записи и столбцы остаются — их удаляет
     /// пункт «Удалить».</summary>
-    public async Task ClearCellsAsync(string operation = "Очистка")
+    public Task ClearCellsAsync(string operation = "Очистка") =>
+        TrackCellWriteAsync(() => ClearCellsCoreAsync(operation));
+
+    private async Task ClearCellsCoreAsync(string operation)
     {
         if (!HasCellSelection || _repository is null) return;
+        if (SharedCellEdits.Busy(_repository)) { AppNotifications.Info("Дождитесь сохранения ячейки в общей базе."); return; }
         if (!Can(PermAction.EditRecord)) { PermissionNotice.Show(this, PermAction.EditRecord); return; }
 
-        if (await SelectedCellsAsync() is not { } cells) return;
+        var source = _repository;
+        var origin = RowsSource;
+        var columns = _columnGeneration;
+        var selection = _cellRange;
+        bool Current() => ReferenceEquals(source, _repository) && ReferenceEquals(origin, RowsSource)
+            && columns == _columnGeneration && Equals(selection, _cellRange) && Can(PermAction.EditRecord);
+        if (await SelectedCellsAsync() is not { } cells || !Current()) return;
 
         var targets = cells
             .Where(t => TablePastePlanner.IsWritable(PasteColumnOf(t.Column, users: null, structured: true)))
@@ -169,7 +195,7 @@ public partial class TableView
                 $"Очистить {targets.Count:N0} {CellsPlural(targets.Count)}? Записи и столбцы останутся на месте." +
                 (noUndo ? " Отменить очистку будет нельзя: столько изменений не запоминается." : ""),
                 confirmText: "Очистить");
-            if (await dlg.ShowDialog<bool>(win) != true) return;
+            if (await dlg.ShowDialog<bool>(win) != true || !Current()) return;
         }
 
         // Стертое «Название» становится «Без названия» — как в любом другом месте правки названия.
@@ -182,14 +208,21 @@ public partial class TableView
 
     /// <summary>Вставить значения из буфера. Выделенная ячейка — левый верхний угол блока,
     /// дальше он разливается вниз и вправо.</summary>
-    public async Task PasteCellsAsync()
+    public Task PasteCellsAsync() => TrackCellWriteAsync(PasteCellsCoreAsync);
+
+    private async Task PasteCellsCoreAsync()
     {
         FollowSelectionIdentity();
         if (_cellRange is not { } range || _repository is null) return;
+        if (SharedCellEdits.Busy(_repository)) { AppNotifications.Info("Дождитесь сохранения ячейки в общей базе."); return; }
         if (!Can(PermAction.EditRecord)) { PermissionNotice.Show(this, PermAction.EditRecord); return; }
 
+        var destination = _repository;
+        var destinationCollection = _collectionId;
+        bool SameSelection() => ReferenceEquals(destination, _repository) && destinationCollection == _collectionId
+            && Equals(_cellRange, range) && Can(PermAction.EditRecord);
         var text = await GetClipboardTextAsync();
-        if (text is null) return;
+        if (text is null || !SameSelection()) return;
 
         RelationClipboard? structured = null;
         try
@@ -203,12 +236,19 @@ public partial class TableView
                     || structured.Cells.Select(c => (c.Row, c.Column)).Distinct().Count() != structured.Cells.Count)
                     throw new InvalidOperationException("Неверный формат связей в буфере обмена.");
                 // Проверяем все базы до записи первого значения или ребра.
-                structured = structured with { Cells = structured.Cells.Select(c => c with
-                    { Targets = _repository.RebaseRelationClipboardTargets(structured, c.Targets) }).ToList() };
+                if (!SameSelection()) return;
+                var payload = structured;
+                structured = await destination.RelationWorkAsync(reader => payload with
+                {
+                    Cells = payload.Cells.Select(c => c with
+                        { Targets = reader.RebaseRelationClipboardTargets(payload, c.Targets) }).ToList()
+                });
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         { AppNotifications.Error(ex.Message); return; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, destination.DbPath); return; }
+        if (!SameSelection()) return;
 
         var values = text.Length == 0 && structured?.Cells.Any(c => c.Row == 0 && c.Column == 0) == true
             ? (IReadOnlyList<IReadOnlyList<string>>)[(IReadOnlyList<string>)[""]]
@@ -225,7 +265,7 @@ public partial class TableView
         var growth = PasteGrowth.None;
         if (ConstructorSettings.PasteGrowsTable)
         {
-            if (GrowForPaste(values, range) is not { } grown) return;
+            if (await GrowForPasteAsync(values, range) is not { } grown || !SameSelection()) return;
             growth = grown;
         }
 
@@ -233,8 +273,14 @@ public partial class TableView
         // блоке не занимает (PlanInGrid), иначе скопированный блок ложился бы обратно со сдвигом на
         // чужие столбцы. В плане столбец — уже позиция в сетке.
         var visible = VisibleDataColumns();
-        List<string>? users = null;
-        var columns = visible.Select(c => PasteColumnOf(_colDefs[c], users ??= UserOptions(), structured is not null)).ToList();
+        List<string> users = [];
+        if (visible.Any(c => _colDefs[c].FieldType == "user"))
+        {
+            try { users = await destination.RelationWorkAsync(r => r.GetUserOptions()); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, destination.DbPath); return; }
+            if (!SameSelection()) return;
+        }
+        var columns = visible.Select(c => PasteColumnOf(_colDefs[c], users, structured is not null)).ToList();
         var plan    = TablePastePlanner.PlanInGrid(values, range, visible, columns, VisibleRowCount);
 
         if (TooManyCells(plan.Cells.Count)) return;
@@ -248,7 +294,7 @@ public partial class TableView
                 $"Вставить {plan.Cells.Count:N0} {ValuesPlural(plan.Cells.Count)}? Отменить вставку будет нельзя: " +
                 "столько изменений не запоминается.",
                 confirmText: "Вставить");
-            if (await dlg.ShowDialog<bool>(win) != true) return;
+            if (await dlg.ShowDialog<bool>(win) != true || !SameSelection()) return;
         }
 
         var writes = new List<(TableRowVm Row, TableColumnDef Column, string Value)>();
@@ -259,7 +305,7 @@ public partial class TableView
             // Вставке нужны только id записей — значения полей не читаются.
             var top    = plan.Cells.Min(c => c.Row);
             var bottom = plan.Cells.Max(c => c.Row);
-            if (await RowsOfRangeAsync(top, bottom - top + 1, []) is not { } rows) return;
+            if (await RowsOfRangeAsync(top, bottom - top + 1, []) is not { } rows || !SameSelection()) return;
 
             var byPosition = new Dictionary<int, TableRowVm>(rows.Count);
             foreach (var row in rows) byPosition[row.RowNumber - 1] = row;
@@ -297,7 +343,7 @@ public partial class TableView
     /// создавать записи или свойства недостающее просто не заводится — оно уйдет в пропуск «за
     /// краем таблицы». null — база отказала, вставка не идет.
     /// </summary>
-    private PasteGrowth? GrowForPaste(IReadOnlyList<IReadOnlyList<string>> values, CellRange range)
+    private async Task<PasteGrowth?> GrowForPasteAsync(IReadOnlyList<IReadOnlyList<string>> values, CellRange range)
     {
         if (_repository is null) return null;
 
@@ -316,30 +362,31 @@ public partial class TableView
 
         var plain       = RecordsGrid.Rows?.Source is PlainRowSource;
         var rowsRefused = needRows > 0 && !plain;
+        var source = _repository;
+        var collection = _collectionId;
+        bool Current() => ReferenceEquals(source, _repository) && collection == _collectionId;
         List<int> records = [], fields = [];
         try
         {
             if (needCols > 0 && Can(PermAction.CreateField))
-                fields = _repository.AddPasteTextFields(_collectionId, needCols);
+                fields = await source.GridBatchWorkAsync(r => r.AddPasteTextFields(collection, needCols));
+            if (!Current()) return null;
             if (needRows > 0 && plain && Can(PermAction.CreateRecord))
-                records = _repository.AddEmptyRecords(_collectionId, needRows);
+                records = await source.GridBatchWorkAsync(r => r.AddEmptyRecords(collection, needRows));
         }
-        catch (Exception ex) when (DbErrors.Handle(ex, _repository.DbPath))
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // Заведенное до отказа остается: оно пустое, а отмены у несостоявшейся вставки нет.
-            if (fields.Count > 0) ReloadColumns();
+            DbErrors.HandleRead(ex, source.DbPath);
+            if (Current() && fields.Count > 0) await ReloadWrittenColumnsAsync(source, collection);
             return null;
         }
 
-        if (fields.Count > 0) ReloadColumns();
+        if (!Current()) return null;
+        if (fields.Count > 0 && !await ReloadWrittenColumnsAsync(source, collection)) return null;
         if (records.Count > 0) ReloadRowsStructural(records.Count);
         if (fields.Count + records.Count > 0) TableStructureChanged?.Invoke(this, EventArgs.Empty);
         return new PasteGrowth(records, fields, rowsRefused);
     }
-
-    // Список допущенных пользователей для столбцов «Пользователь»: вставка сверяет с ним имена,
-    // как выпадающий список правки. Читается один раз на вставку.
-    private List<string> UserOptions() => _repository?.GetUserOptions() ?? [];
 
     // Столбец таблицы глазами вставки: планировщик не должен знать про ViewModels.
     private static PasteColumn PasteColumnOf(TableColumnDef def, List<string>? users, bool structured = false) =>
@@ -411,12 +458,16 @@ public partial class TableView
             else cells.Add(new ConstructorRepository.CellWrite(row.RecordId, fieldId, value));
         }
 
-        var batch = writes.Count <= SyncWriteCells
+        var collection = _collectionId;
+        var origin = RowsSource;
+        var batch = !repository.UsesSharedCellQueue && !repository.IsPostgres &&
+            (relations.Count == 0 || !repository.NeedsRelationSnapshot) && writes.Count <= SyncWriteCells
             ? WriteNow(repository, cells, titles, relations, operation)
             : await WithProgressAsync($"{operation}: запись в базу…",
-                                      (_, _) => WriteInBackgroundAsync(repository, cells, titles, relations, operation),
+                                      (_, _) => WriteInBackgroundAsync(repository, collection, cells, titles, relations, operation),
                                       cancellable: false);
-        if (batch is null) return default;
+        if (batch is null || !ReferenceEquals(repository, _repository) || collection != _collectionId
+            || !ReferenceEquals(origin, RowsSource)) return default;
 
         RememberForUndo(operation, batch.Values, batch.Links, growth);
         var changed = batch.Values.Changed + batch.Links.Changed;
@@ -463,14 +514,14 @@ public partial class TableView
     }
 
     // Большой пакет — в фоне, на отдельном подключении: окно остается живым, прогресс виден.
-    private async Task<WriteBatch?> WriteInBackgroundAsync(ConstructorRepository repository,
+    private async Task<WriteBatch?> WriteInBackgroundAsync(ConstructorRepository repository, int collection,
                                                           List<ConstructorRepository.CellWrite> cells, List<ConstructorRepository.TitleWrite> titles,
                                                           List<(int RecordId, int FieldId, string Text, IReadOnlyList<RelationTarget>? Targets)> relations, string operation)
     {
         var values = ConstructorRepository.CellBulkResult.Nothing;
         if (cells.Count > 0 || titles.Count > 0)
         {
-            try { values = await repository.SetCellsBulkIsolatedAsync(_collectionId, cells, titles, operation); }
+            try { values = await repository.SetCellsBulkIsolatedAsync(collection, cells, titles, operation); }
             catch (Exception ex) when (DbErrors.Handle(ex, repository.DbPath)) { return null; }
         }
 
@@ -485,7 +536,7 @@ public partial class TableView
                     found[byField.Key] = await repository.ResolveRelationTitlesIsolatedAsync(
                         byField.Key, [.. byField.Select(r => r.Text).Distinct()]);
                 (var linkWrites, skips) = LinkWritesOf(relations, found);
-                links = await repository.SetLinksBulkIsolatedAsync(_collectionId, linkWrites, operation);
+                links = await repository.SetLinksBulkIsolatedAsync(collection, linkWrites, operation);
             }
             catch (Exception ex) when (DbErrors.Handle(ex, repository.DbPath)) { }
         }

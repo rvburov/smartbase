@@ -7,13 +7,17 @@ namespace SmartBase.Tests.Integration;
 
 public sealed class RelationGlobalRefreshTests
 {
-    [Fact]
-    public void Cross_database_auto_lookup_chain_refreshes_in_dependency_order_from_reverse_input_order()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cross_database_auto_lookup_chain_refreshes_in_dependency_order_from_reverse_input_order(bool mountedOnly)
     {
         using var f = new Fixture();
         f.A.Constructor.SetRecordTitle(f.RootRecord, "new");
-        var work = ConstructorRepository.CaptureAutoRefreshGraph(
-            [f.C.Constructor, f.B.Constructor, f.A.Constructor], [f.RootChange]);
+        Func<CancellationToken, IReadOnlyList<RelationAutoApplyResult>> work;
+        using (mountedOnly ? RelationDbResolver.UseScopedResolver(_ => null, _ => 0) : null)
+            work = ConstructorRepository.CaptureAutoRefreshGraph(
+                [f.C.Constructor, f.B.Constructor, f.A.Constructor], [f.RootChange], mountedOnly: mountedOnly);
         var results = work(CancellationToken.None);
         Assert.Equal(2, results.Count);
         Assert.All(results, result => Assert.True(result.Applied, result.Message));

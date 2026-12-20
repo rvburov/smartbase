@@ -29,7 +29,8 @@ public partial class SettingsView
 
     // Стадии всех допущенных баз для списка «Стадия новой задачи» — отдает главное окно
     // (у экрана настроек нет доступа к рабочему пространству). null — стандартные три.
-    private Func<IReadOnlyList<string>>? _taskStages;
+    private Func<Task<IReadOnlyList<string>>>? _taskStages;
+    private int _stageGeneration;
 
     // Пункты списка стадий в текущей сборке панели; индексы совпадают с ComboBox.
     private List<string> _tasksStageItems = [];
@@ -54,13 +55,7 @@ public partial class SettingsView
 
         // Стадии: три стандартные всегда первыми, дальше — заведенные в базах, и сохраненная
         // стадия, даже если такой уже нигде нет (иначе список молча показал бы другую).
-        var stages = new List<string>(ConstructorRepository.TaskStatusOptions);
-        foreach (var s in SafeTaskStages())
-            if (!stages.Contains(s)) stages.Add(s);
-        if (!stages.Contains(TaskSettings.DefaultStage)) stages.Add(TaskSettings.DefaultStage);
-        _tasksStageItems = stages;
-        TasksDefaultStageCombo.ItemsSource   = stages;
-        TasksDefaultStageCombo.SelectedIndex = Math.Max(0, stages.IndexOf(TaskSettings.DefaultStage));
+        SetStages([]);
 
         TasksQuickExecutorCombo.ItemsSource   = TasksQuickExecutorLabels;
         TasksQuickExecutorCombo.SelectedIndex = Math.Max(0, Array.IndexOf(TasksQuickExecutorOptions, TaskSettings.QuickExecutorMe));
@@ -69,13 +64,28 @@ public partial class SettingsView
         TasksQuickDueCombo.SelectedIndex = Math.Max(0, Array.IndexOf(TasksQuickDueOptions, TaskSettings.QuickDue));
 
         _tasksBuilding = false;
+        _ = LoadStagesAsync(++_stageGeneration);
     }
 
-    // База могла отвалиться на ходу — экран настроек от этого не падает, стадий просто нет.
-    private IReadOnlyList<string> SafeTaskStages()
+    private void SetStages(IReadOnlyList<string> extra)
     {
-        try { return _taskStages?.Invoke() ?? []; }
-        catch { return []; }
+        var stages = new List<string>(ConstructorRepository.TaskStatusOptions);
+        foreach (var s in extra)
+            if (!stages.Contains(s)) stages.Add(s);
+        if (!stages.Contains(TaskSettings.DefaultStage)) stages.Add(TaskSettings.DefaultStage);
+        _tasksStageItems = stages;
+        TasksDefaultStageCombo.ItemsSource = stages;
+        TasksDefaultStageCombo.SelectedIndex = stages.IndexOf(TaskSettings.DefaultStage);
+    }
+
+    private async Task LoadStagesAsync(int generation)
+    {
+        if (_taskStages is null) return;
+        var extra = await _taskStages();
+        if (generation != _stageGeneration) return;
+        _tasksBuilding = true;
+        try { SetStages(extra); }
+        finally { _tasksBuilding = false; }
     }
 
     // ── Обработчики ───────────────────────────────────────────────────────────

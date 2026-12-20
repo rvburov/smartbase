@@ -1,3 +1,5 @@
+using SmartBase.Views.ConstructorDb;
+using SmartBase.Controls.Dialogs;
 using System.Collections;
 using System.Reflection;
 using Avalonia;
@@ -78,13 +80,14 @@ internal static class SidebarFilterChecks
                 Console.WriteLine($"Режим {mode}:");
                 SetFilter(mode, false);
                 sidebar.InitializeWorkspace(databases, mode, pending);
-                Pump();
+                WaitForTree();
                 Expect(HasRoots(7101, 7102, 7103, 7104, 7105, 7106, 7107), "выключенный фильтр показывает все базы");
                 var changes = 0;
                 EventHandler<Dictionary<int, HashSet<int>>> changed = (_, _) => changes++;
                 sidebar.ActiveIdsChanged += changed;
                 SetFilter(mode, true);
                 Pump();
+                WaitForTree();
                 Expect(changes == 1, "изменение настройки само перестраивает открытую панель и сообщает набор");
                 sidebar.ActiveIdsChanged -= changed;
                 Expect(HasRoots(7101, 7104, 7106, 7107), "пустые и неподходящие базы скрыты, служебные корни остались");
@@ -97,6 +100,7 @@ internal static class SidebarFilterChecks
                 var uncheckedIds = (HashSet<(int Db, int Id)>)Get(sidebar, "_uncheckedIds");
                 uncheckedIds.Add((eligible.DbId, collection));
                 sidebar.Refresh();
+                WaitForTree();
                 Expect(Roots().Any(n => n.DbId == eligible.DbId), "снятая галочка коллекции не прячет ее базу");
                 Expect(sidebar.GetActiveIds()[eligible.DbId].Count == 0, "снятая галочка по-прежнему исключает коллекцию из раздела");
                 uncheckedIds.Remove((eligible.DbId, collection));
@@ -105,9 +109,11 @@ internal static class SidebarFilterChecks
                 Roots().Single(n => n.DbId == eligible.DbId).IsExpanded = false;
                 SetRole(mode, false);
                 sidebar.Refresh();
+                WaitForTree();
                 Expect(!Roots().Any(n => n.DbId == eligible.DbId), "выключение последней роли скрывает корень базы");
                 SetRole(mode, true);
                 sidebar.Refresh();
+                WaitForTree();
                 Expect(Roots().Any(n => n.DbId == eligible.DbId), "включение роли возвращает базу");
                 Expect(!Roots().Single(n => n.DbId == eligible.DbId).IsExpanded, "возвращенная база помнит свернутое состояние");
 
@@ -118,6 +124,7 @@ internal static class SidebarFilterChecks
                 Pump();
                 SetRole(mode, false);
                 sidebar.Refresh();
+                WaitForTree();
                 Expect(Roots().Any(n => n.DbId == eligible.DbId), "открытое меню удерживает последнюю коллекцию вместе с базой");
                 menu.Close();
                 Pump();
@@ -125,6 +132,7 @@ internal static class SidebarFilterChecks
                 SetRole(mode, true);
                 sidebar.Refresh();
 
+                WaitForTree();
                 using (var writer = SqliteGate.NewConnection($"Data Source={busy.Path};Pooling=False;Default Timeout=1"))
                 {
                     writer.Open();
@@ -133,7 +141,11 @@ internal static class SidebarFilterChecks
                     command.ExecuteNonQuery();
                     try
                     {
+                        var elapsed = System.Diagnostics.Stopwatch.StartNew();
                         sidebar.Refresh();
+                        Pump();
+                        Expect(elapsed.Elapsed < TimeSpan.FromSeconds(2), "блокировка общего файла не задерживает панель");
+                        WaitForTree();
                         Expect(Roots().Any(n => n.DbId == busy.DbId), "ошибка чтения не принимается за отсутствие подходящих коллекций");
                     }
                     finally
@@ -143,9 +155,10 @@ internal static class SidebarFilterChecks
                     }
                 }
                 sidebar.Refresh();
+                WaitForTree();
                 Expect(!Roots().Any(n => n.DbId == busy.DbId), "после успешного чтения фильтр снова скрывает неподходящую базу");
                 SetFilter(mode, false);
-                Pump();
+                WaitForTree();
                 Expect(HasRoots(7101, 7102, 7103, 7104, 7105, 7106, 7107), "выключение настройки возвращает все базы");
             }
 
@@ -153,8 +166,183 @@ internal static class SidebarFilterChecks
             TaskSettings.SetSidebarOnlyInSection(true);
             sidebar.InitializeWorkspace(databases, SidebarMode.Constructor, pending);
             Expect(HasRoots(7101, 7102, 7103, 7104, 7105, 7106, 7107), "настройки календаря и задач не меняют конструктор");
+            WaitForTree();
+            var oldList = plain.Constructor.GetAllCollections();
+            var added = plain.Constructor.AddCollection(new DbCollection { Name = "Изменение вне очереди" }).Id;
+            int CountPlain() => Roots().Single(n => n.DbId == plain.DbId).Children.Count;
+            sidebar.InitializeWorkspace(databases, SidebarMode.Constructor, pending, mountsOnly: true);
+            Expect(CountPlain() == oldList.Count, "при подключении соседей дерево не перечитывает уже загруженную базу");
+            sidebar.Refresh();
+            WaitForTree();
+            Expect(CountPlain() == oldList.Count + 1 && added.HasValue, "обычное обновление по-прежнему читает новую структуру");
+
+            WaitForTree();
+            using (var writer = SqliteGate.NewConnection($"Data Source={plain.Path};Pooling=False;Default Timeout=1"))
+            {
+                writer.Open();
+                using var cmd = writer.CreateCommand();
+                cmd.CommandText = "BEGIN EXCLUSIVE";
+                cmd.ExecuteNonQuery();
+                try
+                {
+                    var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                    sidebar.Refresh();
+                    Pump();
+                    Expect(elapsed.Elapsed < TimeSpan.FromSeconds(2) && CountPlain() == oldList.Count + 1,
+                        "эксклюзивная блокировка локального файла не задерживает дерево и сохраняет прошлый снимок");
+                }
+                finally { cmd.CommandText = "ROLLBACK"; cmd.ExecuteNonQuery(); }
+                WaitForTree();
+            }
+            var list = new ConstructorListView();
+            window.Content = list;
+            Pump();
+            var listId = busy.Constructor.AddCollection(new DbCollection { Name = "Длинный список" }).Id!.Value;
+            var ids = busy.Constructor.AddEmptyRecords(listId, 2000);
+            var scroll = list.FindControl<ScrollViewer>("ListScroll")!;
+            var items = list.FindControl<ItemsControl>("RecordsList")!;
+            bool Wait(Func<bool> ready)
+            {
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                while (!ready() && elapsed.Elapsed < TimeSpan.FromSeconds(15)) { Pump(); Thread.Sleep(10); }
+                Pump();
+                return ready();
+            }
+            list.Load(busy.Constructor, listId);
+            Expect(Wait(() => scroll.Extent.Height >= 2000 * 38 && items.Items.Count is > 0 and < 200),
+                "список из 2000 записей создает элементы только для окна");
+            scroll.ScrollToEnd();
+            Expect(Wait(() => items.Items.OfType<ListRecordItem>().LastOrDefault()?.RecordId == ids[^1]),
+                "переход к концу списка показывает последнюю запись");
+            list.Load(busy.Constructor, listId);
+            list.Clear();
+            Pump();
+            Expect(items.Items.Count == 0, "отложенный ответ не восстанавливает закрытый список");
+
+            // Окно расположения запускает чтение под блокировкой. До снятия блокировки
+            // можно сменить базу. Поздний ответ не должен сменить выбор или вернуть старый список.
+            var options = new[] { new DbOption(busy.DbId, "Сеть", busy.Constructor),
+                                  new DbOption(eligible.DbId, "Локальная", eligible.Constructor) };
+            using (var writer = SqliteGate.NewConnection($"Data Source={busy.Path};Pooling=False;Default Timeout=1"))
+            {
+                writer.Open();
+                using var command = writer.CreateCommand();
+                command.CommandText = "BEGIN EXCLUSIVE";
+                command.ExecuteNonQuery();
+                CreateItemDialog? create = null;
+                try
+                {
+                    var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                    create = new CreateItemDialog(options, busy.DbId);
+                    create.Show(window);
+                    Pump();
+                    var confirm = create.FindControl<Button>("ConfirmBtn")!;
+                    var groups = create.FindControl<ComboBox>("LocationCombo")!;
+                    Expect(elapsed.Elapsed < TimeSpan.FromSeconds(2) && !confirm.IsEnabled,
+                        "окно создания не ждет заблокированную базу и не выбирает корень при ошибке");
+                    create.FindControl<ComboBox>("DbCombo")!.SelectedIndex = 1;
+                    Expect(Wait(() => groups.Items.Count == 3 && confirm.IsEnabled),
+                        "можно выбрать доступную базу, пока другая заблокирована");
+                    groups.SelectedIndex = 2;
+                    var location = new LocationDialog(options, busy.DbId, null);
+                    location.Show(window);
+                    Pump();
+                    location.Close();
+                }
+                finally
+                {
+                    command.CommandText = "ROLLBACK";
+                    command.ExecuteNonQuery();
+                }
+                var drained = busy.Constructor.StructureReadAsync(r => r.GetAllGroups());
+                Expect(Wait(() => drained.IsCompletedSuccessfully) &&
+                    create.FindControl<ComboBox>("LocationCombo")!.SelectedIndex == 2,
+                    "ответ прежней базы не меняет выбранную группу");
+                create.Close();
+            }
+            foreach (var chooser in new Window[] { new GroupDialog(options, eligible.DbId),
+                         new CollectionDialog(options, eligible.DbId), new LocationDialog(options, eligible.DbId, inner) })
+            {
+                chooser.Show(window);
+                var groupPicker = chooser.FindControl<ComboBox>("LocationCombo")!;
+                Expect(Wait(() => chooser.FindControl<Button>("ConfirmBtn")!.IsEnabled &&
+                       groupPicker.Items.Count == 3 && groupPicker.SelectedIndex == (chooser is LocationDialog ? 2 : 0)),
+                       $"окно {chooser.Title} показывает нужную группу после фонового чтения");
+                chooser.Close();
+            }
+
+            var editor = PropertyEditorDialog.PrepareAsync(busy.Constructor, listId, null);
+            Expect(Wait(() => editor.IsCompleted) && editor.GetAwaiter().GetResult() is not null,
+                "настройки свойства сетевой базы загружаются на своем подключении");
+            if (editor.IsCompletedSuccessfully && editor.Result is { } dialog)
+            {
+                dialog.Show(window);
+                Pump();
+                dialog.FindControl<TextBox>("NameBox")!.Text = "Проверка сетевой записи";
+                using var writer = SqliteGate.NewConnection($"Data Source={busy.Path};Pooling=False;Default Timeout=1");
+                writer.Open();
+                using var cmd = writer.CreateCommand();
+                cmd.CommandText = "BEGIN EXCLUSIVE";
+                cmd.ExecuteNonQuery();
+                try
+                {
+                    var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                    Call(dialog, "TrySave");
+                    var tick = false;
+                    Dispatcher.UIThread.Post(() => tick = true);
+                    Pump();
+                    Expect(tick && elapsed.Elapsed < TimeSpan.FromSeconds(2) && dialog.IsVisible &&
+                           !dialog.FindControl<Button>("SaveBtn")!.IsEnabled,
+                        "сохранение свойства не держит диспетчер и не допускает повторный запуск");
+                    Call(dialog, "TrySave");
+                }
+                finally { cmd.CommandText = "ROLLBACK"; cmd.ExecuteNonQuery(); }
+                Expect(Wait(() => !dialog.IsVisible) && busy.Constructor.GetFields(listId)
+                    .Count(f => f.Name == "Проверка сетевой записи") == 1,
+                    "после снятия блокировки записано ровно одно свойство");
+                if (dialog.IsVisible) dialog.Close();
+            }
+
+            // Одинаковый числовой id в двух базах не должен смешивать их наборы колонок.
+            var table = new TableView();
+            window.Content = table;
+            table.Load(busy.Constructor, listId);
+            Pump();
+            using (var writer = SqliteGate.NewConnection($"Data Source={busy.Path};Pooling=False;Default Timeout=1"))
+            {
+                writer.Open();
+                using var cmd = writer.CreateCommand();
+                cmd.CommandText = "BEGIN EXCLUSIVE";
+                cmd.ExecuteNonQuery();
+                Task<bool> pendingRead;
+                try
+                {
+                    var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                    pendingRead = table.ReloadWrittenColumnsAsync(busy.Constructor, listId);
+                    table.Load(eligible.Constructor, collection);
+                    Pump();
+                    Expect(!pendingRead.IsCompleted && elapsed.Elapsed < TimeSpan.FromSeconds(2),
+                        "ожидание заголовков сетевой коллекции не блокирует открытие другой базы");
+                }
+                finally { cmd.CommandText = "ROLLBACK"; cmd.ExecuteNonQuery(); }
+                Expect(Wait(() => pendingRead.IsCompleted) && !pendingRead.GetAwaiter().GetResult()
+                    && table.MovableColumnsInOrder().Any(c => c.Name == "Дата"),
+                    "запоздалые заголовки не затерли столбцы другой базы");
+                table.Clear();
+            }
 
             List<SidebarNode> Roots() => ((IEnumerable)Get(sidebar, "_roots")).Cast<SidebarNode>().ToList();
+            void WaitForTree()
+            {
+                var wait = System.Diagnostics.Stopwatch.StartNew();
+                while (((IEnumerable)Get(sidebar, "_dbs")).Cast<object>()
+                       .Any(d => (bool)d.GetType().GetProperty("Reading")!.GetValue(d)!))
+                {
+                    if (wait.Elapsed > TimeSpan.FromSeconds(15)) throw new TimeoutException("Чтение структуры базы");
+                    Thread.Sleep(10);
+                    Pump();
+                }
+            }
             bool HasRoots(params int[] ids) => Roots().Select(n => n.DbId).Order().SequenceEqual(ids.Order());
             void SetRole(SidebarMode mode, bool on)
             {

@@ -33,9 +33,39 @@ public partial class TableView
 
     private readonly List<UndoStep> _undoSteps = [];
 
-    private bool HasUndo => _undoSteps.Count > 0;
+    private TaskCompletionSource<UndoStep?>? _pendingCellWrite;
+    private bool HasUndo => _pendingCellWrite is not null || _undoSteps.Count > 0;
 
-    private void ForgetUndo() => _undoSteps.Clear();
+    private void ForgetUndo()
+    {
+        _pendingCellWrite?.TrySetResult(null);
+        _pendingCellWrite = null;
+        _undoSteps.Clear();
+    }
+
+    // COMMIT уже виден другому подключению, когда UI еще не получил старые значения.
+    // Быстрый Ctrl+Z должен ждать именно этот шаг. При отказе или пустом результате
+    // оставляем предыдущие шаги в покое.
+    private async Task TrackCellWriteAsync(Func<Task> write)
+    {
+        if (_pendingCellWrite is not null)
+        {
+            AppNotifications.Info("Дождитесь завершения предыдущей записи в таблицу.");
+            return;
+        }
+        var previous = _undoSteps.LastOrDefault();
+        var pending = _pendingCellWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try { await write(); }
+        finally
+        {
+            if (ReferenceEquals(_pendingCellWrite, pending))
+            {
+                _pendingCellWrite = null;
+                var saved = _undoSteps.LastOrDefault();
+                pending.TrySetResult(ReferenceEquals(previous, saved) ? null : saved);
+            }
+        }
+    }
 
     // Шаг запоминается, только если его можно вернуть целиком: итог без старых значений (больше
     // UndoChangesLimit) отменить нельзя, и об этом человека спросили до записи.
@@ -55,9 +85,19 @@ public partial class TableView
     /// <summary>Отменить последнее действие со значениями ячеек.</summary>
     public async Task UndoLastCellChangeAsync()
     {
+        if (_pendingCellWrite is { } pending)
+        {
+            var saved = await pending.Task;
+            if (saved is null || _pendingCellWrite is not null || !ReferenceEquals(saved, _undoSteps.LastOrDefault())) return;
+        }
         if (_repository is null || _undoSteps.Count == 0) return;
         if (!Can(PermAction.EditRecord)) { PermissionNotice.Show(this, PermAction.EditRecord); return; }
         var repository = _repository;
+        if (SmartBase.ViewModels.ConstructorDb.SharedCellEdits.Busy(repository))
+        {
+            AppNotifications.Info("Дождитесь сохранения ячейки в общей базе.");
+            return;
+        }
 
         var step = _undoSteps[^1];
         _undoSteps.RemoveAt(_undoSteps.Count - 1);
@@ -78,7 +118,9 @@ public partial class TableView
         var journal = $"Отмена: {step.Operation.ToLowerInvariant()}";
 
         // Большой шаг возвращается в фоне, с окном прогресса, — как и писался.
-        var large = cells.Count + titles.Count + links.Count > SyncWriteCells;
+        var large = repository.UsesSharedCellQueue || repository.IsPostgres || links.Count > 0 && repository.NeedsRelationSnapshot
+            || cells.Count + titles.Count + links.Count > SyncWriteCells;
+        bool Current() => ReferenceEquals(repository, _repository) && step.CollectionId == _collectionId;
 
         var values = ConstructorRepository.CellBulkResult.Nothing;
         var edges  = ConstructorRepository.LinkBulkResult.Nothing;
@@ -87,24 +129,26 @@ public partial class TableView
             if (cells.Count > 0 || titles.Count > 0)
                 values = large
                     ? await WithProgressAsync($"{Undone(step.Operation)}: запись в базу…",
-                          (_, _) => repository.SetCellsBulkIsolatedAsync(_collectionId, cells, titles, journal),
+                          (_, _) => repository.SetCellsBulkIsolatedAsync(step.CollectionId, cells, titles, journal),
                           cancellable: false) ?? values
-                    : repository.SetCellsBulk(_collectionId, cells, titles, journal);
+                    : repository.SetCellsBulk(step.CollectionId, cells, titles, journal);
 
             if (links.Count > 0)
                 edges = large
-                    ? await repository.SetLinksBulkIsolatedAsync(_collectionId, links, journal)
-                    : repository.SetLinksBulk(_collectionId, links, journal);
+                    ? await repository.SetLinksBulkIsolatedAsync(step.CollectionId, links, journal)
+                    : repository.SetLinksBulk(step.CollectionId, links, journal);
         }
         catch (Exception ex) when (DbErrors.Handle(ex, repository.DbPath))
         {
             // База была занята. Шаг возвращается, Ctrl+Z можно нажать снова: вернувшееся уже
             // повтор пропустит по ожидаемому значению, а оставшееся вернет.
+            if (!Current()) return;
             _undoSteps.Add(step);
             if (values.Changed > 0) ReloadRows();
             return;
         }
 
+        if (!Current()) return;
         var changed   = values.Changed + edges.Changed;
         var conflicts = values.Conflicts + edges.Conflicts;
         if (changed > 0) ReloadRows();
@@ -119,11 +163,13 @@ public partial class TableView
         {
             try
             {
-                (removedRecords, removedFields) = repository.RemoveUntouchedPasteGrowth(
-                    _collectionId, growthRecords, growthFields);
+                (removedRecords, removedFields) = large
+                    ? await repository.GridBatchWorkAsync(r => r.RemoveUntouchedPasteGrowth(step.CollectionId, growthRecords, growthFields))
+                    : repository.RemoveUntouchedPasteGrowth(step.CollectionId, growthRecords, growthFields);
+                if (!Current()) return;
             }
             catch (Exception ex) when (DbErrors.Handle(ex, repository.DbPath)) { }
-            if (removedFields > 0) ReloadColumns();
+            if (removedFields > 0 && !await ReloadWrittenColumnsAsync(repository, step.CollectionId)) return;
             if (removedRecords > 0) ReloadRowsStructural(-removedRecords);
             if (removedRecords + removedFields > 0) TableStructureChanged?.Invoke(this, EventArgs.Empty);
         }

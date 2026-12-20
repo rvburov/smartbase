@@ -86,6 +86,8 @@ public partial class SidebarTree : UserControl
         public bool                  Readable    { get; set; }
         // Повтор чтения после BUSY уже назначен: один на серию, снимается удачным чтением.
         public bool                  BusyRetried { get; set; }
+        public bool                  Reading     { get; set; }
+        public bool                  ReadAgain   { get; set; }
     }
     private readonly List<MountedDb> _dbs = [];
 
@@ -169,6 +171,7 @@ public partial class SidebarTree : UserControl
     private SidebarNode? _rangeAnchor;
     // Открытая в основном окне коллекция — для подсветки и восстановления после Refresh.
     private EntityRef? _open;
+    private EntityRef? _expandAfterRead;
     // Был ли последний клик мышью внутри сайдбара. Delete удаляет выделение сайдбара
     // только в этом случае — иначе пользователь работает в таблице/поле справа, и
     // клавиша не должна трогать выделение (в т.ч. пассивно подсвеченную коллекцию).
@@ -203,18 +206,27 @@ public partial class SidebarTree : UserControl
     // База без допуска (Permissions.AccessGranted=false) отображается замком без содержимого.
     // pending — еще не смонтированные БД фоновой очереди: узлы-заглушки со статусом.
     public void InitializeWorkspace(IReadOnlyList<DatabaseManager> databases, SidebarMode mode,
-                                    IReadOnlyList<PendingDb>? pending = null)
+                                    IReadOnlyList<PendingDb>? pending = null, bool mountsOnly = false)
     {
+        var keepChecks = mountsOnly && _showRoots && mode == _mode;
+        var previous = _dbs.ToDictionary(d => d.DbId);
         _dbs.Clear();
         foreach (var d in databases)
-            _dbs.Add(new MountedDb(d.DbId, d.Name, d.Constructor, !d.Permissions.AccessGranted, d.Provider == "postgres"));
+        {
+            var locked = !d.Permissions.AccessGranted;
+            _dbs.Add(mode == _mode && previous.TryGetValue(d.DbId, out var existing)
+                     && existing.Repo == d.Constructor && existing.Name == d.Name && existing.Locked == locked
+                ? existing : new MountedDb(d.DbId, d.Name, d.Constructor, locked, d.Provider == "postgres"));
+        }
         _pending.Clear();
         if (pending is not null) _pending.AddRange(pending);
         _showRoots = true;
         _mode = mode;
         ToggleAllBtn.IsVisible = ChecksMode;
-        RestoreChecks();
-        Refresh();
+        if (!keepChecks) RestoreChecks();
+        if (mountsOnly && OnlyInSection == _renderedOnlyInSection)
+            RenderTree(read: true, reuse: true);
+        else Refresh();
     }
 
     // Живое обновление статуса заглушки (каждые полсекунды во время миграции): меняем только
@@ -238,16 +250,29 @@ public partial class SidebarTree : UserControl
     public void Refresh()
     {
         DataStamp = ChangeBus.Now();
-        if (_dbs.Count == 0 && _pending.Count == 0) return;
+        RenderTree(read: true);
+    }
 
+    private void RenderTree(bool read, bool reuse = false)
+    {
         _renderedLook = AppTheme.Stamp;   // дерево отрисовано с текущим размером
         _renderedOnlyInSection = OnlyInSection;
 
         var expandedIds = GetExpandedGroupIds();
         CaptureDbRootStates();
 
-        _roots = BuildTree();
+        _roots = BuildTree(read, reuse);
         RestoreExpanded(_roots, expandedIds);
+        if (_expandAfterRead is { } pending)
+        {
+            if (FindNode(_roots, "group", pending.DbId, pending.Id) is { } group)
+            {
+                ExpandAncestors(_roots, group);
+                group.IsExpanded = true;
+                _expandAfterRead = null;
+            }
+            else if (!_dbs.Any(d => d.DbId == pending.DbId && d.Reading)) _expandAfterRead = null;
+        }
 
         // Мультивыделение не переживает перестройку дерева; восстанавливаем только
         // подсветку открытой коллекции по (DbId, Id) (режим конструктора — в календаре и
@@ -257,7 +282,7 @@ public partial class SidebarTree : UserControl
         {
             var node = FindNode(_roots, "collection", open.DbId, open.Id);
             if (node is not null) { _selectedNodes.Add(node); ExpandAncestors(_roots, node); }
-            else _open = null;
+            else if (!_dbs.Any(d => d.DbId == open.DbId && d.Reading)) _open = null;
         }
 
         RebuildRows();
@@ -308,7 +333,12 @@ public partial class SidebarTree : UserControl
     {
         if (_mode != SidebarMode.Constructor) return;
         var target = FindNode(_roots, "collection", dbId, collectionId);
-        if (target is null) return;
+        if (target is null)
+        {
+            // Вновь созданная коллекция появится при получении снимка.
+            if (_dbs.Any(d => d.DbId == dbId && d.Reading)) _open = new EntityRef(dbId, collectionId);
+            return;
+        }
         ExpandAncestors(_roots, target);
         _selectedNodes.Clear();
         _selectedNodes.Add(target);
@@ -427,7 +457,7 @@ public partial class SidebarTree : UserControl
 
     // ── Построение дерева ──────────────────────────────────────────────────────
 
-    private List<SidebarNode> BuildTree()
+    private List<SidebarNode> BuildTree(bool read, bool reuse)
     {
         if (_dbs.Count == 0 && _pending.Count == 0) return [];
 
@@ -449,7 +479,7 @@ public partial class SidebarTree : UserControl
                 };
                 // Содержимое запертой базы не строится — данные недоступны до допуска.
                 if (!db.Locked)
-                    foreach (var child in BuildDbChildren(db))
+                    foreach (var child in BuildDbChildren(db, read && !(reuse && (db.Readable || db.Reading))))
                         rootNode.Children.Add(child);
                 // При отборе коллекций раздела корень без подходящих коллекций тоже лишний.
                 // Пустые группы не доказывают, что коллекции есть; ошибку чтения и отсутствие
@@ -480,61 +510,108 @@ public partial class SidebarTree : UserControl
         }
 
         // Календарь: одна БД без корня.
-        return _dbs.Count > 0 ? BuildDbChildren(_dbs[0]) : [];
+        return _dbs.Count > 0 ? BuildDbChildren(_dbs[0], read) : [];
     }
 
     private static readonly TimeSpan BusyRetryDelay = TimeSpan.FromSeconds(4);
 
-    private List<SidebarNode> BuildDbChildren(MountedDb db)
-    {
-        // Содержимое ОДНОЙ базы не должно ронять все дерево. Чтение идет на общем контексте
-        // и может упереться в чужого писателя (SQLITE_BUSY) или в пропавшую сетевую папку.
-        // Раньше исключение отсюда летело через Refresh() и MainWindow.ShowModule() прямо в
-        // цикл UI — приложение падало на простом переключении раздела, унося и остальные
-        // смонтированные базы. Теперь такая база показывается пустой (следующее обновление
-        // от поллера ее восстановит), а «база пропала» уходит монитору доступности.
-        // Сообщения нет намеренно: это ошибка ЧТЕНИЯ, политика — см. DbErrors.HandleRead.
-        // Прочитанное запоминается в MountedDb — единственное чтение структуры за Refresh.
-        List<DbGroup>      groups;
-        List<DbCollection> collections;
-        HashSet<int>?      inSection;
-        try
-        {
-            groups      = db.Repo.GetAllGroups();
-            collections = db.Repo.GetAllCollections();
-            inSection   = !OnlyInSection                    ? null
-                        : _mode == SidebarMode.Calendar ? db.Repo.GetCalendarCollectionIds()
-                        :                                 db.Repo.GetTaskCollectionIds();
-        }
-        catch (Exception ex) when (DbHealthMonitor.IsBusyError(ex) || DbHealthMonitor.IsUnavailableError(ex))
-        {
-            DbErrors.HandleRead(ex, db.Repo.DbPath);
-            Log.Warning(ex, "Сайдбар: содержимое базы «{Name:l}» не прочитано", db.Name);
-            db.Readable = false;
-            // BUSY сетевой базы после возврата сервера лечится сбросом пула (монитор делает его по
-            // сигналу из HandleRead за секунду-две) — повторяем чтение сами, один раз на серию,
-            // чтобы дерево не стояло пустым до следующего события.
-            if (DbHealthMonitor.IsBusyError(ex) && !db.BusyRetried)
-            {
-                db.BusyRetried = true;
-                DispatcherTimer.RunOnce(() =>
-                {
-                    if (_dbs.Any(d => d.DbId == db.DbId && !d.Readable)) Refresh();
-                }, BusyRetryDelay);
-            }
-            return [];
-        }
-        db.Groups      = groups;
-        db.Collections = collections;
-        db.InSection   = inSection;
-        db.Readable    = true;
-        db.BusyRetried = false;
+    private sealed record Structure(List<DbGroup> Groups, List<DbCollection> Collections, HashSet<int>? InSection);
 
+    private bool _renderPending;
+    private Dictionary<int, HashSet<int>>? _beforeResponses;
+
+    private void ScheduleStructureRender()
+    {
+        if (_renderPending) return;
+        _renderPending = true;
+        _beforeResponses = ChecksMode ? GetActiveIds() : null;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _renderPending = false;
+            var before = _beforeResponses;
+            _beforeResponses = null;
+            RenderTree(read: false);
+            if (ChecksMode && before is not null && GetActiveIds() is var after && !SameActiveIds(before, after))
+                ActiveIdsChanged?.Invoke(this, after);
+        }, DispatcherPriority.Background);
+    }
+
+    // Следующий Refresh во время чтения означает один дополнительный проход.
+    // Ответ отключенной базы и снимок с уже измененными настройками не показываем.
+    private static readonly SemaphoreSlim LocalTreeReads = new(3, 3);
+
+    private async Task ReadStructureAsync(MountedDb db)
+    {
+        db.Reading = true;
+        db.ReadAgain = false;
+        var mode = _mode;
+        var filter = OnlyInSection;
+        var local = !db.IsPostgres && !db.Repo.UsesSharedCellQueue;
+        var result = await Views.SectionRead.RunAsync(db.Repo, db.Name, async () =>
+        {
+            if (local) await LocalTreeReads.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await Views.SectionRead.Isolated(db.Repo, reader => new Structure(reader.GetAllGroups(),
+                    reader.GetAllCollections(), !filter ? null : mode == SidebarMode.Calendar
+                        ? reader.GetCalendarCollectionIds() : reader.GetTaskCollectionIds())).ConfigureAwait(false);
+            }
+            finally { if (local) LocalTreeReads.Release(); }
+        }, TimeSpan.FromSeconds(8)).ConfigureAwait(false);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            db.Reading = false;
+            if (!_dbs.Contains(db) || db.Locked) return;
+            // Один проход раскладки и одно уведомление раздела на пачку ответов.
+            ScheduleStructureRender();
+            if (result is not null && mode == _mode && filter == OnlyInSection)
+            {
+                db.Groups = result.Groups;
+                db.Collections = result.Collections;
+                db.InSection = result.InSection;
+                db.Readable = true;
+                db.BusyRetried = false;
+            }
+            else if (result is null)
+            {
+                db.Readable = false;
+                if (!db.BusyRetried)
+                {
+                    db.BusyRetried = true;
+                    DispatcherTimer.RunOnce(() =>
+                    {
+                        if (_dbs.Contains(db) && !db.Readable && !db.Reading) _ = ReadStructureAsync(db);
+                    }, BusyRetryDelay);
+                }
+            }
+            if (db.ReadAgain && _dbs.Contains(db) && !db.Reading) _ = ReadStructureAsync(db);
+        });
+    }
+
+    private List<SidebarNode> BuildDbChildren(MountedDb db, bool read)
+    {
+        // Локальный файл тоже может быть занят другим процессом. До ответа оставляем
+        // прошлый снимок, в том числе при обновлении соседней базы.
+        if (read)
+        {
+            if (db.Reading) db.ReadAgain = true;
+            else _ = ReadStructureAsync(db);
+        }
+        return ChildrenFromSnapshot(db);
+    }
+
+    private List<SidebarNode> ChildrenFromSnapshot(MountedDb db)
+    {
+        // Репозиторий уже упорядочил оба списка по Position. Индексируем их один
+        // раз, чтобы вложенная группа не просматривала все коллекции заново.
+        var groups = db.Groups.ToLookup(g => g.ParentId);
+        var collections = db.Collections.ToLookup(c => c.GroupId);
         var root = new List<SidebarNode>();
 
-        foreach (var g in groups.Where(g => g.ParentId is null).OrderBy(g => g.Position))
+        foreach (var g in groups[null])
             if (BuildGroupNode(db, g, groups, collections) is { } node) root.Add(node);
-        foreach (var c in collections.Where(c => c.GroupId is null && Shows(db, c)).OrderBy(c => c.Position))
+        foreach (var c in collections[null].Where(c => Shows(db, c)))
             root.Add(MakeCollectionNode(db, c));
 
         return SortNodes(root);
@@ -544,18 +621,18 @@ public partial class SidebarTree : UserControl
     // числе во вложенных группах) спрятаны, и раскрывать в ней нечего. Пустая группа остается:
     // ее только что создали или держат под будущие коллекции, и спрятать ее значило бы
     // потерять из виду.
-    private SidebarNode? BuildGroupNode(MountedDb db, DbGroup group, List<DbGroup> allGroups, List<DbCollection> allCollections)
+    private SidebarNode? BuildGroupNode(MountedDb db, DbGroup group, ILookup<int?, DbGroup> allGroups, ILookup<int?, DbCollection> allCollections)
     {
         var node = new SidebarNode { NodeType = "group", DbId = db.DbId, Id = group.Id, Name = group.Name };
 
         var children = new List<SidebarNode>();
         var hidden   = false;   // в поддереве есть коллекции, спрятанные настройкой
-        foreach (var child in allGroups.Where(g => g.ParentId == group.Id).OrderBy(g => g.Position))
+        foreach (var child in allGroups[group.Id])
         {
             if (BuildGroupNode(db, child, allGroups, allCollections) is { } sub) children.Add(sub);
             else hidden = true;
         }
-        foreach (var col in allCollections.Where(c => c.GroupId == group.Id).OrderBy(c => c.Position))
+        foreach (var col in allCollections[group.Id])
         {
             if (Shows(db, col)) children.Add(MakeCollectionNode(db, col));
             else hidden = true;
@@ -970,8 +1047,8 @@ public partial class SidebarTree : UserControl
     private void OnSectionSettingsChanged()
     {
         if (_dbs.Count == 0 || _renderedOnlyInSection == OnlyInSection) return;
+        // ScheduleStructureRender сообщит фактическое изменение набора после ответа базы.
         Refresh();
-        ActiveIdsChanged?.Invoke(this, GetActiveIds());
     }
 
     // Высота строки последнего рендера — чтобы догнать смену плотности, случившуюся, пока
@@ -1336,19 +1413,37 @@ public partial class SidebarTree : UserControl
         return item;
     }
 
-    private void ChangeColor(int dbId, int collectionId, string hex)
+    private bool Current(int dbId, ConstructorRepository source) =>
+        OwnerWindow is not null && _dbs.Any(d => d.DbId == dbId && !d.Locked && ReferenceEquals(source, d.Repo));
+
+    private ConstructorRepository? Destination(List<DbOption> options, int dbId) =>
+        options.FirstOrDefault(d => d.Id == dbId)?.Repo is { } repo && Current(dbId, repo) ? repo : null;
+
+    private sealed class StructureConflict(string message) : InvalidOperationException(message);
+
+    private static void ReportStructure(ConstructorRepository? source, Exception ex)
     {
-        var repo = RepoFor(dbId);
-        if (repo is null) return;
+        if (ex is StructureConflict) { DbErrors.Notify?.Invoke(ex.Message); return; }
+        if (DbErrors.Handle(ex, source?.DbPath)) return;
+        Log.Warning(ex, "Не удалось изменить структуру базы");
+        DbErrors.Notify?.Invoke("Не удалось выполнить операцию. Проверьте доступ к базе и обновите список.");
+    }
+
+    private async void ChangeColor(int dbId, int collectionId, string hex)
+    {
+        if (RepoFor(dbId) is not { } repo || !Current(dbId, repo)) return;
         try
         {
-            var col = repo.GetAllCollections().FirstOrDefault(c => c.Id == collectionId);
-            if (col is null) return;
-
-            col.Color = hex;
-            repo.UpdateCollection(col);
+            await repo.StructureWriteAsync(r =>
+            {
+                var col = r.GetCollection(collectionId);
+                if (col is null) return;
+                col.Color = hex;
+                r.UpdateCollection(col);
+            });
         }
-        catch (Exception ex) when (DbErrors.Handle(ex, repo.DbPath)) { return; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportStructure(repo, ex); return; }
+        if (!Current(dbId, repo)) return;
         Refresh();
         CalendarsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -1359,6 +1454,23 @@ public partial class SidebarTree : UserControl
     // и тем же стилем, контекстное меню остается открытым. Внутри — панель выбора, какие
     // поля-даты коллекции показывать в календаре (вкл/выкл IsCalStart): поиск + чеклист
     // с «Выделить все», как у фильтра колонок таблицы. Применяется сразу по клику чекбокса.
+    private async Task LoadFieldMenu(MenuItem host, int dbId, int collectionId, bool dates)
+    {
+        if (RepoFor(dbId) is not { } repo || !Current(dbId, repo)) return;
+        try
+        {
+            var fields = await repo.StructureReadAsync(r => r.GetFields(collectionId)
+                .Where(f => f.FieldType == (dates ? "date" : "user")).ToList());
+            if (!Current(dbId, repo) || !repo.CanReadRelationCollection(collectionId)) return;
+            host.Header = dates ? BuildDateFieldsPanel(repo, fields) : BuildUserFieldsPanel(repo, fields);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            host.Header = "Нет доступа к полям";
+            DbErrors.HandleRead(ex, repo.DbPath);
+        }
+    }
+
     private MenuItem BuildDateFieldsMenu(int dbId, int collectionId)
     {
         var dateItem = new MenuItem { Header = MenuIcons.DateFieldsHeader() };
@@ -1368,12 +1480,8 @@ public partial class SidebarTree : UserControl
         // Класс dateFieldsHost убирает chrome пункта меню (паддинг/подсветку наведения),
         // чтобы внутри была чистая панель фильтра, а не подсвеченная строка меню.
         var host = new MenuItem { StaysOpenOnClick = true, Classes = { "dateFieldsHost" } };
-        var repo = RepoFor(dbId);
-        if (repo is not null)
-        {
-            var dateFields = repo.GetFields(collectionId).Where(f => f.FieldType == "date").ToList();
-            host.Header = BuildDateFieldsPanel(repo, dateFields);
-        }
+        host.Header = "Загрузка…";
+        _ = LoadFieldMenu(host, dbId, collectionId, dates: true);
         dateItem.Items.Add(host);
         return dateItem;
     }
@@ -1399,7 +1507,7 @@ public partial class SidebarTree : UserControl
 
         var bg = repo.FillCalendarIndexForFieldAsync(fieldId, p);
         Task? dlgClosed = null;
-        if (await Task.WhenAny(bg, Task.Delay(400)) != bg && OwnerWindow is not null)
+        if (!repo.IsPostgres && !repo.UsesSharedCellQueue && await Task.WhenAny(bg, Task.Delay(400)) != bg && OwnerWindow is not null)
         {
             dlg = new ProgressDialog { Title = "Отображение свойств даты" };
             dlg.SetInfo($"Количество значений: {total}");
@@ -1467,9 +1575,31 @@ public partial class SidebarTree : UserControl
             syncing = false;
         }
 
+        async Task SaveDates(List<(DbField Field, CheckBox Box)> changes, bool on)
+        {
+            if (changes.Count == 0 || !panel.IsEnabled) return;
+            panel.IsEnabled = false;
+            var ids = changes.Select(row => row.Field.Id!.Value).ToArray();
+            try
+            {
+                var fill = await repo.StructureWriteAsync(r =>
+                    ids.Where(id => r.SetDateFieldVisible(id, on)).ToArray());
+                foreach (var row in changes) row.Field.IsCalStart = on;
+                CalendarsChanged?.Invoke(this, EventArgs.Empty);
+                foreach (var id in fill) await FillDateFieldProjectionAsync(repo, id);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { ReportStructure(repo, ex); }
+            finally
+            {
+                syncing = true;
+                foreach (var row in changes) row.Box.IsChecked = row.Field.IsCalStart;
+                SyncSelectAll();
+                panel.IsEnabled = true;
+            }
+        }
+
         foreach (var f in dateFields)
         {
-            var fid = f.Id!.Value;
             var cb = new CheckBox
             {
                 Content = f.Name, FontSize = fontBase, IsChecked = f.IsCalStart,
@@ -1481,10 +1611,7 @@ public partial class SidebarTree : UserControl
                 // Мгновенно: видимость поля — фильтр чтения, проекция не пересобирается.
                 // true — включили поле, чью проекцию удалила старая версия: разовая
                 // фоновая заливка с окном прогресса, calendar обновится по завершении.
-                var needsFill = repo.SetDateFieldVisible(fid, cb.IsChecked == true);
-                if (needsFill) _ = FillDateFieldProjectionAsync(repo, fid);
-                else CalendarsChanged?.Invoke(this, EventArgs.Empty);
-                SyncSelectAll();
+                _ = SaveDates([(f, cb)], cb.IsChecked == true);
             };
             rows.Add((f, cb));
             list.Children.Add(cb);
@@ -1495,8 +1622,7 @@ public partial class SidebarTree : UserControl
         {
             if (syncing) return;
             var on = selectAll.IsChecked == true;
-            foreach (var (f, box) in rows.Where(r => Matches(r.Field)))
-                if ((box.IsChecked == true) != on) box.IsChecked = on;   // дергает обработчик чекбокса
+            _ = SaveDates(rows.Where(row => Matches(row.Field) && row.Field.IsCalStart != on).ToList(), on);
         };
 
         search.TextChanged += (_, _) =>
@@ -1541,12 +1667,8 @@ public partial class SidebarTree : UserControl
         FixSubmenuGap(userItem);
 
         var host = new MenuItem { StaysOpenOnClick = true, Classes = { "dateFieldsHost" } };
-        var repo = RepoFor(dbId);
-        if (repo is not null)
-        {
-            var userFields = repo.GetFields(collectionId).Where(f => f.FieldType == "user").ToList();
-            host.Header = BuildUserFieldsPanel(repo, userFields);
-        }
+        host.Header = "Загрузка…";
+        _ = LoadFieldMenu(host, dbId, collectionId, dates: false);
         userItem.Items.Add(host);
         return userItem;
     }
@@ -1616,24 +1738,27 @@ public partial class SidebarTree : UserControl
                 Content = f.Name, FontSize = fontBase, IsChecked = f.IsTaskExec,
                 Cursor = new Cursor(StandardCursorType.Hand),
             };
-            cb.IsCheckedChanged += (_, _) =>
+            cb.IsCheckedChanged += async (_, _) =>
             {
-                if (syncing) return;
-                bool fieldsCreated;
-                try { fieldsCreated = repo.SetUserFieldTaskExec(fid, cb.IsChecked == true); }
-                catch (InvalidOperationException)
+                if (syncing || !panel.IsEnabled) return;
+                var on = cb.IsChecked == true;
+                panel.IsEnabled = false;
+                try
                 {
-                    // Нет права создать авто-поля («Назначил»/«Статус») либо исполнитель уже
-                    // занят другим свойством — откатываем галку.
-                    syncing = true;
-                    cb.IsChecked = !cb.IsChecked;
-                    syncing = false;
-                    SyncEnabled();
-                    return;
+                    var created = await repo.StructureWriteAsync(r => r.SetUserFieldTaskExec(fid, on));
+                    f.IsTaskExec = on;
+                    CalendarsChanged?.Invoke(this, EventArgs.Empty);
+                    if (created) RequestRefresh?.Invoke(this, EventArgs.Empty);
                 }
-                CalendarsChanged?.Invoke(this, EventArgs.Empty);
-                if (fieldsCreated) RequestRefresh?.Invoke(this, EventArgs.Empty);
-                SyncEnabled();
+                catch (Exception ex) when (ex is not OutOfMemoryException) { ReportStructure(repo, ex); }
+                finally
+                {
+                    syncing = true;
+                    cb.IsChecked = f.IsTaskExec;
+                    syncing = false;
+                    panel.IsEnabled = true;
+                    SyncEnabled();
+                }
             };
             rows.Add((f, cb));
             list.Children.Add(cb);
@@ -1682,73 +1807,75 @@ public partial class SidebarTree : UserControl
         // от событий курсора над диалогом — отсюда мигание).
         ToolTip.SetIsOpen(CreateBtn, false);
         ToolTip.SetServiceEnabled(CreateBtn, false);
+        var options = DbOptions();
+        var mode = _mode;
+        var opened = _open;
+        var connect = OnlyInSection;
         CreateItemResult? res;
         try
         {
-            var dlg = new CreateItemDialog(DbOptions(), dbId, presetType, parentId);
+            var dlg = new CreateItemDialog(options, dbId, presetType, parentId);
             res = await dlg.ShowDialog<CreateItemResult?>(OwnerWindow);
         }
         finally
         {
             ToolTip.SetServiceEnabled(CreateBtn, true);
         }
-        if (res is null) return;
-
-        // Целевая БД — выбранная в диалоге (может отличаться от исходной).
-        var repo = RepoFor(res.DbId);
-        if (repo is null) return;
-
-        // Файл занят чужим писателем/пропал — тост (DbErrors), создание не применяется.
+        if (res is null || Destination(options, res.DbId) is not { } repo) return;
+        var color = Utils.ConstructorSettings.NewCollectionColor;
+        var group = res.Type == "group";
+        int newId;
         try
         {
-            if (res.Type == "group")
+            newId = await repo.StructureWriteAsync(r =>
             {
-                var pos = repo.GetAllGroups().Select(g => g.Position).DefaultIfEmpty(0).Max() + 1000;
-                var group = repo.AddGroup(new DbGroup { Name = res.Name, ParentId = res.ParentId, Position = pos });
-                ReloadAndNotify();
-                if (group.Id.HasValue) ExpandGroup(res.DbId, group.Id.Value);
-            }
-            else
-            {
-                var pos = repo.GetAllCollections().Select(c => c.Position).DefaultIfEmpty(0).Max() + 1000;
-                // Цвет — из «Настройки → Конструктор базы данных» (здесь окна выбора нет,
-                // коллекция заводится одним вводом имени).
-                var col = repo.AddCollection(new DbCollection
+                if (res.ParentId.HasValue) CheckParent(r.GetAllGroups(), res.ParentId);
+                if (group)
                 {
-                    Name = res.Name, GroupId = res.ParentId, Position = pos,
-                    Color = Utils.ConstructorSettings.NewCollectionColor,
-                });
-                if (col.Id is int newId)
-                {
-                    // Title задаем реальным текстом «Без названия» (как кнопка «+»),
-                    // а не оставляем пустым с одним плейсхолдером в ячейке.
-                    repo.AddRecord(new DbRecord { CollectionId = newId, Title = "Без названия" });
-                    ConnectToSection(repo, newId);
+                    if (r.GroupNameExists(res.Name, res.ParentId)) throw new StructureConflict("Название группы занято.");
+                    return r.AddGroup(new DbGroup { Name = res.Name, ParentId = res.ParentId,
+                        Position = r.NextNodePosition(true) }).Id!.Value;
                 }
-                ReloadAndNotify();
-                if (col.Id.HasValue && _mode == SidebarMode.Constructor) OpenCollection(res.DbId, col.Id.Value);
-            }
+                if (r.CollectionNameExists(res.Name, res.ParentId)) throw new StructureConflict("Название коллекции занято.");
+                var id = r.AddCollection(new DbCollection { Name = res.Name, GroupId = res.ParentId,
+                    Position = r.NextNodePosition(false), Color = color }).Id!.Value;
+                r.AddRecord(new DbRecord { CollectionId = id, Title = "Без названия" });
+                return id;
+            });
         }
-        catch (Exception ex) when (DbErrors.Handle(ex, repo.DbPath)) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportStructure(repo, ex); return; }
+        if (!Current(res.DbId, repo)) return;
+        if (!group && connect)
+        {
+            try
+            {
+                await repo.StructureWriteAsync(r =>
+                {
+                    if (mode == SidebarMode.Calendar) r.EnsureCalendarCollection(newId);
+                    else r.EnsureTaskCollection(newId);
+                });
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { ReportStructure(repo, ex); }
+        }
+        if (!Current(res.DbId, repo)) return;
+        var reveal = mode == _mode && opened == _open;
+        ReloadAndNotify();
+        if (!reveal) return;
+        if (group) ExpandGroup(res.DbId, newId);
+        else if (_mode == SidebarMode.Constructor) OpenCollection(res.DbId, newId);
     }
 
-    // Новая коллекция при настройке «только подключенные коллекции» сразу подключается к
-    // разделу — иначе она пропала бы из дерева в момент создания. Путь тот же, что у создания
-    // события или задачи в коллекции без нужных свойств: в календаре — поле «Дата» с показом,
-    // в задачах — «Исполнитель» с остальными ролями задачи («Назначил», «Статус», срок,
-    // «Описание»), в библиотеке — «Файл» и «Тип документа».
-    // Спрашивать про одноименные столбцы незачем: у новой коллекции их нет. Нет
-    // права завести свойство — коллекция остается созданной (и спрятанной), а человек получает
-    // объяснение запрета.
-    private void ConnectToSection(ConstructorRepository repo, int collectionId)
+    private static void CheckParent(List<DbGroup> groups, int? parent, int? moving = null)
     {
-        if (!OnlyInSection) return;
-        try
+        if (!parent.HasValue) return;
+        var byId = groups.ToDictionary(g => g.Id!.Value);
+        var seen = new HashSet<int>();
+        while (parent is int id)
         {
-            if      (_mode == SidebarMode.Calendar) repo.EnsureCalendarCollection(collectionId);
-            else                                    repo.EnsureTaskCollection(collectionId);
+            if (id == moving || !seen.Add(id) || !byId.TryGetValue(id, out var group))
+                throw new StructureConflict("Расположение группы изменилось. Выберите папку заново.");
+            parent = group.ParentId;
         }
-        catch (Exception ex) when (DbErrors.Handle(ex, repo.DbPath)) { }
     }
 
     // Импорт/экспорт таблиц. Окно собирает заявку (ImportRequest или ExportRequest), здесь —
@@ -2079,7 +2206,11 @@ public partial class SidebarTree : UserControl
     private void ExpandGroup(int dbId, int groupId)
     {
         var node = FindNode(_roots, "group", dbId, groupId);
-        if (node is null) return;
+        if (node is null)
+        {
+            if (_dbs.Any(d => d.DbId == dbId && d.Reading)) _expandAfterRead = new EntityRef(dbId, groupId);
+            return;
+        }
         ExpandAncestors(_roots, node);
         node.IsExpanded = true;
         RebuildRows();
@@ -2091,100 +2222,107 @@ public partial class SidebarTree : UserControl
         CollectionSelected?.Invoke(this, new EntityRef(dbId, collectionId));
     }
 
-    private async Task EditGroup(int dbId, int groupId)
+    private Task EditGroup(int dbId, int groupId) => EditNode(dbId, groupId, group: true);
+
+    private Task EditCollection(int dbId, int collectionId) => EditNode(dbId, collectionId, group: false);
+
+    private async Task EditNode(int dbId, int id, bool group)
     {
-        var repo = RepoFor(dbId);
-        if (repo is null || OwnerWindow is null) return;
-
-        var group = repo.GetAllGroups().FirstOrDefault(g => g.Id == groupId);
-        if (group is null) return;
-
-        var dlg = new GroupDialog(DbOptions(), dbId, editNode: group);
-        var res = await dlg.ShowDialog<GroupDialogResult?>(OwnerWindow);
-        if (res is null) return;
-
-        // Смена БД → перенос группы со всей веткой в целевую БД быстрым путем (ATTACH + bulk, окно
-        // прогресса для больших), как пункт «Расположение». Имя задается отдельно (быстрый путь
-        // копирует его как есть) — применяем выбранное после переноса.
-        if (res.DbId != dbId && RepoFor(res.DbId) is { } target)
+        var options = DbOptions();
+        if (OwnerWindow is not { } owner || Destination(options, dbId) is not { } source) return;
+        var opened = _open;
+        var active = source;
+        try
         {
-            var move  = new CrossMove(dbId, repo, IsGroup: true, groupId);
-            // Отказ отменяет всю правку (в т.ч. переименование) — ничего не тронуто.
-            if (!await ConfirmCrossDbLinkBreak(target, [move])) return;
-            var moved = await MoveNodesCrossDb(target, res.DbId, res.ParentId, [move], "Перемещение");
-            if (moved is { } m)
+            int destination;
+            int? parent, originalParent;
+            string name, originalName;
+            if (group)
             {
-                // Имя из диалога (уникальность уже проверена диалогом) применяем на цели.
-                if (target.GetAllGroups().FirstOrDefault(g => g.Id == m.Id) is { } movedGroup && movedGroup.Name != res.Name)
-                {
-                    movedGroup.Name = res.Name;
-                    target.UpdateGroup(movedGroup);
-                }
-                ReloadAndNotify();
-                ExpandGroup(res.DbId, m.Id);
+                var row = await source.StructureReadAsync(r => r.GetAllGroups().FirstOrDefault(g => g.Id == id));
+                if (row is null || !Current(dbId, source) || OwnerWindow != owner) return;
+                (originalName, originalParent) = (row.Name, row.ParentId);
+                var result = await new GroupDialog(options, dbId, editNode: row).ShowDialog<GroupDialogResult?>(owner);
+                if (result is null) return;
+                (destination, parent, name) = (result.DbId, result.ParentId, result.Name);
             }
             else
             {
-                ReloadAndNotify();
-                if (OwnerWindow is not null)
-                    await new ConfirmDialog("Не удалось перенести группу в другую базу. Данные остались в исходной базе.")
-                        .ShowDialog<bool>(OwnerWindow);
+                var row = await source.StructureReadAsync(r => r.GetCollection(id));
+                if (row is null || !Current(dbId, source) || OwnerWindow != owner) return;
+                (originalName, originalParent) = (row.Name, row.GroupId);
+                var result = await new CollectionDialog(options, dbId, editNode: row).ShowDialog<CollectionDialogResult?>(owner);
+                if (result is null) return;
+                (destination, parent, name) = (result.DbId, result.GroupId, result.Name);
             }
-            return;
-        }
-
-        group.Name     = res.Name;
-        group.ParentId = res.ParentId;
-        repo.UpdateGroup(group);
-        ReloadAndNotify();
-    }
-
-    private async Task EditCollection(int dbId, int collectionId)
-    {
-        var repo = RepoFor(dbId);
-        if (repo is null || OwnerWindow is null) return;
-
-        var col = repo.GetAllCollections().FirstOrDefault(c => c.Id == collectionId);
-        if (col is null) return;
-
-        var dlg = new CollectionDialog(DbOptions(), dbId, editNode: col);
-        var res = await dlg.ShowDialog<CollectionDialogResult?>(OwnerWindow);
-        if (res is null) return;
-
-        // Смена БД → перенос коллекции в целевую БД быстрым путем (ATTACH + bulk, окно прогресса для
-        // больших), как пункт «Расположение». Имя задается отдельно (быстрый путь копирует его как
-        // есть) — применяем выбранное после переноса.
-        if (res.DbId != dbId && RepoFor(res.DbId) is { } target)
-        {
-            var move  = new CrossMove(dbId, repo, IsGroup: false, collectionId);
-            // Отказ отменяет всю правку (в т.ч. переименование) — ничего не тронуто.
-            if (!await ConfirmCrossDbLinkBreak(target, [move])) return;
-            var moved = await MoveNodesCrossDb(target, res.DbId, res.GroupId, [move], "Перемещение");
-            if (moved is { } m)
+            if (!Current(dbId, source) || Destination(options, destination) is not { } target) return;
+            active = target;
+            bool transfer = destination != dbId;
+            if (transfer)
             {
-                // Имя из диалога (уникальность уже проверена диалогом) применяем на цели.
-                if (target.GetAllCollections().FirstOrDefault(c => c.Id == m.Id) is { } movedCol && movedCol.Name != res.Name)
+                var move = new CrossMove(dbId, source, group, id);
+                if (!await ConfirmCrossDbLinkBreak(target, [move]) || !Current(dbId, source)
+                    || !Current(destination, target)) return;
+                var moved = await MoveNodesCrossDb(target, destination, parent, [move], "Перемещение");
+                if (!Current(destination, target)) return;
+                if (moved is not { } m)
                 {
-                    movedCol.Name = res.Name;
-                    target.UpdateCollection(movedCol);
+                    ReloadAndNotify();
+                    DbErrors.Notify?.Invoke("Перенос не завершен. Проверьте исходную и целевую базы.");
+                    return;
                 }
-                ReloadAndNotify();
-                if (_mode == SidebarMode.Constructor) OpenCollection(res.DbId, m.Id);
+                id = m.Id;
             }
-            else
-            {
-                ReloadAndNotify();   // вернет исходное состояние в дерево
-                if (OwnerWindow is not null)
-                    await new ConfirmDialog("Не удалось перенести коллекцию в другую базу. Данные остались в исходной базе.")
-                        .ShowDialog<bool>(OwnerWindow);
-            }
-            return;
-        }
 
-        col.Name    = res.Name;
-        col.GroupId = res.GroupId;
-        repo.UpdateCollection(col);
-        ReloadAndNotify();
+            // После межбазового переноса имя могло получить суффикс для уникальности.
+            // Не затираем существующего соседа и изменения, сделанные за время диалога.
+            await target.StructureWriteAsync(r =>
+            {
+                const string stale = "Данные изменились. Откройте окно редактирования заново.";
+                if (group)
+                {
+                    var groups = r.GetAllGroups();
+                    var row = groups.FirstOrDefault(g => g.Id == id) ?? throw new StructureConflict(stale);
+                    if (!transfer && (row.Name != originalName || row.ParentId != originalParent)) throw new StructureConflict(stale);
+                    CheckParent(groups, parent, id);
+                    if (r.GroupNameExists(name, parent, id))
+                    {
+                        if (transfer) return;
+                        throw new StructureConflict("Название группы занято.");
+                    }
+                    if (row.Name == name && row.ParentId == parent) return;
+                    row.Name = name;
+                    row.ParentId = parent;
+                    r.UpdateGroup(row);
+                }
+                else
+                {
+                    var row = r.GetCollection(id) ?? throw new StructureConflict(stale);
+                    if (!transfer && (row.Name != originalName || row.GroupId != originalParent)) throw new StructureConflict(stale);
+                    if (parent.HasValue) CheckParent(r.GetAllGroups(), parent);
+                    if (r.CollectionNameExists(name, parent, id))
+                    {
+                        if (transfer) return;
+                        throw new StructureConflict("Название коллекции занято.");
+                    }
+                    if (row.Name == name && row.GroupId == parent) return;
+                    row.Name = name;
+                    row.GroupId = parent;
+                    r.UpdateCollection(row);
+                }
+            });
+            if (!Current(destination, target)) return;
+            var reveal = transfer && opened == _open;
+            ReloadAndNotify();
+            if (!reveal) return;
+            if (group) ExpandGroup(destination, id);
+            else if (_mode == SidebarMode.Constructor) OpenCollection(destination, id);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ReportStructure(active, ex);
+            if (OwnerWindow == owner) ReloadAndNotify();
+        }
     }
 
     // Дублирование, удаление и перенос узлов — ВСЕГДА в фоне, на отдельных подключениях
@@ -2260,26 +2398,54 @@ public partial class SidebarTree : UserControl
         }
     }
 
-    // Запустить работу узлов в фоне; если она длится дольше ProgressDelay — окно прогресса до ее
-    // конца. Исключение работы пробрасывается вызывающему (у каждой операции своя политика ошибок).
-    private async Task RunNodeWork(string title, NodeWorkProgress progress, Func<Task> work)
+    // Все обращения к этому набору выполняются на UI-потоке. Базы независимы.
+    private static readonly HashSet<ConstructorRepository> ActiveNodeWork = [];
+
+    private static async Task<(long Records, int Collections)[]> CountNodesAsync(
+        IEnumerable<(ConstructorRepository Repo, bool IsGroup, int Id)> nodes)
     {
-        var bg = Task.Run(work);
-        if (await Task.WhenAny(bg, Task.Delay(ProgressDelay)) != bg && OwnerWindow is not null)
-        {
-            var dlg = new ProgressDialog { Title = title };
-            progress.Attach(dlg);
-            var closed = dlg.ShowDialog(OwnerWindow);
-            try { await bg; } catch { /* разбирает вызывающий: await ниже пробросит */ }
-            dlg.Done();
-            await closed;
-        }
-        await bg;
+        var items = nodes.ToArray();
+        var counts = new (long Records, int Collections)[items.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, items.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = 3 }, async (i, _) =>
+            {
+                var t = items[i];
+                counts[i] = await CountNodeAsync(t.Repo, t.IsGroup, t.Id);
+            });
+        return counts;
     }
 
-    // Дублирование через контекстное меню: если клик по узлу из мультивыделения — дублируем ВЕСЬ
-    // набор (коллекции И группы со всей веткой); иначе только этот узел. Копии идут ПО ОЧЕРЕДИ в
-    // фоне на отдельных подключениях, проценты — общий прогресс по всем целям.
+    private async Task RunNodeWork(string title, NodeWorkProgress progress,
+        IEnumerable<ConstructorRepository> sources, Func<Task> work)
+    {
+        var repos = sources.Distinct().ToArray();
+        if (repos.Any(ActiveNodeWork.Contains)) throw new StructureConflict("Предыдущая операция с базой еще не завершилась.");
+        foreach (var repo in repos) ActiveNodeWork.Add(repo);
+        try
+        {
+            var owner = OwnerWindow;
+            var bg = work();
+            if (await Task.WhenAny(bg, Task.Delay(ProgressDelay)) == bg || owner is null || OwnerWindow != owner)
+            {
+                await bg;
+                return;
+            }
+            if (repos.Any(r => r.IsPostgres || r.UsesSharedCellQueue))
+            {
+                DbErrors.Notify?.Invoke($"{title} продолжается в фоне. Можно работать с другими базами.");
+                await bg;
+                if (OwnerWindow == owner) DbErrors.Notify?.Invoke($"{title} завершено.");
+                return;
+            }
+            var dlg = new ProgressDialog { Title = title };
+            progress.Attach(dlg);
+            var closed = dlg.ShowDialog(owner);
+            try { await bg; }
+            finally { dlg.Done(); await closed; }
+        }
+        finally { foreach (var repo in repos) ActiveNodeWork.Remove(repo); }
+    }
+
     private async void DuplicateSelectionOrNode(SidebarNode node)
     {
         // Репозитории резолвим здесь, на UI-потоке (общий список _dbs не трогаем из Task.Run).
@@ -2288,6 +2454,7 @@ public partial class SidebarTree : UserControl
         foreach (var n in sel.Where(n => n.Id.HasValue && !n.IsDatabase))
             if (RepoFor(n.DbId) is { } r) targets.Add((n.DbId, r, n.IsGroup, n.Id!.Value));
         if (targets.Count == 0) return;
+        var opened = _open;
         var single   = targets.Count == 1;
         var anyGroup = targets.Any(t => t.IsGroup);
 
@@ -2297,9 +2464,9 @@ public partial class SidebarTree : UserControl
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await RunNodeWork("Дублирование", progress, async () =>
+            await RunNodeWork("Дублирование", progress, targets.Select(t => t.Repo), async () =>
             {
-                var counts = await Task.WhenAll(targets.Select(t => CountNodeAsync(t.Repo, t.IsGroup, t.Id)));
+                var counts = await CountNodesAsync(targets.Select(t => (t.Repo, t.IsGroup, t.Id)));
                 total = counts.Sum(c => c.Records);
                 progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, anyGroup));
 
@@ -2312,8 +2479,10 @@ public partial class SidebarTree : UserControl
                     progress.Report(total == 0 ? 0 : b / (double)total, text);
                     IProgress<int> p = new IntProgress(copied =>
                         progress.Report(total == 0 ? 1 : (b + copied) / (double)total, text));
-                    if (t.IsGroup) made = (t.DbId, t.Repo.DuplicateGroupIsolated(t.Id, p), true);
-                    else { var nid = t.Repo.DuplicateCollectionIsolated(t.Id, p); if (nid != 0) made = (t.DbId, nid, false); }
+                    if (!Current(t.DbId, t.Repo)) return;
+                    var nid = await Task.Run(() => t.IsGroup ? t.Repo.DuplicateGroupIsolated(t.Id, p)
+                                                            : t.Repo.DuplicateCollectionIsolated(t.Id, p));
+                    if (nid != 0) made = (t.DbId, nid, t.IsGroup);
                     basis += counts[i].Records;
                 }
             });
@@ -2322,15 +2491,16 @@ public partial class SidebarTree : UserControl
         {
             // Ошибку фона проглатываем: узел либо скопирован, либо нет — UI не валим. Известные
             // ошибки БД и прерванная копия дают тост внутри Handle, остальное — только в журнал.
-            if (!DbErrors.Handle(ex, targets[0].Repo.DbPath))
-                Log.Warning(ex, "Сбой фонового копирования узла (дублирование)");
+            ReportStructure(targets[0].Repo, ex);
         }
         if (total > BulkLogRecords)
             Log.Information("Дублирование в фоне: целей {Targets}, записей {Records:N0} за {Ms:N0} мс",
                             targets.Count, total, watch.Elapsed.TotalMilliseconds);
 
+        if (!targets.All(t => Current(t.DbId, t.Repo))) return;
+        var reveal = opened == _open;
         ReloadAndNotify();
-        RevealDuplicate(single, made);
+        if (reveal) RevealDuplicate(single, made);
     }
 
     // Показать результат единичного дубля: коллекцию открыть, группу — раскрыть (в конструкторе).
@@ -2363,12 +2533,24 @@ public partial class SidebarTree : UserControl
     // смена базы через «Изменение» рвала связи молча.
     private async Task<bool> ConfirmCrossDbLinkBreak(ConstructorRepository targetRepo, IReadOnlyList<CrossMove> crossDb)
     {
-        if (crossDb.Count == 0 || OwnerWindow is null) return true;
-
-        // Все переносимое — одной проверкой. Узлы переносятся по одному: ссылки внутри узла
-        // переписываются на копию, ссылки между узлами обрываются и называются.
-        var check = await RelationDeleteImpact.CheckCollectionsAsync(crossDb.Select(t =>
-            (t.SrcRepo, (IReadOnlyCollection<int>)(t.IsGroup ? t.SrcRepo.CollectionIdsInGroup(t.Id) : [t.Id]))), move: true);
+        if (crossDb.Count == 0) return true;
+        if (OwnerWindow is null) return false;
+        var pending = new List<(ConstructorRepository, IReadOnlyCollection<int>)>();
+        targetRepo.Permissions?.Demand(PermAction.CreateCollection);
+        foreach (var t in crossDb)
+        {
+            if (!Current(t.SrcDbId, t.SrcRepo)) return false;
+            var ids = await t.SrcRepo.StructureReadAsync(r =>
+            {
+                r.Permissions?.Demand(PermAction.DeleteCollection, t.IsGroup ? null : t.Id);
+                IReadOnlyCollection<int> collections = t.IsGroup ? r.CollectionIdsInGroup(t.Id) : [t.Id];
+                foreach (var id in collections) r.Permissions?.Demand(PermAction.DeleteCollection, id);
+                return collections;
+            });
+            pending.Add((t.SrcRepo, ids));
+        }
+        var check = await RelationDeleteImpact.CheckCollectionsAsync(pending, move: true);
+        if (OwnerWindow is null || !crossDb.All(t => Current(t.SrcDbId, t.SrcRepo))) return false;
         if (check.Blocked is { } blocked) { await ConfirmDialog.Info(blocked).ShowDialog(OwnerWindow); return false; }
         if (check.References.Length == 0) return true;
 
@@ -2393,8 +2575,8 @@ public partial class SidebarTree : UserControl
         var anyGroup = crossDb.Any(t => t.IsGroup);
 
         int MoveOne(CrossMove t, IProgress<int>? p) => t.IsGroup
-            ? targetRepo.MoveGroupIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: RelationDbResolver.DbIdFor(t.SrcRepo), targetDbId: RelationDbResolver.DbIdFor(targetRepo))
-            : targetRepo.MoveCollectionIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: RelationDbResolver.DbIdFor(t.SrcRepo), targetDbId: RelationDbResolver.DbIdFor(targetRepo));
+            ? targetRepo.MoveGroupIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId)
+            : targetRepo.MoveCollectionIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId);
 
         (int DbId, int Id, bool IsGroup)? reveal = null;
         var progress = new NodeWorkProgress(PhaseText(title, crossDb.Count, 0, crossDb[0].IsGroup));
@@ -2402,9 +2584,9 @@ public partial class SidebarTree : UserControl
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await RunNodeWork(title, progress, async () =>
+            await RunNodeWork(title, progress, crossDb.Select(t => t.SrcRepo).Append(targetRepo), async () =>
             {
-                var counts = await Task.WhenAll(crossDb.Select(t => CountNodeAsync(t.SrcRepo, t.IsGroup, t.Id)));
+                var counts = await CountNodesAsync(crossDb.Select(t => (t.SrcRepo, t.IsGroup, t.Id)));
                 total = counts.Sum(c => c.Records);
                 progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, anyGroup));
 
@@ -2426,7 +2608,8 @@ public partial class SidebarTree : UserControl
                     IProgress<int> p = new IntProgress(done =>
                         progress.Report(workTotal == 0 ? 1 : (b + done) / (double)workTotal,
                                         done < records ? moving : deleting));
-                    var nid = MoveOne(t, p);
+                    if (!Current(t.SrcDbId, t.SrcRepo) || !Current(targetDbId, targetRepo)) return;
+                    var nid = await Task.Run(() => MoveOne(t, p));
                     if (nid != 0) reveal = (targetDbId, nid, t.IsGroup);
                     basis += 2 * records;
                 }
@@ -2436,8 +2619,7 @@ public partial class SidebarTree : UserControl
         {
             // Ошибку фона проглатываем: узел либо перенесен, либо нет — UI не валим. Известные
             // ошибки БД и прерванный перенос дают тост внутри Handle, остальное — только в журнал.
-            if (!DbErrors.Handle(ex, targetRepo.DbPath))
-                Log.Warning(ex, "Сбой фонового переноса узла");
+            ReportStructure(targetRepo, ex);
         }
         if (total > BulkLogRecords)
             Log.Information("Перенос между базами в фоне: целей {Targets}, записей {Records:N0} за {Ms:N0} мс",
@@ -2452,6 +2634,12 @@ public partial class SidebarTree : UserControl
     // в фоне (как дубль, Move*Isolated).
     private async void RelocateSelectionOrNode(SidebarNode node)
     {
+        try { await RelocateCore(node); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportStructure(RepoFor(node.DbId), ex); }
+    }
+
+    private async Task RelocateCore(SidebarNode node)
+    {
         if (OwnerWindow is null) return;
 
         var sel    = _selectedNodes.Contains(node) ? _selectedNodes.ToList() : [node];
@@ -2459,18 +2647,21 @@ public partial class SidebarTree : UserControl
         if (picked.Count == 0) return;
 
         // Префилл: для группы — ее родитель, для коллекции — ее группа (узел, по которому кликнули).
-        int? prefill = node.IsGroup
-            ? RepoFor(node.DbId)?.GetAllGroups().FirstOrDefault(g => g.Id == node.Id)?.ParentId
-            : RepoFor(node.DbId)?.GetAllCollections().FirstOrDefault(c => c.Id == node.Id)?.GroupId;
-
-        // Нельзя вложить перемещаемую группу в саму себя/потомка — исключаем их ветки из назначения.
+        var options = DbOptions();
+        var opened = _open;
+        if (Destination(options, node.DbId) is not { } source || node.Id is not int nodeId) return;
+        var isFolder = node.IsGroup;
+        var prefill = await source.StructureReadAsync(r => isFolder
+            ? r.GetAllGroups().FirstOrDefault(g => g.Id == nodeId)?.ParentId
+            : r.GetCollection(nodeId)?.GroupId);
+        if (!Current(node.DbId, source) || OwnerWindow is null || opened != _open) return;
         var exclude = picked.Where(n => n.IsGroup).Select(n => n.Id!.Value).ToHashSet();
 
-        var dlg = new LocationDialog(DbOptions(), node.DbId, prefill, exclude.Count > 0 ? exclude : null);
+        var dlg = new LocationDialog(options, node.DbId, prefill, exclude.Count > 0 ? exclude : null);
         var res = await dlg.ShowDialog<LocationDialogResult?>(OwnerWindow);
         if (res is null) return;
 
-        var targetRepo = RepoFor(res.DbId);
+        var targetRepo = Destination(options, res.DbId);
         if (targetRepo is null) return;
 
         // Разделяем: та же БД (мгновенно: метаданные) vs перенос в другую БД (bulk + прогресс).
@@ -2478,8 +2669,7 @@ public partial class SidebarTree : UserControl
         var crossDb = new List<CrossMove>();
         foreach (var n in picked)
         {
-            var r = RepoFor(n.DbId);
-            if (r is null) continue;
+            if (Destination(options, n.DbId) is not { } r) return;
             if (n.DbId == res.DbId) sameDb.Add((r, n.IsGroup, n.Id!.Value));
             else                    crossDb.Add(new CrossMove(n.DbId, r, n.IsGroup, n.Id!.Value));
         }
@@ -2489,26 +2679,35 @@ public partial class SidebarTree : UserControl
 
         // Та же БД — только метаданные: группа меняет ParentId, коллекция — GroupId (ветка/записи на
         // месте). Если в целевой группе/уровне уже есть одноименный узел — даем «(копия)» (как дубль).
-        foreach (var (r, isGroup, id) in sameDb)
+        if (!Current(res.DbId, targetRepo)) return;
+        if (sameDb.Count > 0)
         {
-            if (isGroup)
+            await targetRepo.StructureWriteAsync(r =>
             {
-                var g = r.GetAllGroups().FirstOrDefault(x => x.Id == id);
-                if (g is null) continue;
-                g.ParentId = res.GroupId;
-                g.Name     = r.UniqueGroupName(g.Name, res.GroupId, excludeId: id);
-                r.UpdateGroup(g);
-            }
-            else
-            {
-                var col = r.GetAllCollections().FirstOrDefault(x => x.Id == id);
-                if (col is null) continue;
-                col.GroupId = res.GroupId;
-                col.Name    = r.UniqueCollectionName(col.Name, res.GroupId, excludeId: id);
-                r.UpdateCollection(col);
-            }
+                var groups = r.GetAllGroups();
+                foreach (var (_, isGroup, id) in sameDb)
+                {
+                    CheckParent(groups, res.GroupId, isGroup ? id : null);
+                    if (isGroup)
+                    {
+                        var g = groups.FirstOrDefault(x => x.Id == id);
+                        if (g is null) continue;
+                        g.ParentId = res.GroupId;
+                        g.Name = r.UniqueGroupName(g.Name, res.GroupId, excludeId: id);
+                        r.UpdateGroup(g);
+                    }
+                    else
+                    {
+                        var col = r.GetCollection(id);
+                        if (col is null) continue;
+                        col.GroupId = res.GroupId;
+                        col.Name = r.UniqueCollectionName(col.Name, res.GroupId, excludeId: id);
+                        r.UpdateCollection(col);
+                    }
+                }
+            });
         }
-
+        if (!Current(res.DbId, targetRepo)) return;
         var single = picked.Count == 1;
         // Что показать после: единственный перемещенный узел (коллекцию открыть, группу раскрыть).
         (int DbId, int Id, bool IsGroup)? reveal =
@@ -2520,9 +2719,10 @@ public partial class SidebarTree : UserControl
             if (single && moved is { } m) reveal = m;
         }
 
-        _selectedNodes.Clear();
+        if (!Current(res.DbId, targetRepo)) return;
+        var show = opened == _open;
         ReloadAndNotify();
-        if (_mode == SidebarMode.Constructor && reveal is { } rv)
+        if (show && _mode == SidebarMode.Constructor && reveal is { } rv)
         {
             if (rv.IsGroup) ExpandGroup(rv.DbId, rv.Id); else OpenCollection(rv.DbId, rv.Id);
         }
@@ -2537,6 +2737,15 @@ public partial class SidebarTree : UserControl
     }
 
     private async Task DeleteNodes(IReadOnlyCollection<SidebarNode> nodes)
+    {
+        try { await DeleteNodesCore(nodes); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ReportStructure(nodes.FirstOrDefault() is { } n ? RepoOf(n) : null, ex);
+        }
+    }
+
+    private async Task DeleteNodesCore(IReadOnlyCollection<SidebarNode> nodes)
     {
         if (OwnerWindow is null) return;
 
@@ -2562,18 +2771,31 @@ public partial class SidebarTree : UserControl
 
         // Коллекции всей операции по базам: ссылки между удаляемыми запрету не мешают ни в окне,
         // ни в репозитории (DeleteGroupIsolated/DeleteCollectionIsolated получают весь набор базы).
-        var together = new Dictionary<ConstructorRepository, IReadOnlyCollection<int>>();
-        foreach (var byDb in groups.Concat(colls).Where(n => n.Id.HasValue && RepoOf(n) is not null)
-                                    .GroupBy(n => n.DbId))
+        var opened = _open;
+        var options = DbOptions();
+        var targets = new List<(int DbId, ConstructorRepository Repo, bool IsGroup, int Id)>();
+        foreach (var n in groups.Concat(colls))
         {
-            if (RepoOf(byDb.First()) is not { } r) continue;
-            var cols = new HashSet<int>();
-            foreach (var n in byDb)
-                if (n.IsGroup) cols.UnionWith(r.CollectionIdsInGroup(n.Id!.Value));
-                else           cols.Add(n.Id!.Value);
-            together[r] = cols.ToList();
+            if (Destination(options, n.DbId) is not { } repo) return;
+            targets.Add((n.DbId, repo, n.IsGroup, n.Id!.Value));
+        }
+        bool CurrentTargets() => targets.All(t => Current(t.DbId, t.Repo));
+        var together = new Dictionary<ConstructorRepository, IReadOnlyCollection<int>>();
+        foreach (var batch in targets.GroupBy(t => t.Repo))
+        {
+            together[batch.Key] = await batch.Key.StructureReadAsync(r =>
+            {
+                var cols = new HashSet<int>();
+                foreach (var item in batch)
+                    if (item.IsGroup) cols.UnionWith(r.CollectionIdsInGroup(item.Id));
+                    else cols.Add(item.Id);
+                foreach (var id in cols) r.Permissions?.Demand(PermAction.DeleteCollection, id);
+                return cols;
+            });
+            if (!CurrentTargets()) return;
         }
         var check = await RelationDeleteImpact.CheckCollectionsAsync(together.Select(p => (p.Key, p.Value)));
+        if (!CurrentTargets() || OwnerWindow is null || opened != _open) return;
         if (check.Blocked is { } blocked) { await ConfirmDialog.Info(blocked).ShowDialog(OwnerWindow); return; }
 
         var confirm = new ConfirmDialog(BuildDeleteMessage(groups.Count, colls.Count, check.Warning("записи")));
@@ -2583,10 +2805,7 @@ public partial class SidebarTree : UserControl
         // (общий список не трогаем из Task.Run); счетчики (для группы — число коллекций и записей по
         // всей ветке) и само удаление — в фоне на отдельных подключениях (Delete*Isolated). Проценты —
         // по суммарному числу записей; в индикаторе при группах показываем и число коллекций.
-        var targets = new List<(ConstructorRepository Repo, bool IsGroup, int Id)>();
-        foreach (var n in groups.Concat(colls))
-            if (RepoOf(n) is { } r) targets.Add((r, n.IsGroup, n.Id!.Value));
-
+        if (!CurrentTargets()) return;
         if (targets.Count > 0)
         {
             var progress = new NodeWorkProgress(PhaseText("Удаление", targets.Count, 0, targets[0].IsGroup));
@@ -2594,9 +2813,9 @@ public partial class SidebarTree : UserControl
             var watch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                await RunNodeWork("Удаление", progress, async () =>
+                await RunNodeWork("Удаление", progress, targets.Select(t => t.Repo), async () =>
                 {
-                    var counts = await Task.WhenAll(targets.Select(t => CountNodeAsync(t.Repo, t.IsGroup, t.Id)));
+                    var counts = await CountNodesAsync(targets.Select(t => (t.Repo, t.IsGroup, t.Id)));
                     total = counts.Sum(c => c.Records);
                     progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, groups.Count > 0));
 
@@ -2610,8 +2829,12 @@ public partial class SidebarTree : UserControl
                         IProgress<int> p = new IntProgress(done =>
                             progress.Report(total == 0 ? 1 : (b + done) / (double)total, text));
                         var alongside = together.GetValueOrDefault(t.Repo);
-                        if (t.IsGroup) t.Repo.DeleteGroupIsolated(t.Id, p, alongside);
-                        else           t.Repo.DeleteCollectionIsolated(t.Id, p, alongside);
+                        if (!Current(t.DbId, t.Repo)) return;
+                        await Task.Run(() =>
+                        {
+                            if (t.IsGroup) t.Repo.DeleteGroupIsolated(t.Id, p, alongside);
+                            else t.Repo.DeleteCollectionIsolated(t.Id, p, alongside);
+                        });
                         basis += counts[i].Records;
                     }
                 });
@@ -2621,18 +2844,20 @@ public partial class SidebarTree : UserControl
                 // Ошибку фона проглатываем: узел либо удален, либо нет — UI не валим.
                 // Известные ошибки БД (занята/пропала) дают тост, сигнал монитору и лог внутри
                 // Handle; непредвиденное (Handle вернет false) логируем здесь, иначе — тишина.
-                if (!DbErrors.Handle(ex, targets[0].Repo.DbPath))
-                    Log.Warning(ex, "Сбой фонового удаления узла");
+                ReportStructure(targets[0].Repo, ex);
+                if (CurrentTargets()) ReloadAndNotify();
+                return;
             }
             if (total > BulkLogRecords)
                 Log.Information("Удаление в фоне: целей {Targets}, записей {Records:N0} за {Ms:N0} мс",
                                 targets.Count, total, watch.Elapsed.TotalMilliseconds);
         }
 
-        _selectedNodes.Clear();
+        if (!CurrentTargets()) return;
+        var sameView = opened == _open;
         ReloadAndNotify();   // RequestRefresh обновит и конструктор, и календарь
         var firstColl = colls.FirstOrDefault();
-        if (firstColl is not null) CollectionDeleted?.Invoke(this, firstColl.Id!.Value);
+        if (sameView && firstColl is not null) CollectionDeleted?.Invoke(this, firstColl.Id!.Value);
     }
 
     // Текст подтверждения с подсчетом: только группы / только коллекции / и то и другое.

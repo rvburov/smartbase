@@ -20,6 +20,14 @@ public class TableRowVm : INotifyPropertyChanged
     private ConstructorRepository? _repository;
     private Dictionary<int, string> _values;
     private string _title;
+    private int _sharedCollection;
+    private IReadOnlyDictionary<int, string>? _sharedFieldTypes;
+
+    internal void SetSharedSchema(int collectionId, IReadOnlyDictionary<int, string> fieldTypes)
+    {
+        _sharedCollection = collectionId;
+        _sharedFieldTypes = fieldTypes;
+    }
     // Аудит-метаданные записи — источник для «вычисляемых» типов свойств
     // (created_at/updated_at/created_by/updated_by). Ячейки этих типов биндятся
     // к одноименным свойствам ниже, а не к индексатору значений полей.
@@ -266,6 +274,7 @@ public class TableRowVm : INotifyPropertyChanged
                 if (TitleText.IsPlaceholder(newVal) && TitleText.IsPlaceholder(_title)) return;
                 newVal = TitleText.Stored(newVal);
                 if (_title == newVal) return;
+                if (QueueSharedEdit(null, _title, newVal)) return;
                 IReadOnlyList<(int FieldId, string Value)> autoTitle;
                 try { autoTitle = _repository?.SetRecordTitle(RecordId, newVal) ?? []; }
                 catch (Exception ex) when (DbErrors.Handle(ex, _repository?.DbPath)) { NotifyAllCells(); return; }
@@ -279,6 +288,7 @@ public class TableRowVm : INotifyPropertyChanged
             }
             if (!int.TryParse(key, out var id)) return;
             if (_values.TryGetValue(id, out var old) && old == newVal) return;
+            if (QueueSharedEdit(id, old ?? "", newVal)) return;
 
             IReadOnlyList<(int FieldId, string Value)> autoChanges;
             try { autoChanges = _repository?.SetFieldValue(RecordId, id, newVal) ?? []; }
@@ -293,6 +303,30 @@ public class TableRowVm : INotifyPropertyChanged
             LastEditedFieldId = id;
             Edited?.Invoke(this, RecordId);
         }
+    }
+
+    private bool QueueSharedEdit(int? field, string previous, string value)
+    {
+        if (_repository is not { UsesSharedCellQueue: true } repo) return false;
+        var record = RecordId;
+        SharedCellEdits.Submit(repo, record, field, previous, value, receipt =>
+        {
+            if (!ReferenceEquals(_repository, repo) || RecordId != record) return;
+            ApplySharedEdit(field, receipt);
+            LastEditedFieldId = field;
+            Edited?.Invoke(this, record);
+        }, _sharedCollection, field is int fid ? _sharedFieldTypes?.GetValueOrDefault(fid) : null);
+        if (field is int id) _values[id] = value; else _title = value;
+        NotifyAllCells();
+        return true;
+    }
+
+    internal void ApplySharedEdit(int? field, ConstructorRepository.CellReceipt receipt)
+    {
+        if (field is int id) _values[id] = receipt.Value; else _title = receipt.Value;
+        ApplyAutoFileChanges(receipt.Derived, field ?? 0);
+        BumpUpdatedLocal();
+        NotifyAllCells();
     }
 
     // Отразить побочные изменения авто-привязки файлов в кеше строки (пустой путь → удаляем).

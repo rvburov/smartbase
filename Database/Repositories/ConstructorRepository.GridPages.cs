@@ -95,6 +95,16 @@ public sealed partial class ConstructorRepository
 
     // ── Страница: записи + значения окна + оформление ─────────────────────────
 
+    // На общей папке путь может уже вести к другому файлу. Проверка номера и все
+    // запросы одной страницы идут на одном подключении, включая дочитку оформления.
+    private void PrepareGridRead(AppDbContext context)
+    {
+        context.ApplyPerformancePragmas();
+        if (!UsesSharedCellQueue) return;
+        context.ExpectedBaseId = MountedBaseId;
+        context.Database.OpenConnection();
+    }
+
     /// <summary>
     /// Страница таблицы на отдельном подключении в фоне. <paramref name="records"/> выбирает записи
     /// на изолированном репозитории — режим (keyset, смещение, срез списка id, сортировка по
@@ -105,14 +115,12 @@ public sealed partial class ConstructorRepository
     public Task<PageData> LoadPageAsync(int collectionId, Func<ConstructorRepository, RecordPage> records,
                                         IReadOnlyList<int>? fieldIds, IReadOnlyList<int>? relationFieldIds = null)
     {
-        var keys = fieldIds ?? GetFields(collectionId).Where(f => f.Id.HasValue).Select(f => f.Id!.Value).ToList();
-        var crossPaths = CrossDbPathsForKeys(collectionId, keys.Select(id => id.ToString())
-            .Concat((relationFieldIds ?? []).Select(id => id.ToString())));
+        var crossPaths = SnapshotGridPaths();
         return Task.Run(() =>
         {
             var t0 = GridTimings.Start();
             using var ctx = new AppDbContext(db.DbPath);
-            ctx.ApplyPerformancePragmas();
+            PrepareGridRead(ctx);
             var repo = new ConstructorRepository(ctx) { Permissions = Permissions };
             using var foreignScope = (ForeignResolver(crossPaths)?.Target as ForeignPropertyReader)?.OpenScope();
             GridTimings.Stop(t0, "страница (фон): подключение");
@@ -140,17 +148,11 @@ public sealed partial class ConstructorRepository
     public Task<TopUpData> LoadValuesAsync(IReadOnlyList<int> recordIds, IReadOnlyList<int> fieldIds,
                                            IReadOnlyList<int>? relationFieldIds = null)
     {
-        var paths = new Dictionary<int, string>();
-        var keys = fieldIds.Concat(relationFieldIds ?? []).Select(id => id.ToString()).ToArray();
-        var collections = db.DbFields.AsNoTracking().Where(f => fieldIds.Contains(f.Id)
-            || (relationFieldIds != null && relationFieldIds.Contains(f.Id)))
-            .Select(f => f.CollectionId).Distinct().ToList();
-        foreach (var collection in collections)
-            foreach (var (id, path) in CrossDbPathsForKeys(collection, keys) ?? []) paths[id] = path;
+        var paths = SnapshotGridPaths();
         return Task.Run(() =>
         {
             using var ctx = new AppDbContext(db.DbPath);
-            ctx.ApplyPerformancePragmas();
+            PrepareGridRead(ctx);
             var repo = new ConstructorRepository(ctx) { Permissions = Permissions };
             using var foreignScope = (ForeignResolver(paths)?.Target as ForeignPropertyReader)?.OpenScope();
             return new TopUpData(repo.GetFieldValuesBatch(recordIds, fieldIds), repo.ReadPageLinks(recordIds, relationFieldIds));
@@ -334,7 +336,7 @@ public sealed partial class ConstructorRepository
             using var slow = Diag.Measure("длина головы сортировки", Diag.UiQuery,
                                           $"{SmartBase.Utils.DbErrors.Display(db.DbPath)}, коллекция {collectionId}, поле {fieldId}");
             using var ctx = new AppDbContext(db.DbPath);
-            ctx.ApplyPerformancePragmas();
+            PrepareGridRead(ctx);
             return new ConstructorRepository(ctx).CountNonEmptyValues(collectionId, fieldId, excludeHidden);
         }, ct);
 
@@ -391,7 +393,7 @@ public sealed partial class ConstructorRepository
             using var slow = Diag.Measure("индексы строк с ручной высотой", Diag.Background,
                                           $"{SmartBase.Utils.DbErrors.Display(db.DbPath)}, коллекция {collectionId}, записей {recordIds.Count}");
             using var ctx = new AppDbContext(db.DbPath);
-            ctx.ApplyPerformancePragmas();
+            PrepareGridRead(ctx);
             var repo   = new ConstructorRepository(ctx);
             var result = new Dictionary<int, int>();
             var head   = sortFieldId is int f ? repo.CountNonEmptyValues(collectionId, f, excludeHidden) : 0;
@@ -519,18 +521,39 @@ public sealed partial class ConstructorRepository
         return Task.Run(async () =>
         {
             using var _ = run;
-            using var slow = Diag.Measure("отбор и сортировка таблицы", Diag.UiQuery,
-                                          $"{SmartBase.Utils.DbErrors.Display(dbPath)}, коллекция {collectionId}, фильтров {filtersCopy.Count}" +
-                                          (sortKey is null ? "" : $", сортировка по {sortKey}"));
-            await using var ctx = new AppDbContext(dbPath);
-            ctx.ApplyPerformancePragmas();
-            var repo = new ConstructorRepository(ctx) { Permissions = Permissions, ComputedRun = run };
-            var ids  = await repo.FilteredIdsSortedAsync(collectionId, filtersCopy, excludeHidden, sortKey, sortAsc,
-                                                         sortFieldType, ForeignResolver(crossPaths), ct);
-            slow.Context += $", отобрано {ids.Count:N0}";
-            return ids;
+            await _gridSortGate.WaitAsync(ct);
+            try
+            {
+                using var slow = Diag.Measure("отбор и сортировка таблицы", Diag.UiQuery,
+                                              $"{SmartBase.Utils.DbErrors.Display(dbPath)}, коллекция {collectionId}, фильтров {filtersCopy.Count}" +
+                                              (sortKey is null ? "" : $", сортировка по {sortKey}"));
+                await using var ctx = new AppDbContext(dbPath) { ExpectedBaseId = UsesSharedCellQueue ? MountedBaseId : 0 };
+                ctx.ApplyPerformancePragmas();
+                if (!ctx.IsPostgres) ctx.Database.OpenConnection();
+                using var interrupt = ct.CanBeCanceled && ctx.Database.GetDbConnection() is Microsoft.Data.Sqlite.SqliteConnection sqlite
+                    ? ct.Register(() => SQLitePCL.raw.sqlite3_interrupt(sqlite.Handle!)) : default;
+                ct.ThrowIfCancellationRequested();
+                var repo = new ConstructorRepository(ctx) { Permissions = Permissions, ComputedRun = run };
+                // На первом клике по числу без фильтров не строим IQueryable и не компилируем
+                // большой обработчик остальных типов. Подсказка UI может быть устаревшей.
+                var ids = filtersCopy.Count == 0 && sortFieldType == "number" && int.TryParse(sortKey, out var field)
+                          && repo.SortFieldType(collectionId, field) == "number"
+                    ? await repo.NumberSortedIdsAsync(collectionId, null, field, sortAsc, excludeHidden, ct)
+                    : await repo.FilteredIdsSortedAsync(collectionId, filtersCopy, excludeHidden, sortKey, sortAsc,
+                        sortFieldType, ForeignResolver(crossPaths), ct);
+                slow.Context += $", отобрано {ids.Count:N0}";
+                return ids;
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException) when (ct.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(ct);
+            }
+            finally { _gridSortGate.Release(); }
         }, ct);
     }
+
+    // Не строим одновременно несколько полных списков одной таблицы при смене фильтра.
+    private readonly SemaphoreSlim _gridSortGate = new(1, 1);
 
     private async Task<List<int>> FilteredIdsSortedAsync(int collectionId, Dictionary<string, HashSet<string>> filters,
         bool excludeHidden, string? sortKey, bool sortAsc, string? sortFieldType,
@@ -553,14 +576,25 @@ public sealed partial class ConstructorRepository
             return await ColorSortedIdsAsync(q, collectionId, colorColumn, colorToken, sortAsc, ct);
 
         if (sortKey == TitleKey)
-            return await OrderedIds(q, r => r.Title, sortAsc).ToListAsync(ct);
+        {
+            var ordered = OrderedIds(q, r => r.Title, sortAsc);
+            if (db.IsPostgres) return await ordered.ToListAsync(ct);
+            var ids = new List<int>(filters.Count == 0 ? Math.Min(EstimateRecordCount(collectionId), 1_000_000) : 0);
+            using var cmd = ordered.CreateDbCommand();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                if ((ids.Count & 4095) == 0) ct.ThrowIfCancellationRequested();
+                ids.Add(reader.GetInt32(0));
+            }
+            return ids;
+        }
 
         if (!int.TryParse(sortKey, out var fid))
             return await q.OrderBy(r => r.Position).ThenBy(r => r.Id).Select(r => r.Id).ToListAsync(ct);
 
         // Поле могло сменить тип, пока запрос ждал фона: живая схема важнее снимка UI.
-        var storedType = db.DbFields.AsNoTracking().Where(f => f.Id == fid && f.CollectionId == collectionId)
-            .Select(f => f.FieldType).FirstOrDefault();
+        var storedType = SortFieldType(collectionId, fid);
         if (storedType is null)
             return await q.OrderBy(r => r.Position).ThenBy(r => r.Id).Select(r => r.Id).ToListAsync(ct);
         var fieldType = storedType;
@@ -577,7 +611,7 @@ public sealed partial class ConstructorRepository
                 return await q.OrderBy(r => r.Position).ThenBy(r => r.Id).Select(r => r.Id).ToListAsync(ct);
             if (DatePeriodConfig.FromConfig(field.ConfigJson) is { Automatic: false }
                 && Permissions?.Can(PermAction.ViewCollection, collectionId) != false)
-                return await NumberSortedIdsAsync(collectionId, q, fid, sortAsc, filters.Count == 0, excludeHidden, ct);
+                return await NumberSortedIdsAsync(collectionId, filters.Count == 0 ? null : q, fid, sortAsc, excludeHidden, ct);
             // Храним только id и числовой ключ, без строк и словарей всех ячеек.
             // Порядок чтения — порядок таблицы; порядковый номер сохраняет устойчивость.
             var values = new List<(int Id, double Key, bool Empty, int Order)>();
@@ -632,7 +666,7 @@ public sealed partial class ConstructorRepository
         }
 
         if (fieldType == "number")
-            return await NumberSortedIdsAsync(collectionId, q, fid, sortAsc, filters.Count == 0, excludeHidden, ct);
+            return await NumberSortedIdsAsync(collectionId, filters.Count == 0 ? null : q, fid, sortAsc, excludeHidden, ct);
 
         if (fieldType == "file")
             return await FileSortedIdsAsync(q, fid, sortAsc, ct);
@@ -665,121 +699,180 @@ public sealed partial class ConstructorRepository
         return sorted.ThenBy(r => r.Position).ThenBy(r => r.Id).Select(r => r.Id);
     }
 
+    // Эта точечная проверка нужна даже при сортировке без фильтров. Берем тип тем же
+    // подключением, без компиляции отдельного запроса EF при первом нажатии на колонку.
+    private string? SortFieldType(int collection, int field)
+    {
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != System.Data.ConnectionState.Open;
+        if (opened) connection.Open();
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT FieldType FROM db_fields WHERE Id = @f AND CollectionId = @c";
+            AddParam(command, "@f").Value = field;
+            AddParam(command, "@c").Value = collection;
+            return command.ExecuteScalar() as string;
+        }
+        finally { if (opened) connection.Close(); }
+    }
+
     // Число: типизированный ключ в памяти. Без фильтров — сырой поток (Id, Value) по всей коллекции
     // (материализация 10 млн объектов EF заняла бы минуты); с фильтрами — проекция отобранных.
-    private async Task<List<int>> NumberSortedIdsAsync(int collectionId, IQueryable<Entities.DbRecordEntity> q, int fid,
-                                                       bool asc, bool wholeCollection, bool excludeHidden, CancellationToken ct)
+    private async Task<List<int>> NumberSortedIdsAsync(int collectionId, IQueryable<DbRecordEntity>? filtered, int fid,
+                                                       bool asc, bool excludeHidden, CancellationToken ct)
     {
-        var keys = new List<(double Key, int Order, int Id)>();
-        if (wholeCollection)
+        var capacity = filtered is null ? Math.Min(EstimateRecordCount(collectionId), 1_000_000) : 0;
+        var keys = new List<NumberSortRow>(Math.Min(capacity, 4096));
+        var ids = new List<int>(capacity);
+        var ordered = true;
+        var conn = db.Database.GetDbConnection();
+        var opened = conn.State != System.Data.ConnectionState.Open;
+        if (opened) await conn.OpenAsync(ct);
+        try
         {
-            var conn   = db.Database.GetDbConnection();
-            var opened = conn.State != System.Data.ConnectionState.Open;
-            if (opened) await conn.OpenAsync(ct);
-            try
+            using var cmd = filtered is null ? conn.CreateCommand() : filtered.OrderBy(r => r.Position).ThenBy(r => r.Id)
+                .Select(r => new
+                {
+                    r.Id,
+                    Value = db.DbFieldValues.Where(v => v.RecordId == r.Id && v.FieldId == fid).Select(v => v.Value).FirstOrDefault(),
+                }).CreateDbCommand();
+            if (filtered is null)
             {
-                using var cmd = conn.CreateCommand();
                 cmd.CommandText = $@"SELECT r.Id, fv.Value FROM db_records r
                                      LEFT JOIN db_field_values fv ON fv.RecordId = r.Id AND fv.FieldId = @f
                                      WHERE r.CollectionId = @c{HiddenFilter(excludeHidden)}
                                      ORDER BY r.Position, r.Id";
                 AddParam(cmd, "@f").Value = fid;
                 AddParam(cmd, "@c").Value = collectionId;
-                // Читатель синхронный: мы уже на фоновом потоке, а асинхронное чтение по строке на
-                // миллионах строк стоит заметно дороже; отмена проверяется каждые 10 тыс. строк.
-                using var rdr = cmd.ExecuteReader();
-                var order = 0;
-                while (rdr.Read())
-                {
-                    keys.Add((ColumnSort.NumberKey(rdr.IsDBNull(1) ? "" : rdr.GetString(1)), order, rdr.GetInt32(0)));
-                    if ((++order & 0x3FFF) == 0) ct.ThrowIfCancellationRequested();
-                }
             }
-            finally { if (opened) await conn.CloseAsync(); }
+            using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (reader.Read())
+            {
+                var count = keys.Count + ids.Count;
+                if ((count & 4095) == 0) ct.ThrowIfCancellationRequested();
+                // Оцениваем плотность по первой порции, пустые значения обходятся одним id.
+                if (count == 4096 && capacity > count && keys.Count != 0)
+                    keys.Capacity = Math.Min(capacity, count + (int)((long)capacity * keys.Count * 5 / (4 * count)));
+                var value = reader is Microsoft.Data.Sqlite.SqliteDataReader sqlite ? ReadNumberKey(sqlite)
+                    : ColumnSort.NumberKey(reader.IsDBNull(1) ? "" : reader.GetString(1));
+                var id = reader.GetInt32(0);
+                if (double.IsPositiveInfinity(value)) { ids.Add(id); continue; }
+                var key = NumberOrderKey(value, asc);
+                if (ordered && keys.Count != 0 && keys[^1].Key > key) ordered = false;
+                keys.Add(new(key, id));
+            }
         }
-        else
-        {
-            var rows = await q.OrderBy(r => r.Position).ThenBy(r => r.Id)
-                .Select(r => new
-                {
-                    r.Id,
-                    Value = db.DbFieldValues.Where(v => v.RecordId == r.Id && v.FieldId == fid).Select(v => v.Value).FirstOrDefault(),
-                })
-                .ToListAsync(ct);
-            for (var i = 0; i < rows.Count; i++) keys.Add((ColumnSort.NumberKey(rows[i].Value ?? ""), i, rows[i].Id));
-        }
-        ct.ThrowIfCancellationRequested();
-
-        // Пустые и нечисловые (ключ — бесконечность) всегда в конце; среди чисел — направление;
-        // равные — в порядке таблицы.
-        keys.Sort((a, b) =>
-        {
-            var aEmpty = double.IsPositiveInfinity(a.Key);
-            var bEmpty = double.IsPositiveInfinity(b.Key);
-            if (aEmpty || bEmpty) return aEmpty == bEmpty ? a.Order.CompareTo(b.Order) : (aEmpty ? 1 : -1);
-            var c = a.Key.CompareTo(b.Key);
-            if (c != 0) return asc ? c : -c;
-            return a.Order.CompareTo(b.Order);
-        });
-        return keys.Select(k => k.Id).ToList();
+        finally { if (opened) await conn.CloseAsync(); }
+        return FinishNumberSort(keys, ids, ordered, ct);
     }
 
-    // Пути баз межбазовых связей для полей-связей среди ключей (UI-поток: реестр/общие репозитории
-    // только отсюда). null — связей среди ключей нет, фон резолвер не получает. Без SQL: пути всех
-    // подключенных баз и настроенной цели. Прежний DISTINCT по всем ребрам поля шел на UI-потоке при
-    // каждой загрузке страницы и подключал базы из реестра синхронно; ребро в неподключенную базу,
-    // кроме настроенной цели, показывает «(база недоступна)».
-    private Dictionary<int, string>? CrossDbPathsForKeys(int collectionId, IEnumerable<string> keys)
+    // 12 байт на число. Второе поле сначала содержит id, на время сортировки
+    // номер в порядке таблицы, затем снова id. Отдельный буфер не нужен.
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 4)]
+    private readonly record struct NumberSortRow(ulong Key, int Index);
+
+    private static ulong NumberOrderKey(double value, bool asc)
     {
-        Dictionary<int, string>? crossPaths = null;
-        var mountedAdded = false;
-        var seen = new HashSet<(string Db, int Field)>();
-        foreach (var k in keys)
-            if (int.TryParse(k, out var fid)) Visit(this, collectionId, fid, 0);
-        var ownDbId = RelationDbResolver.DbIdFor(this);
-        if (crossPaths is { Count: > 0 } && ownDbId > 0) crossPaths[ownDbId] = DbPath;
-        return crossPaths;
-
-        void Visit(ConstructorRepository repo, int col, int fid, int depth)
-        {
-            if (depth >= 16 || !seen.Add((repo.DbPath, fid))) return;
-            var field = repo.RelationComputedContext.DbFields.AsNoTracking()
-                .FirstOrDefault(f => f.Id == fid && f.CollectionId == col);
-            if (field is null) return;
-            if (field.FieldType == "relation")
-            {
-                AddMounted();
-                if (RelationConfig.FromConfig(field.ConfigJson) is { } cfg)
-                    VisitTarget(repo, cfg, cfg.DisplayField, depth + 1);
-            }
-            else if (FieldTypeInfo.IsRelationComputed(field.FieldType)
-                && RelationComputedConfig.FromConfig(field.ConfigJson) is { } computed)
-            {
-                var relation = repo.RelationComputedContext.DbFields.AsNoTracking()
-                    .FirstOrDefault(f => f.Id == computed.RelationFieldId && f.CollectionId == col && f.FieldType == "relation");
-                if (RelationConfig.FromConfig(relation?.ConfigJson) is not { } cfg) return;
-                AddMounted();
-                VisitTarget(repo, cfg, computed.Aggregate == "count" ? TitleKey : computed.TargetField, depth + 1);
-            }
-        }
-
-        void AddMounted()
-        {
-            if (mountedAdded) return;
-            mountedAdded = true;
-            crossPaths ??= new();
-            foreach (var (dbId, repo) in RelationDbResolver.MountedReposExcept(0)) crossPaths[dbId] = repo.DbPath;
-        }
-
-        void VisitTarget(ConstructorRepository repo, RelationConfig cfg, string targetKey, int depth)
-        {
-            var target = cfg.TargetDbId == 0 ? repo : RelationDbResolver.RepoFor(cfg.TargetDbId);
-            if (target is null) return;
-            if (cfg.TargetDbId > 0) (crossPaths ??= new())[cfg.TargetDbId] = target.DbPath;
-            foreach (var key in RelationConfig.SplitKeys(targetKey))
-                if (int.TryParse(key, out var targetField)) Visit(target, cfg.TargetCollectionId, targetField, depth);
-        }
+        // Порядок double.CompareTo: все NaN равны и меньше любого числа, оба нуля равны.
+        if (double.IsNaN(value)) return asc ? 0 : ulong.MaxValue;
+        const ulong sign = 1UL << 63;
+        var bits = value == 0 ? 0UL : BitConverter.DoubleToUInt64Bits(value);
+        var key = (bits & sign) == 0 ? bits ^ sign : ~bits;
+        return asc ? key : ~key;
     }
+
+    private static List<int> FinishNumberSort(List<NumberSortRow> numbers, List<int> ids, bool ordered, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (numbers.Count == 0) return ids;
+        var tail = ids.Count;
+        System.Runtime.InteropServices.CollectionsMarshal.SetCount(ids, checked(tail + numbers.Count));
+        var result = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ids);
+        if (tail > 0) result[..tail].CopyTo(result[numbers.Count..]);
+        var rows = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(numbers);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if ((i & 4095) == 0) ct.ThrowIfCancellationRequested();
+            result[i] = rows[i].Index;
+            if (!ordered) rows[i] = new(rows[i].Key, i);
+        }
+        if (ordered) return ids;
+        var comparisons = 0;
+        try
+        {
+            rows.Sort((a, b) =>
+            {
+                if ((++comparisons & 4095) == 0) ct.ThrowIfCancellationRequested();
+                var c = a.Key.CompareTo(b.Key);
+                return c == 0 ? a.Index.CompareTo(b.Index) : c;
+            });
+        }
+        catch (InvalidOperationException ex) when (ex.InnerException is OperationCanceledException && ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
+        // Сначала извлекаем все id, затем перезаписываем исходный массив.
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if ((i & 4095) == 0) ct.ThrowIfCancellationRequested();
+            rows[i] = new(0, result[rows[i].Index]);
+        }
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if ((i & 4095) == 0) ct.ThrowIfCancellationRequested();
+            result[i] = rows[i].Index;
+        }
+        return ids;
+    }
+
+    // Байты SQLite действительны до следующего шага читателя. Короткие числа
+    // разбираем без выделения строки на каждую запись, остальные — общим разбором.
+    private static double ReadNumberKey(Microsoft.Data.Sqlite.SqliteDataReader reader)
+    {
+        var bytes = SQLitePCL.raw.sqlite3_column_blob(reader.Handle!, 1);
+        if (bytes.IsEmpty) return double.PositiveInfinity;
+        // До 15 цифр целое представимо точно. Дроби, знаки, пробелы, экспоненты
+        // и длинные числа оставляем штатному разбору.
+        if (bytes.Length <= 15)
+        {
+            long integer = 0;
+            var i = 0;
+            for (; i < bytes.Length; i++)
+            {
+                var digit = bytes[i] - '0';
+                if ((uint)digit > 9) break;
+                integer = integer * 10 + digit;
+            }
+            if (i == bytes.Length) return integer;
+        }
+        if (bytes.Length > 64) return ColumnSort.NumberKey(reader.GetString(1));
+        Span<char> text = stackalloc char[64];
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] > 127) return ColumnSort.NumberKey(reader.GetString(1));
+            text[i] = bytes[i] == ',' ? '.' : (char)bytes[i];
+        }
+        return double.TryParse(text[..bytes.Length], System.Globalization.NumberStyles.Any,
+            System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : double.PositiveInfinity;
+    }
+
+    // Фоновый резолвер открывает только затребованные базы из снимка подключений.
+    private Dictionary<int, string> SnapshotGridPaths()
+    {
+        var paths = RelationDbResolver.MountedPaths();
+        // Без рабочего пространства старые ребра с ненулевым номером недоступны
+        // и в карточке. Сортировка и фильтр должны показывать те же значения.
+        if (paths.Count > 0 && MountedBaseId > 0) paths[MountedBaseId] = DbPath;
+        return paths;
+    }
+
+    private Dictionary<int, string> CrossDbPathsForKeys(int collectionId, IEnumerable<string> keys) =>
+        SnapshotGridPaths();
+
+    // Вызывать в потоке чтения. Запросы вложенных свойств используют только
+    // свои подключения к уже известным базам, без общего контекста окна.
+    internal IDisposable OpenRelationReadScope() => new ForeignPropertyReader(SnapshotGridPaths()).OpenScope();
 
     // Резолвер названий целей чужих баз для фонового потока: свежие изолированные подключения по
     // снятым заранее путям; путь не снят → null → «(база недоступна)», как в ячейке.
@@ -822,6 +915,7 @@ public sealed partial class ConstructorRepository
                 try
                 {
                     context = new AppDbContext(path);
+                    if (!context.IsPostgres && NetworkPath.IsKnownNetwork(path)) context.ExpectedBaseId = dbId;
                     context.ApplyPerformancePragmas();
                     var permissions = new PermissionService(context) { DbId = dbId };
                     permissions.Reload(notify: false);

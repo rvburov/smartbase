@@ -23,6 +23,7 @@ public sealed class RelationResolverWorkspaceTests
         {
             using var registry = DatabaseRegistry.Open(def, appDb);
             var defDb = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
+            DatabaseManager.CreateSqliteFile(other);
             var entry = registry.Add("Клиенты", other);
             var ws = Workspace.Attach(registry, defDb);
             var mounted = ws.Mount(entry)!;
@@ -44,6 +45,11 @@ public sealed class RelationResolverWorkspaceTests
 
                 // Окно открыто заново, база еще не подключена: номер из app.db подключает ее по запросу.
                 ws.Unmount(entry.Id);
+                RelationDbResolver.Configure(ws, mountedOnly: true);
+                Assert.Null(RelationDbResolver.RepoFor(linkId));
+                Assert.Null(RelationDbResolver.RegistryRepoFor(entry.Id));
+                Assert.DoesNotContain(linkId, RelationDbResolver.MountedPaths().Keys);
+                Assert.Null(ws.Get(entry.Id));
                 RelationDbResolver.Configure(ws);
                 var remounted = RelationDbResolver.RepoFor(linkId);
                 Assert.NotNull(remounted);
@@ -72,6 +78,7 @@ public sealed class RelationResolverWorkspaceTests
             using var registry = DatabaseRegistry.Open(def, appDb);
             var defDb = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
             var ws = Workspace.Attach(registry, defDb);
+            DatabaseManager.CreateSqliteFile(other);
             var invoices = ws.Mount(registry.Add("Учет", other))!.Constructor;
             RelationDbResolver.Configure(ws);
             try

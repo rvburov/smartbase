@@ -124,6 +124,13 @@ static class OpsStand
             w.KeyPress(g.Key, (RawInputModifiers)(int)g.KeyModifiers); w.KeyRelease(g.Key, (RawInputModifiers)(int)g.KeyModifiers); Pump();
         }
         // Список подключен, видимые ячейки дочитаны, точный счет из фона пришел.
+        void ColumnsReady()
+        {
+            Expect(WaitUntil(() => table.ColumnUpdate.IsCompletedSuccessfully, TimeSpan.FromSeconds(15)),
+                "завершилось чтение настроек столбцов");
+            Pump();
+        }
+
         void Settled()
         {
             WaitUntil(() => p.QueryTask.IsCompleted && s.VisibleCellsLoaded() && p.Rows is { CountIsEstimate: false }, TimeSpan.FromSeconds(30));
@@ -743,6 +750,7 @@ static class OpsStand
         };
         repo.SaveColumnWidths(cid, model);
         table.SetColResizeMode(true);
+        Expect(WaitUntil(() => p.LayoutSave.IsCompletedSuccessfully, TimeSpan.FromSeconds(15)), "записан режим ширины");
         table.Load(repo, cid, repo.ReadOpenSnapshot(cid, deferCount: true));
         Settled();
         bool WidthsKept(params string[] except) =>
@@ -752,39 +760,41 @@ static class OpsStand
         s.OffsetX = 150; Pump();
 
         repo.SaveColumnDisplay(cid, repo.GetFields(cid).Select(f => (K(f), f.Id != fText.Id && shownIds.Contains(f.Id!.Value), 1)));
-        table.ReloadColumns(); Pump();
+        table.ReloadColumns(); ColumnsReady();
         Expect(L().IndexOf(K(fText)) < 0 && Col(K(fText)) > 0 && WidthsKept(K(fText)), "скрыть колонку: ее нет в раскладке, ширины остальных те же");
         Expect(ReferenceEquals(p.Rows, rows0) && Math.Abs(s.OffsetX - 150) < 0.5, "строки и прокрутка вбок на месте");
         repo.SaveColumnDisplay(cid, repo.GetFields(cid).Select(f => (K(f), shownIds.Contains(f.Id!.Value), 1)));
-        table.ReloadColumns(); Pump();
+        table.ReloadColumns(); ColumnsReady();
         Expect(Math.Abs(Width(K(fText)) - model[K(fText)]) < 0.51, "показать обратно — ширина прежняя");
 
         var orderBefore = table.MovableKeysInOrder();
         Click(HeaderAt(K(fSel)), button: MouseButton.Right);
         Choose(Item(table.LastOpenedMenu, "Сдвинуть вправо"));
         table.LastOpenedMenu?.Close(); Pump();
+        WaitUntil(() => table.MovableKeysInOrder().IndexOf(K(fSel)) == orderBefore.IndexOf(K(fSel)) + 1, TimeSpan.FromSeconds(15));
         var orderAfter = table.MovableKeysInOrder();
         Expect(orderAfter.IndexOf(K(fSel)) == orderBefore.IndexOf(K(fSel)) + 1 && L().IndexOf(K(fSel)) == L().IndexOf(K(fStat)) + 1,
                "меню шапки «Сдвинуть вправо» — колонка правее соседа");
         Expect(WidthsKept() && ReferenceEquals(p.Rows, rows0), "сдвиг: ширины по ключам, строки не пересобраны");
         Click(Center(3, K(fSel)));
         Gesture("table.moveColumnLeft");
+        WaitUntil(() => table.MovableKeysInOrder().SequenceEqual(orderBefore), TimeSpan.FromSeconds(15));
         Expect(table.MovableKeysInOrder().SequenceEqual(orderBefore) && table.CurrentCellRange is { } cr && cr.AnchorColumn == Col(K(fSel)),
                "сдвиг клавишами от ячейки — колонка вернулась, рамка на ней же");
         Expect(WidthsKept(), "ширины после второго сдвига — те же");
 
         repo.SetSystemFieldName(cid, title, "Имя записи", "Название");
-        table.RebuildColumn(title); Pump();
+        table.RebuildColumn(title); ColumnsReady();
         Expect(defs.First(dd => dd.Key == title).Header == "Имя записи" && Math.Abs(Width(title) - model[title]) < 0.51,
                "переименование «Названия»: подпись новая, ширина та же");
 
         var fNew = repo.AddField(new DbField { CollectionId = cid, Name = "Новое", FieldType = "text", Position = 9000 });
-        table.AddColumnForField(fNew.Id!.Value); Pump();
+        table.AddColumnForField(fNew.Id!.Value); ColumnsReady();
         Expect(L().IndexOf(K(fNew)) == L().Count - 2 && Math.Abs(Width(K(fNew)) - ConstructorSettings.ColWidth) < 0.51 && WidthsKept(),
                $"новое свойство — в конце, стандартной ширины ({Width(K(fNew))}), соседи свои ширины сохранили");
         var fAfter = repo.AddField(new DbField { CollectionId = cid, Name = "После числа", FieldType = "text", Position = 9001 });
         repo.MoveColumnAfter(cid, K(fAfter), K(fNum), [.. table.MovableKeysInOrder(), K(fAfter)]);
-        table.ReloadColumns(); Pump();
+        table.ReloadColumns(); ColumnsReady();
         Expect(L().IndexOf(K(fAfter)) == L().IndexOf(K(fNum)) + 1 && WidthsKept(), "«Создать новое свойство» после числа — сразу справа от него");
 
         var fRelNew = repo.AddField(new DbField
@@ -792,7 +802,7 @@ static class OpsStand
             CollectionId = cid, Name = "Связь новая", FieldType = "relation", Position = 9002,
             ConfigJson   = new RelationConfig(cid, Single: false).ToConfigJson(),
         });
-        table.AddColumnForField(fRelNew.Id!.Value); Pump();
+        table.AddColumnForField(fRelNew.Id!.Value); ColumnsReady();
         var ridA = Row(1).RecordId; var ridB = Row(2).RecordId;
         repo.SetLinks(fRelNew.Id!.Value, ridA, [ridB]);
         p.Rows!.RefreshLinks(ridA);
@@ -804,7 +814,7 @@ static class OpsStand
         order.Insert(order.IndexOf(K(fStat)) + 1, K(copy));
         repo.SaveColumnOrder(cid, order.Distinct().ToList());
         var keepV = table.CurrentVerticalOffset();
-        table.ReloadColumns(); table.ReloadRows(); table.RestoreVerticalOffset(keepV);
+        table.ReloadColumns(); ColumnsReady(); table.ReloadRows(); table.RestoreVerticalOffset(keepV);
         Settled();
         Expect(L().IndexOf(K(copy)) == L().IndexOf(K(fStat)) + 1 && WidthsKept(), "дубль свойства — справа от исходного, ширины на месте");
         Expect(Head(10).All(r => r[K(copy)] == r[K(fStat)]), "у копии значения исходного");
@@ -812,7 +822,7 @@ static class OpsStand
         var fNewDef = repo.GetFields(cid).First(f => f.Id == fNew.Id);
         fNewDef.FieldType = "number";
         repo.UpdateField(fNewDef);
-        table.RebuildColumn(K(fNew)); Pump();
+        table.RebuildColumn(K(fNew)); ColumnsReady();
         Expect(defs.First(dd => dd.Key == K(fNew)).FieldType == "number" && WidthsKept(), "смена типа: колонка другого типа, ширины соседей те же");
 
         var copyCounts = repo.GetColumnCountsAsync(cid, K(copy)).Result.Where(c => c.Value != "").OrderByDescending(c => c.Count).First();
@@ -821,7 +831,7 @@ static class OpsStand
         Expect(WidthsKept(), "ручные ширины при отборе не сбросились");
         var rowsBeforeDelete = p.Rows;
         repo.DeleteField(copy.Id!.Value);
-        table.ReloadColumns(); Pump();
+        table.ReloadColumns(); ColumnsReady();
         Settled();
         Expect(L().IndexOf(K(copy)) < 0 && WidthsKept(), "удаление колонки: ее нет, ширины остальных на месте");
         Expect(!ReferenceEquals(p.Rows, rowsBeforeDelete) && p.Rows!.Source is PlainRowSource && DataRows() == total,
@@ -874,10 +884,12 @@ static class OpsStand
         var menu3 = table.LastOpenedMenu;
         Choose(Item(menu3, "Сдвинуть вниз"));
         menu3?.Close(); Pump();
+        WaitUntil(() => Row(4)?.RecordId == rid3, TimeSpan.FromSeconds(15));
         Expect(Row(4).RecordId == rid3 && p.SelectedRecordIds.SequenceEqual([rid3]), "меню «№» «Сдвинуть вниз» — запись ниже, выделена она");
         var rid6 = Row(6).RecordId;
         Click(Center(6, K(fText)));
         Gesture("table.moveRecordUp");
+        WaitUntil(() => Row(5)?.RecordId == rid6, TimeSpan.FromSeconds(15));
         Expect(Row(5).RecordId == rid6 && table.CurrentCellRange is { AnchorRow: 5 }, "сдвиг клавишами от ячейки — запись выше, рамка едет за ней");
 
         // Мультивыделение по «№»: удаление, дубль, «Расположение», «Действия» — весь набор.

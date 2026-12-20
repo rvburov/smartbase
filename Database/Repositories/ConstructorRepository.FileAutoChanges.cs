@@ -63,6 +63,13 @@ public partial class ConstructorRepository
         {
             ct.ThrowIfCancellationRequested();
             using var context = NewIntegrityContext(work.DbPath, writable: true);
+            if (!context.IsPostgres && NetworkPath.IsKnownNetwork(work.DbPath))
+            {
+                // Очередь может пережить замену каталога. Не считываем номер из
+                // текущего файла как эталон, используем прежнее подключение.
+                if (work.Permissions?.ExpectedBaseId is not > 0) return FileAutoResolveResult.Unavailable;
+                context.ExpectedBaseId = work.Permissions.ExpectedBaseId;
+            }
             return new ConstructorRepository(context) { Permissions = work.Permissions }
                 .ResolveAutoFileFieldCore(work.FieldId, null, ct, refresh: false, recordId: work.RecordId);
         }

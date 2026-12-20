@@ -194,7 +194,8 @@ public partial class ConstructorRepository
         });
     }
 
-    private void ApplyLinkEdges(int fieldId, int fromRecordId, IReadOnlyList<RelationTarget> targets, bool allowUnresolved)
+    private void ApplyLinkEdges(int fieldId, int fromRecordId, IReadOnlyList<RelationTarget> targets, bool allowUnresolved,
+        IReadOnlyList<RelationTarget>? expected = null, string? expectedConfig = null)
     {
         // ToRecordId не имеет FK: межбазовые цели живут в другом файле/сервере.
         // Локальные цели защищаем теми же parent locks, что удаление записи. Между
@@ -204,9 +205,13 @@ public partial class ConstructorRepository
             .Select(t => t.RecordId).Append(fromRecordId));
         var source = db.DbRecords.FirstOrDefault(r => r.Id == fromRecordId);
         Demand(PermAction.EditRecord, source?.CollectionId);
+        if (source is null && expected is not null) throw new DbUpdateConcurrencyException("Запись удалена.");
         if (source is null) return;
         if (db.Entry(source).State == EntityState.Unchanged) db.Entry(source).Reload();
         var field = db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fieldId);
+        if (expected is not null && (field is null || field.FieldType != "relation" ||
+            RelationConfig.FromConfig(field.ConfigJson)?.ToConfigJson() != expectedConfig))
+            throw new DbUpdateConcurrencyException("Настройки связи изменились.");
         if (field is null || field.FieldType != "relation") return;
         if (field.CollectionId != source.CollectionId)
             throw new InvalidOperationException("Свойство связи не принадлежит коллекции записи.");
@@ -225,6 +230,8 @@ public partial class ConstructorRepository
             .Select(l => new RelationTarget(l.TargetDbId, l.ToRecordId)).ToList();
         var wanted = NormalizeRelationTargets(cfg, fromRecordId, targets, previous, allowUnresolved);
         if (previous.SequenceEqual(wanted)) return;
+        if (expected is not null && !previous.SequenceEqual(expected))
+            throw new DbUpdateConcurrencyException("Набор связей изменился.");
 
         var labels = ResolveRelationLabels(previous.Concat(wanted).Distinct().ToList(), cfg.DisplayField, cfg.TargetDbId);
         string Join(IEnumerable<RelationTarget> edges) => string.Join(", ", edges.Select(t =>

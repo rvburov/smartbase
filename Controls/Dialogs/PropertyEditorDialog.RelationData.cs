@@ -55,7 +55,8 @@ public partial class PropertyEditorDialog
     // Существующие столбцы данных связи — в строки (в порядке создания).
     private void RestoreRelationData(int relationFieldId)
     {
-        foreach (var field in _repository.GetRelationDependentFields(relationFieldId))
+        foreach (var field in EditorFields.Where(f => (f.FieldType is "lookup" or "rollup") &&
+            RelationComputedConfig.FromConfig(f.ConfigJson)?.RelationFieldId == relationFieldId).OrderBy(f => f.Id))
             if (RelationComputedConfig.FromConfig(field.ConfigJson) is { } config)
                 AddRelationDataRow(field.Id, config.TargetField, config.Aggregate, field.Name);
         if (_focusDataField is int focus && _relationData.FirstOrDefault(r => r.FieldId == focus) is { } target)
@@ -211,7 +212,7 @@ public partial class PropertyEditorDialog
         if (names.Distinct(StringComparer.Ordinal).Count() != names.Count)
         { ShowError("У столбцов данных из связи одинаковые названия"); return false; }
         var own = _relationData.Where(r => r.FieldId is not null).Select(r => r.FieldId!.Value).ToHashSet();
-        var taken = _repository.GetFields(_collectionId)
+        var taken = EditorFields
             .Where(f => f.Id != _editFieldId && !own.Contains(f.Id ?? 0)).Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
         taken.Add(NameBox.Text?.Trim() ?? "");
         if (names.FirstOrDefault(taken.Contains) is { } busy)
@@ -224,7 +225,7 @@ public partial class PropertyEditorDialog
     {
         if (_editFieldId is not int fieldId || _selectedType != "relation") return true;
         var kept = _relationData.Where(r => r.FieldId is not null).Select(r => r.FieldId!.Value).ToHashSet();
-        var removed = _repository.GetRelationDependentFields(fieldId)
+        var removed = (await WorkAsync(r => r.GetRelationDependentFields(fieldId)))
             .Where(f => !kept.Contains(f.Id!.Value)).Select(f => $"«{f.Name}»").ToList();
         if (removed.Count == 0) return true;
         return await new ConfirmDialog($"Удалятся столбцы данных из связи: {string.Join(", ", removed)}. Продолжить?", "Удалить")

@@ -1,3 +1,6 @@
+using Avalonia;
+using SmartBase.Core.Models;
+using SmartBase.Utils;
 using Avalonia.Controls;
 using CommunityToolkit.Mvvm.Input;
 using SmartBase.Database.Repositories;
@@ -14,54 +17,132 @@ public partial class ConstructorListView : UserControl
     private ConstructorRepository? _repository;
     private int _collectionId;
 
-    public ConstructorListView() { InitializeComponent(); }
+    private const double RowHeight = 38;
+    private const int Buffer = 16;
+    private int _start, _end, _total;
+    private int? _status, _date;
+    private CancellationTokenSource? _request;
+    private readonly Dictionary<int, (int Position, int Id)> _cursors = [];
 
-    public void Load(ConstructorRepository repository, int collectionId)
+    public ConstructorListView()
     {
-        _repository   = repository;
-        _collectionId = collectionId;
-        Reload();
+        InitializeComponent();
+        ListScroll.ScrollChanged += (_, _) => UpdateWindow();
     }
 
-    /// <summary>Очистить список (например, после удаления открытой коллекции).</summary>
+    public void Load(ConstructorRepository repository, int collectionId, CollectionOpenSnapshot? snapshot = null)
+    {
+        var keep = ReferenceEquals(repository, _repository) && collectionId == _collectionId;
+        var offset = keep ? ListScroll.Offset : default;
+        Clear();
+        _repository = repository;
+        _collectionId = collectionId;
+        if (snapshot is { CountIsEstimate: false }) _total = snapshot.RecordCount;
+        _ = ReadWindowAsync(0, WindowSize, snapshot?.Fields, offset);
+    }
+
     public void Clear()
     {
+        _request?.Cancel();
+        _request = null;
         _repository = null;
-        _collectionId = 0;
+        _collectionId = _start = _end = _total = 0;
+        _status = _date = null;
+        _cursors.Clear();
         RecordsList.ItemsSource = null;
+        AboveRows.Height = BelowRows.Height = 0;
     }
 
-    private void Reload()
+    // Пустые области задают высоту прокрутки. Кнопки и меню существуют только у видимых
+    // строк и небольшого запаса с обеих сторон. При быстрой прокрутке нужен последний диапазон.
+    private int VisibleRows => Math.Max(1, (int)Math.Ceiling(ListScroll.Viewport.Height / RowHeight) + 1);
+    private int WindowSize => Math.Max(64, VisibleRows + 2 * Buffer);
+
+    private void UpdateWindow()
     {
-        if (_repository is null) return;
+        if (_repository is null || _total == 0 || _request is not null) return;
+        var first = Math.Clamp((int)(ListScroll.Offset.Y / RowHeight), 0, _total - 1);
+        if (first >= _start && (first + VisibleRows <= _end || _end == _total)) return;
+        var start = Math.Clamp(first - Buffer, 0, Math.Max(0, _total - WindowSize));
+        _ = ReadWindowAsync(start, WindowSize);
+    }
 
-        var fields  = _repository.GetFields(_collectionId);
-        var records = _repository.GetRecords(_collectionId);
-
-        // Заголовок берем из колонки записи Title; статус — из первого поля-«Статуса»
-        // (а если его нет — из первого «Списка»), дата — из первого date-поля схемы коллекции.
-        var statusField = fields.FirstOrDefault(f => f.FieldType == "status")
-                       ?? fields.FirstOrDefault(f => f.FieldType == "select");
-        var dateField   = fields.FirstOrDefault(f => f.FieldType == "date");
-
-        var items = new List<ListRecordItem>();
-
-        foreach (var record in records)
+    private async Task ReadWindowAsync(int start, int take, List<DbField>? fields = null, Vector? restore = null)
+    {
+        if (_repository is not { } source) return;
+        var collection = _collectionId;
+        using var request = new CancellationTokenSource();
+        _request = request;
+        var token = request.Token;
+        var status = _status;
+        var date = _date;
+        var count = _total;
+        var hasCursor = _cursors.TryGetValue(start, out var cursor);
+        bool Current() => _request == request && !token.IsCancellationRequested &&
+            ReferenceEquals(_repository, source) && collection == _collectionId && source.CanReadRelationCollection(collection);
+        try
         {
-            var rid    = record.Id ?? 0;
-            var values = _repository.GetFieldValues(rid);
-            items.Add(new ListRecordItem(
-                recordId: rid,
-                name:     record.DisplayTitle,
-                status:   statusField is not null && values.TryGetValue(statusField.Id ?? 0, out var s) ? s : "",
-                date:     dateField   is not null && values.TryGetValue(dateField.Id   ?? 0, out var d) ? d : "",
-                onClick:  id => RecordClicked?.Invoke(this, id),
-                onDelete: id => RecordDeleteRequested?.Invoke(this, id),
-                onCreate: () => RecordCreateRequested?.Invoke(this, EventArgs.Empty)
-            ));
+            var page = await source.RelationWorkAsync(reader =>
+            {
+                reader.Permissions?.Demand(PermAction.ViewCollection, collection);
+                if (restore.HasValue)
+                {
+                    fields ??= reader.GetFields(collection);
+                    status = (fields.FirstOrDefault(f => f.FieldType == "status")
+                        ?? fields.FirstOrDefault(f => f.FieldType == "select"))?.Id;
+                    date = fields.FirstOrDefault(f => f.FieldType == "date")?.Id;
+                }
+                var rows = hasCursor
+                    ? reader.GetRecordsPageAfter(collection, cursor.Position, cursor.Id, take)
+                    : reader.GetRecordsPage(collection, start, take, total: count > 0 ? count : null);
+                token.ThrowIfCancellationRequested();
+                var keys = new[] { status, date }.OfType<int>().ToArray();
+                var values = reader.GetFieldValuesBatch(rows.Select(r => r.Id!.Value).ToArray(), keys);
+                return (Rows: rows, Values: values);
+            }, token);
+            if (!Current()) return;
+            _status = status;
+            _date = date;
+            _start = start;
+            _end = start + page.Rows.Count;
+            if (page.Rows.Count < take || count == 0) _total = _end;
+            if (_cursors.Count > 512) _cursors.Clear();
+            var items = new List<ListRecordItem>(page.Rows.Count);
+            foreach (var row in page.Rows)
+            {
+                var id = row.Id!.Value;
+                var values = page.Values.GetValueOrDefault(id);
+                items.Add(new ListRecordItem(id, row.DisplayTitle,
+                    values?.GetValueOrDefault(status ?? 0) ?? "", values?.GetValueOrDefault(date ?? 0) ?? "",
+                    rid => RecordClicked?.Invoke(this, rid), rid => RecordDeleteRequested?.Invoke(this, rid),
+                    () => RecordCreateRequested?.Invoke(this, EventArgs.Empty)));
+                _cursors[start + items.Count] = (row.Position, id);
+            }
+            AboveRows.Height = start * RowHeight;
+            RecordsList.ItemsSource = items;
+            BelowRows.Height = Math.Max(0, _total - _end) * RowHeight;
+            // Первая порция видна до дорогого точного COUNT.
+            if (count == 0 && page.Rows.Count == take)
+            {
+                var total = await source.RelationWorkAsync(r => r.CountRecords(collection), token);
+                if (!Current()) return;
+                _total = total;
+                BelowRows.Height = Math.Max(0, total - _end) * RowHeight;
+            }
+            if (restore is { } saved)
+            {
+                ListScroll.UpdateLayout();
+                ListScroll.Offset = saved;
+            }
+            _request = null;
+            UpdateWindow();
         }
-
-        RecordsList.ItemsSource = items;
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (Current()) DbErrors.HandleRead(ex, source.DbPath);
+        }
+        finally { if (_request == request) _request = null; }
     }
 }
 

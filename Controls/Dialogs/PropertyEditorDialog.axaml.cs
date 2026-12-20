@@ -115,17 +115,22 @@ public partial class PropertyEditorDialog : Window
     public string? ResultName { get; private set; }
 
     public PropertyEditorDialog(ConstructorRepository repository, int collectionId, int? editFieldId = null)
+        : this(repository, collectionId, editFieldId, null) { }
+
+    private PropertyEditorDialog(ConstructorRepository repository, int collectionId, int? editFieldId, EditorCatalog? catalog)
     {
+        _catalog = catalog;
+        Closed += (_, _) => _catalogLifetime.Cancel();
         // Порог медленности: окно свойства (типы, списки коллекций для связи) дольше Diag.UiOpen — в журнал.
         using var slow = Logging.Diag.Measure("окно свойства", Logging.Diag.UiOpen, $"коллекция {collectionId}");
         InitializeComponent();
 
         _repository   = repository;
         _collectionId = collectionId;
-        _currentDbId  = RelationDbResolver.DbIdFor(repository);
+        _currentDbId  = catalog is null ? RelationDbResolver.DbIdFor(repository) : repository.MountedBaseId;
         // Столбец данных из связи настраивается в окне своей связи: открываем ее, строка столбца
         // подсвечена. Связь удалена (столбец остался от прежней версии) — окно самого столбца.
-        if (editFieldId is int dataId && repository.GetFields(collectionId) is var all
+        if (editFieldId is int dataId && EditorFields is var all
             && all.FirstOrDefault(f => f.Id == dataId) is { } dataField && FieldTypeInfo.IsRelationComputed(dataField.FieldType)
             && RelationComputedConfig.FromConfig(dataField.ConfigJson)?.RelationFieldId is int parent
             && all.Any(f => f.Id == parent && f.FieldType == "relation"))
@@ -174,7 +179,7 @@ public partial class PropertyEditorDialog : Window
         if (editFieldId.HasValue)
         {
             Title = "Изменение свойства";
-            var field = repository.GetFields(collectionId).FirstOrDefault(f => f.Id == editFieldId);
+            var field = EditorFields.FirstOrDefault(f => f.Id == editFieldId);
             _editField = field;
             if (field is not null)
             {
@@ -318,7 +323,7 @@ public partial class PropertyEditorDialog : Window
             return;
         }
 
-        var busy = _repository.TaskExecFieldId(_collectionId);
+        var busy = Executor;
         var free = busy is null || busy == _editFieldId;
 
         TaskToggle.IsEnabled = free;
@@ -327,7 +332,7 @@ public partial class PropertyEditorDialog : Window
         TaskToggleHint.IsVisible = !free;
         TaskToggleHint.Text = free
             ? ""
-            : $"Исполнитель уже назначен — свойство «{_repository.FieldName(busy!.Value)}». " +
+            : $"Исполнитель уже назначен — свойство «{EditorFields.FirstOrDefault(f => f.Id == busy)?.Name}». " +
               "Исполнитель может быть только один: снимите переключатель с него, чтобы назначить это свойство.";
     }
 
@@ -364,8 +369,8 @@ public partial class PropertyEditorDialog : Window
         // Роли задач читает только коллекция с исполнителем, «Описание» в календаре — только
         // коллекция с видимой датой. Без них плашка молчит, как молчит и сам раздел.
         var binding = FieldRoleText.Binding(effective,
-                                            _repository.HasTaskExecField(_collectionId),
-                                            _repository.HasCalendarDateField(_collectionId));
+                                            Executor is not null,
+                                            CalendarEnabled);
 
         if (binding is null) { RoleNote.Hide(); return; }
 
@@ -384,7 +389,7 @@ public partial class PropertyEditorDialog : Window
     private async Task<bool> ConfirmRelationDependentsLoss()
     {
         if (_editFieldId is not int fieldId || _editField?.FieldType != "relation" || _selectedType == "relation") return true;
-        var names = _repository.GetRelationDependentFields(fieldId).Select(f => $"«{f.Name}»").ToList();
+        var names = (await WorkAsync(r => r.GetRelationDependentFields(fieldId))).Select(f => $"«{f.Name}»").ToList();
         if (names.Count == 0) return true;
         return await new ConfirmDialog(
             $"Вместе со связью удалятся столбцы данных из нее: {string.Join(", ", names)}. Продолжить?", "Продолжить")
@@ -398,9 +403,10 @@ public partial class PropertyEditorDialog : Window
 
         // Роли, которые раздел уже не читает (нет исполнителя / нет видимой даты), терять нечего —
         // о них молчит и плашка, так что окно про них спрашивать не должно.
-        var hasTasks    = _repository.HasTaskExecField(_collectionId);
-        var hasCalendar = _repository.HasCalendarDateField(_collectionId);
-        var lost = _repository.RolesLostByTypeChange(fieldId, _selectedType)
+        var hasTasks    = Executor is not null;
+        var hasCalendar = CalendarEnabled;
+        var type = _selectedType;
+        var lost = (await WorkAsync(r => r.RolesLostByTypeChange(fieldId, type)))
                               .Where(r => r switch
                               {
                                   FieldRole.TaskAssigner or FieldRole.TaskStatus or FieldRole.TaskExec => hasTasks,
@@ -435,7 +441,7 @@ public partial class PropertyEditorDialog : Window
     {
         if (_repository is null) return true;
 
-        var plan = _repository.PlanRoles(_collectionId, roles, excludeFieldId);
+        var plan = await WorkAsync(r => r.PlanRoles(_collectionId, roles, excludeFieldId));
         if (!plan.NeedsConfirmation) return true;
 
         var found = string.Join("\n", plan.Candidates.Select(c => $"    • «{c.FieldName}»"));
@@ -478,14 +484,14 @@ public partial class PropertyEditorDialog : Window
         if (_systemMode || _repository is null) return;
         var grey    = ResourceBrush("BrushSecondaryText", Brushes.Gray);
         var primary = ResourceBrush("BrushPrimaryText", Brushes.Black);
-        var names   = _repository.GetSystemFieldNames(_collectionId);
+        var names   = _catalog?.Names ?? _repository.GetSystemFieldNames(_collectionId);
 
         var items = new List<SourceFieldItem>
         {
             new() { Key = "", Name = "Выбрать…", Foreground = grey },
             new() { Key = FileAutoRule.TitleSource, Name = names.GetValueOrDefault(FileAutoRule.TitleSource, "Название"), Foreground = primary },
         };
-        foreach (var f in _repository.GetFields(_collectionId))
+        foreach (var f in EditorFields)
             if (f.FieldType == "text" && f.Id is int fid)
                 items.Add(new SourceFieldItem { Key = fid.ToString(), Name = f.Name, Foreground = primary });
 
@@ -604,7 +610,7 @@ public partial class PropertyEditorDialog : Window
 
     // Репозиторий выбранной целевой БД: своя (_repository) или чужая (через резолвер реестра).
     private ConstructorRepository? RepoForDb(int dbId) =>
-        dbId == _currentDbId || dbId <= 0 ? _repository : RelationDbResolver.RepoFor(dbId);
+        dbId == _currentDbId || dbId <= 0 ? _repository : RelationDbResolver.MountedRepoFor(dbId);
 
     // Список целевых БД (реестр, номера баз для связей). Резолвер не настроен (тесты/безоконный)
     // → одна «своя» база.
@@ -636,7 +642,7 @@ public partial class PropertyEditorDialog : Window
         var repo = RelationDbCombo.SelectedItem is RelationDbItem db ? RepoForDb(db.Id) : null;
         var items = new List<TargetCollectionItem>();
         if (repo is not null)
-            foreach (var c in repo.GetAllCollections())
+            foreach (var c in TargetCollections(repo))
                 // Пункт списка — одна строка (TitleText); выбор идет по Id.
                 if (c.Id.HasValue && (repo.Permissions?.Can(PermAction.ViewCollection, c.Id.Value) ?? true))
                     items.Add(new TargetCollectionItem { Id = c.Id.Value, Name = TitleText.FirstLine(c.Name) });
@@ -668,7 +674,7 @@ public partial class PropertyEditorDialog : Window
         if (RelationDbCombo.ItemsSource is IEnumerable<RelationDbItem> dbs)
         {
             var idx = dbs.ToList().FindIndex(d => d.Id == dbId);
-            if (idx >= 0) RelationDbCombo.SelectedIndex = idx;
+            RelationDbCombo.SelectedIndex = idx;
         }
         if (RelationTargetCombo.ItemsSource is IEnumerable<TargetCollectionItem> items)
             RelationTargetCombo.SelectedIndex = items.ToList().FindIndex(i => i.Id == cfg.TargetCollectionId);
@@ -1004,14 +1010,26 @@ public partial class PropertyEditorDialog : Window
     private async void TrySave()
     {
         if (_savingProperty) return;
+        if (_catalog is not null && _selectedType == "relation" && RelationDbCombo.SelectedItem is RelationDbItem db &&
+            RelationTargetCombo.SelectedItem is TargetCollectionItem target &&
+            (RepoForDb(db.Id) is not { } owner || !owner.CanReadRelationCollection(target.Id) || !_catalog.Options.ContainsKey((owner, target.Id))))
+        { ShowError("Свойства связанной коллекции пока недоступны."); return; }
         _savingProperty = true;
+        var form = Content as Control;
+        if (_catalog is not null && form is not null) form.IsEnabled = false;
         SaveBtn.IsEnabled = false;
         CancelBtn.IsEnabled = false;
         try { await SavePropertyAsync(); }
         catch (OperationCanceledException) { ShowError("Сохранение отменено"); }
         catch (PermissionDeniedException ex) { ShowError(ex.Message); }
+        catch (Exception ex) when (_catalog is not null && ex is not OutOfMemoryException)
+        {
+            Utils.DbErrors.HandleRead(ex, _repository.DbPath);
+            ShowError("Не удалось подтвердить сохранение. Проверьте подключение и состояние свойства.");
+        }
         finally
         {
+            if (_catalog is not null && form is not null) form.IsEnabled = true;
             _savingProperty = false;
             SaveBtn.IsEnabled = true;
             CancelBtn.IsEnabled = true;
@@ -1080,7 +1098,7 @@ public partial class PropertyEditorDialog : Window
         if (_selectedType == "relation" && !await ConfirmEmptyRelationCondition(relationConfig)) return;
 
         // Включение авто-привязки на поле с уже сохраненными значениями — подтверждаем затирание.
-        if (fileAuto && _editFieldId is int existId && _repository.FieldHasValues(existId))
+        if (fileAuto && _editFieldId is int existId && await WorkAsync(r => r.FieldHasValues(existId)))
         {
             var ok = await new ConfirmDialog(
                 "Значения столбца будут заменены авто-подстановкой. Продолжить?", "Продолжить")
@@ -1093,9 +1111,14 @@ public partial class PropertyEditorDialog : Window
         {
             if (_editFieldId.HasValue)
             {
-                var field = _repository.GetFields(_collectionId).FirstOrDefault(f => f.Id == _editFieldId);
+                var field = (await WorkAsync(r => r.GetFields(_collectionId))).FirstOrDefault(f => f.Id == _editFieldId);
+                if (_catalogLifetime.IsCancellationRequested) return;
+                if (_catalog is not null && SavedFieldId is null && _editField is not null && field is not null &&
+                    (field.Name != _editField.Name || field.FieldType != _editField.FieldType || field.ConfigJson != _editField.ConfigJson))
+                { ShowError("Свойство уже изменилось. Закройте и снова откройте его настройки."); return; }
                 if (field is null) { Close(true); return; }
 
+                var before = (field.Name, field.FieldType, field.ConfigJson);
                 field.Name = name;
                 // Системные поля имеют фиксированный тип (markdown/title), их тип не меняем.
                 if (!field.IsSystem) field.FieldType = _selectedType;
@@ -1115,13 +1138,22 @@ public partial class PropertyEditorDialog : Window
                 }
                 else
                 {
-                    _repository.UpdateField(field);
+                    await SaveStructureAsync(r =>
+                    {
+                        var live = r.GetFields(field.CollectionId).FirstOrDefault(f => f.Id == field.Id);
+                        if (live is null || (live.Name, live.FieldType, live.ConfigJson) != before)
+                            throw new InvalidOperationException("Свойство уже изменилось. Откройте его настройки заново.");
+                        field.Position = live.Position;
+                        r.UpdateField(field);
+                        return true;
+                    });
                     savedFieldId = _editFieldId.Value;
                 }
             }
             else
             {
-                var fields = _repository.GetFields(_collectionId);
+                var fields = await WorkAsync(r => r.GetFields(_collectionId));
+                if (_catalogLifetime.IsCancellationRequested) return;
                 var maxPos = fields.Count > 0 ? fields.Max(f => f.Position) : 0;
 
                 var proposed = new DbField
@@ -1144,7 +1176,11 @@ public partial class PropertyEditorDialog : Window
                     if (saved is null) return;
                     savedFieldId = saved.Value;
                 }
-                else savedFieldId = _repository.AddField(proposed).Id!.Value;
+                else savedFieldId = await SaveStructureAsync(r =>
+                {
+                    proposed.Position = r.NextExistingFieldPosition(proposed.CollectionId);
+                    return r.AddField(proposed).Id!.Value;
+                });
             }
         }
         catch (InvalidOperationException ex)
@@ -1168,7 +1204,11 @@ public partial class PropertyEditorDialog : Window
         SavedFieldId = savedFieldId;
         if (_selectedType == "relation")
         {
-            try { SavedDataFieldIds = _repository.SaveRelationDataColumns(savedFieldId, CollectRelationData()); }
+            try
+            {
+                var columns = CollectRelationData();
+                SavedDataFieldIds = await SaveStructureAsync(r => r.SaveRelationDataColumns(savedFieldId, columns));
+            }
             catch (Exception ex) when (ex is InvalidOperationException or PermissionDeniedException)
             {
                 _editFieldId ??= savedFieldId;
@@ -1192,13 +1232,17 @@ public partial class PropertyEditorDialog : Window
                                                                       savedFieldId, "календарь");
             try
             {
-                _repository.SetDateFieldVisible(savedFieldId, inCalendar, adopt);
-                // Тумблер мог быть включен и раньше — тогда SetDateFieldVisible уходит в ранний
-                // возврат, а проверить столбцы все равно нужно (пользователь мог переименовать
-                // поля и хочет переключить роль на другое).
-                if (inCalendar)
-                    _repository.EnsureRoles(_collectionId, ConstructorRepository.CalendarRoles,
-                                            adopt, savedFieldId);
+                await SaveStructureAsync(r =>
+                {
+                    r.SetDateFieldVisible(savedFieldId, inCalendar, adopt);
+                    // Тумблер мог быть включен и раньше — тогда SetDateFieldVisible уходит в ранний
+                    // возврат, а проверить столбцы все равно нужно (пользователь мог переименовать
+                    // поля и хочет переключить роль на другое).
+                    if (inCalendar)
+                        r.EnsureRoles(_collectionId, ConstructorRepository.CalendarRoles,
+                                                adopt, savedFieldId);
+                    return true;
+                });
             }
             catch (InvalidOperationException ex)
             {
@@ -1217,10 +1261,14 @@ public partial class PropertyEditorDialog : Window
                                                                 savedFieldId, "раздел «Задачи»");
             try
             {
-                _repository.SetUserFieldTaskExec(savedFieldId, inTasks, adopt);
-                if (inTasks)
-                    _repository.EnsureRoles(_collectionId, ConstructorRepository.TaskRoles,
-                                            adopt, savedFieldId);
+                await SaveStructureAsync(r =>
+                {
+                    r.SetUserFieldTaskExec(savedFieldId, inTasks, adopt);
+                    if (inTasks)
+                        r.EnsureRoles(_collectionId, ConstructorRepository.TaskRoles,
+                                                adopt, savedFieldId);
+                    return true;
+                });
             }
             catch (InvalidOperationException ex)
             {

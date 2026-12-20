@@ -58,7 +58,7 @@ internal static class ProfileAvailabilityChecks
             Expect((retention.SelectedItem as ComboBoxItem)?.Tag as string == "6",
                 "панель показывает сохраненный срок хранения истории");
             retention.SelectedItem = retention.Items.OfType<ComboBoxItem>().Single(i => i.Tag as string == "3");
-            Pump();
+            Wait(() => manager.Permissions.RetentionMonths == 3, "Фоновое изменение срока не завершилось");
             Expect(manager.Permissions.RetentionEnabled && manager.Permissions.RetentionMonths == 3,
                 "администратор меняет срок хранения истории");
 

@@ -11,7 +11,7 @@ public record GroupDialogResult(string Name, int? ParentId, int DbId);
 public partial class GroupDialog : Window
 {
     private readonly IReadOnlyList<DbOption> _dbs;
-    private List<(string Label, int? Id)> _groups = [];
+    private readonly GroupLocationLoader _location;
 
     // Исходная БД группы и ее id — чтобы в пределах своей БД исключать собственную ветку
     // из «Расположения» (нельзя вложить группу в себя/потомка). При переносе в другую БД
@@ -25,6 +25,7 @@ public partial class GroupDialog : Window
     public GroupDialog(IReadOnlyList<DbOption> dbs, int currentDbId, DbGroup? editNode = null)
     {
         InitializeComponent();
+        _location = new(this, LocationCombo, ready => ConfirmBtn.IsEnabled = ready, ShowError);
         _dbs                  = dbs;
         _originalDbId         = currentDbId;
         _excludeSubtreeRootId = editNode?.Id;
@@ -60,14 +61,12 @@ public partial class GroupDialog : Window
         // Ветку группы исключаем только в ее собственной БД; при переносе — все группы доступны.
         var exclude = CurrentDbId == _originalDbId && _excludeSubtreeRootId is int ex
             ? new HashSet<int> { ex } : null;
-        _groups = GroupLocationOptions.Build(CurrentRepo.GetAllGroups(), excludeSubtreeRoots: exclude);
-        LocationCombo.ItemsSource = _groups.Select(g => g.Label).ToList();
-        var idx = selectParentId.HasValue ? _groups.FindIndex(g => g.Id == selectParentId) : -1;
-        LocationCombo.SelectedIndex = idx >= 0 ? idx : 0;
+        _ = _location.LoadAsync(CurrentRepo, selectParentId, exclude);
     }
 
-    private void TryConfirm()
+    private async void TryConfirm()
     {
+        if (!ConfirmBtn.IsEnabled || !_location.Ready) return;
         var name = NameBox.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(name))
         {
@@ -75,12 +74,14 @@ public partial class GroupDialog : Window
             NameBox.Focus();
             return;
         }
-        var parentId = _groups[Math.Max(0, LocationCombo.SelectedIndex)].Id;
+        var parentId = _location.SelectedId;
 
         // Уникальность имени на целевом уровне в выбранной БД (как при создании). В своей БД исключаем
         // саму группу (переименование/перемещение себя — не конфликт); при переносе в другую БД — без исключения.
         var excludeId = CurrentDbId == _originalDbId ? _excludeSubtreeRootId : null;
-        if (CurrentRepo.GroupNameExists(name, parentId, excludeId))
+        var duplicate = await _location.ExistsAsync(CurrentRepo, r => r.GroupNameExists(name, parentId, excludeId));
+        if (duplicate is not bool exists || NameBox.Text?.Trim() != name) return;
+        if (exists)
         {
             ShowError("Группа с таким названием уже существует");
             NameBox.Focus();

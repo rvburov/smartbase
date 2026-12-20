@@ -30,7 +30,8 @@ public sealed class ChangePoller : IDisposable
     private readonly Workspace       _ws;
     private readonly DbHealthMonitor _health;
     private readonly Timer           _timer;
-    private int _busy;                        // тики не накладываются
+    private readonly object _gate = new();
+    private bool _disposed;
 
     // Период опроса задает настройка «Проверка чужих изменений» (стандарт — прежние 3 с при
     // активном окне и 15 с в фоне). Свойства, а не константы: настройку меняют на ходу, и
@@ -46,11 +47,14 @@ public sealed class ChangePoller : IDisposable
     // Наблюдение за одной БД: постоянное соединение + последняя версия + курсор журнала.
     // Для PostgreSQL (Path — строка подключения) data_version не существует; дешевый
     // детектор — MAX(id) журнала обратным сканом PK (микросекунды на тик).
-    private sealed class Watch
+    private sealed class Watch(DatabaseManager db)
     {
+        public readonly DatabaseManager Db = db;
+        public string Path => Db.Path;
+        public bool IsPostgres => Db.Provider == "postgres";
         public DbConnection? Conn;
-        public string Path        = "";
-        public bool   IsPostgres;
+        public bool Busy;
+        public bool FailLogged;
         public long   DataVersion = -1;
         public long   LastLogId   = -1;
         public int    BusyStreak;   // подряд BUSY на этом соединении (см. Tick)
@@ -60,10 +64,6 @@ public sealed class ChangePoller : IDisposable
     // файла после перезагрузки сервера сам не оживет, а чужой коммит столько не держится.
     private const int BusyStreakToReopen = 3;
     private readonly Dictionary<int, Watch> _watch = [];
-    // Базы, о сбое наблюдения которых уже написано в журнал: до возврата базы каждый тик
-    // падал бы на том же месте, а одной записи на серию достаточно.
-    private readonly HashSet<int> _failLogged = [];
-
     public ChangePoller(Workspace ws, DbHealthMonitor health)
     {
         _ws     = ws;
@@ -79,7 +79,7 @@ public sealed class ChangePoller : IDisposable
     }
 
     /// <summary>Один тик вручную (стенды и тесты — без ожидания таймера).</summary>
-    public void PollNow() => Tick();
+    public void PollNow() => Task.WhenAll(Tick()).GetAwaiter().GetResult();
 
     /// <summary>Окно активно/в фоне: в фоне частота проверки снижается.</summary>
     public void SetForeground(bool fg)
@@ -102,144 +102,145 @@ public sealed class ChangePoller : IDisposable
     {
         Utils.ConstructorSettings.Changed -= ApplyPeriod;
         _timer.Dispose();
-        // Соединения наблюдения закрываются в фоне: закрытие хендла сетевого файла на зависшей
-        // папке не возвращается, а Dispose зовется с UI-потока при закрытии окна — выход
-        // приложения не должен на этом стоять (см. Workspace.CloseAll).
-        var conns = _watch.Values.Select(w => w.Conn).Where(c => c is not null).ToList();
-        _watch.Clear();
-        if (conns.Count == 0) return;
-        _ = Task.Run(() =>
+        lock (_gate)
         {
-            foreach (var c in conns)
-            {
-                try { c!.Dispose(); } catch { /* best-effort */ }
-            }
-        });
+            _disposed = true;
+            foreach (var w in _watch.Values)
+                if (!w.Busy) _ = Task.Run(() => Close(w));
+            _watch.Clear();
+        }
     }
 
-    private void Tick()
+    private static void Close(Watch w)
     {
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return;
+        var conn = w.Conn;
+        w.Conn = null;
+        try { conn?.Dispose(); } catch { /* подключение уже могло оборваться */ }
+    }
+
+    // У каждой базы свой читатель. Зависшее открытие, чтение или закрытие одного файла
+    // не мешает следующему тику проверить остальные базы.
+    private List<Task> Tick()
+    {
+        List<Task> jobs = [];
+        lock (_gate)
+        {
+            if (_disposed) return jobs;
+            var mounted = _ws.Mounted.ToDictionary(m => m.DbId);
+            foreach (var (id, w) in _watch.ToArray())
+            {
+                if (mounted.GetValueOrDefault(id) == w.Db) continue;
+                _watch.Remove(id);
+                if (!w.Busy) _ = Task.Run(() => Close(w));
+            }
+            foreach (var (id, db) in mounted)
+            {
+                if (!_watch.TryGetValue(id, out var w)) _watch[id] = w = new Watch(db);
+                if (w.Busy) continue;
+                w.Busy = true;
+                jobs.Add(Task.Run(() => Poll(w)));
+            }
+        }
+        return jobs;
+    }
+
+    private bool Current(Watch w)
+    {
+        lock (_gate) return !_disposed && _watch.GetValueOrDefault(w.Db.DbId) == w && _ws.Get(w.Db.DbId) == w.Db;
+    }
+
+    private void Poll(Watch w)
+    {
         try
         {
-            var mounted = _ws.Mounted;
-
-            // Наблюдения размонтированных БД сворачиваем (закрыть соединение).
-            foreach (var dbId in _watch.Keys.Where(id => mounted.All(m => m.DbId != id)).ToList())
+            if (!Current(w)) return;
+            PollOne(w);
+            if (w.IsPostgres) _health.NoteServerResponse(w.Db);
+            w.BusyStreak = 0;
+            w.FailLogged = false;
+        }
+        catch (Exception ex) when (DbHealthMonitor.IsBusyError(ex))
+        {
+            if (w.LastLogId < 0 || ++w.BusyStreak >= BusyStreakToReopen)
             {
-                _watch[dbId].Conn?.Dispose();
-                _watch.Remove(dbId);
+                Close(w);
+                w.BusyStreak = 0;
+                Log.Warning("Поллер чужих правок: база «{Name:l}» занята — соединение будет переоткрыто", w.Db.Name);
             }
-
-            foreach (var db in mounted)
+            if (Current(w)) _health.ReportBusy(w.Db.DbId);
+        }
+        catch (Exception ex)
+        {
+            if (Current(w))
             {
-                try
-                {
-                    PollOne(db.DbId, db.Path);
-                    _failLogged.Remove(db.DbId);
-                }
-                catch (Exception ex) when (DbHealthMonitor.IsBusyError(ex))
-                {
-                    // Файл занят дольше busy_timeout соединения (2 с): чужой долгий коммит — или
-                    // хендл мертв после перезагрузки сервера (SQLite отвечает BUSY и на это).
-                    // Наблюдение и курсор НЕ сбрасываем: сброс курсора терял бы чужие правки
-                    // при каждом BUSY. Монитор проверит базу свежим соединением; три BUSY подряд
-                    // — переоткрываем свое соединение (курсор остается, хвост дочитается).
-                    if (_watch.TryGetValue(db.DbId, out var w) && ++w.BusyStreak >= BusyStreakToReopen)
-                    {
-                        w.Conn?.Dispose();
-                        w.Conn = null;
-                        w.BusyStreak = 0;
-                        Log.Warning("Поллер чужих правок: база «{Name:l}» ответила BUSY {Count} раза подряд — соединение наблюдения переоткрыто",
-                                    db.Name, BusyStreakToReopen);
-                    }
-                    _health.ReportBusy(db.DbId);
-                }
-                catch (Exception ex)
-                {
-                    // Соединение могло умереть вместе с файлом/сетью: наблюдение сбрасываем
-                    // (после возврата базы построится заново), монитору — сигнал о потере.
-                    // Поллер тем самым — второй детектор пропажи. Одна запись на серию: до
-                    // возврата базы каждый тик падал бы здесь же.
-                    if (_watch.TryGetValue(db.DbId, out var w)) { w.Conn?.Dispose(); _watch.Remove(db.DbId); }
-                    if (_failLogged.Add(db.DbId))
-                        Log.Warning(ex, "Поллер чужих правок: наблюдение за базой «{Name:l}» сброшено — чужие правки не подхватываются до возврата базы",
-                                    db.Name);
-                    _health.ReportFailure(db.DbId, ex);
-                }
+                if (!w.FailLogged)
+                    Log.Warning(ex, "Поллер чужих правок: наблюдение за базой «{Name:l}» прервано", w.Db.Name);
+                w.FailLogged = true;
+                _health.ReportFailure(w.Db.DbId, ex);
             }
+            Close(w);
         }
         finally
         {
-            Interlocked.Exchange(ref _busy, 0);
+            bool retiring;
+            lock (_gate)
+            {
+                w.Busy = false;
+                retiring = _watch.GetValueOrDefault(w.Db.DbId) != w;
+            }
+            if (retiring) Close(w);
         }
     }
 
-    private void PollOne(int dbId, string path)
+    private void PollOne(Watch w)
     {
-        if (!_watch.TryGetValue(dbId, out var w) || w.Path != path)
-        {
-            _watch.GetValueOrDefault(dbId)?.Conn?.Dispose();
-            w = new Watch { Path = path, IsPostgres = PgConnectionInfo.IsPostgresConnectionString(path) };
-            OpenWatch(w);
-            // Первое знакомство: историю не проигрываем — курсор на текущий хвост журнала.
-            if (!w.IsPostgres) w.DataVersion = ReadLong(w.Conn!, "PRAGMA data_version;");
-            w.LastLogId  = ReadLong(w.Conn!, MaxLogIdSql(w.IsPostgres));
-            _watch[dbId] = w;
-            return;
-        }
-
         if (w.Conn is null)
         {
-            // Переоткрытие после серии BUSY (см. Tick): курсор журнала сохранен, версия
-            // сброшена — этот же тик перечитает хвост после курсора, правки за время паузы
-            // не теряются.
             OpenWatch(w);
             w.DataVersion = -1;
         }
-
-        if (w.IsPostgres)
+        var version = w.IsPostgres ? -1 : ReadLong(w.Conn!, "PRAGMA data_version;");
+        if (!w.IsPostgres && version == w.DataVersion) return;
+        var upper = ReadLong(w.Conn!, MaxLogIdSql(w.IsPostgres));
+        if (w.LastLogId < 0)
         {
-            // PG: дешевый детектор — вырос ли журнал (обратный скан PK). Правки без записи
-            // в change_log (только UI-таблицы) сосед и не должен подхватывать.
-            if (ReadLong(w.Conn!, MaxLogIdSql(true)) <= w.LastLogId) return;
-        }
-        else
-        {
-            var version = ReadLong(w.Conn!, "PRAGMA data_version;");
-            w.BusyStreak = 0;
-            if (version == w.DataVersion) return;   // с прошлого тика БД никто не менял
+            w.LastLogId = upper;
             w.DataVersion = version;
+            return;
         }
 
-        // Кто-то коммитил: читаем хвост журнала. Курсор двигаем ВСЕГДА (и на своих правках),
-        // чтобы не перечитывать один хвост по кругу. Хвост ограничен: при огромном отставании
-        // (массовый импорт соседа) детали не важны — union типов и так вызовет полный refresh.
-        var changes = new List<RemoteChange>();
-        using (var cmd = w.Conn!.CreateCommand())
+        // Не подтверждаем версию до конца журнала. За один тик публикуем до четырех
+        // порций, остальное придет в следующий тик даже без новых коммитов.
+        for (var page = 0; page < 4 && w.LastLogId < upper && Current(w); page++)
         {
-            // Идентификаторы без кавычек: SQLite матчит PascalCase-колонки без учета регистра,
-            // PG сворачивает в lowercase — совпадает с PG-моделью (см. ApplyLowercaseNames).
-            cmd.CommandText = "SELECT Id, UserKey, Action, TargetType, CollectionName " +
-                              "FROM change_log WHERE Id > @last ORDER BY Id LIMIT 500;";
-            var p = cmd.CreateParameter();
-            p.ParameterName = "@last";
-            p.Value = w.LastLogId;
-            cmd.Parameters.Add(p);
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
+            var changes = new List<RemoteChange>();
+            var last = w.LastLogId;
+            using (var cmd = w.Conn!.CreateCommand())
             {
-                w.LastLogId = r.GetInt64(0);
-                var userKey = r.GetString(1);
-                if (string.Equals(userKey, CurrentUser.Key, StringComparison.OrdinalIgnoreCase))
-                    continue;   // своя правка — UI уже обновлен по месту действия
-                changes.Add(new RemoteChange(r.GetString(2), r.GetString(3),
-                                             r.IsDBNull(4) ? null : r.GetString(4)));
+                cmd.CommandText = "SELECT Id, UserKey, Action, TargetType, CollectionName FROM change_log " +
+                                  "WHERE Id > @last AND Id <= @upper ORDER BY Id LIMIT 500;";
+                foreach (var (name, value) in new[] { ("@last", last), ("@upper", upper) })
+                {
+                    var p = cmd.CreateParameter();
+                    p.ParameterName = name;
+                    p.Value = value;
+                    cmd.Parameters.Add(p);
+                }
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    last = reader.GetInt64(0);
+                    if (string.Equals(reader.GetString(1), CurrentUser.Key, StringComparison.OrdinalIgnoreCase)) continue;
+                    changes.Add(new RemoteChange(reader.GetString(2), reader.GetString(3),
+                                                 reader.IsDBNull(4) ? null : reader.GetString(4)));
+                }
             }
+            if (!Current(w)) return;
+            if (changes.Count > 0) RemoteChanges?.Invoke(w.Db.DbId, changes);
+            // Очистка журнала могла удалить все оставшиеся строки.
+            w.LastLogId = last == w.LastLogId ? upper : last;
         }
-
-        if (changes.Count > 0)
-            RemoteChanges?.Invoke(dbId, changes);
+        if (w.LastLogId >= upper) w.DataVersion = version;
     }
 
     // Постоянное соединение наблюдения. SQLite: read-only, мимо пула (пул общий с рабочими
@@ -250,12 +251,21 @@ public sealed class ChangePoller : IDisposable
     {
         w.Conn = w.IsPostgres
             ? new NpgsqlConnection(w.Path)
-            : SqliteGate.NewConnection($"Data Source={w.Path};Mode=ReadOnly;Pooling=False");
+            : SqliteGate.NewConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = w.Path, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 2,
+            }.ToString());
         w.Conn.Open();
         if (w.IsPostgres) return;
         using var cmd = w.Conn.CreateCommand();
         cmd.CommandText = "PRAGMA busy_timeout=2000;";
         cmd.ExecuteNonQuery();
+        if (w.Db.IsShared && w.Db.Constructor.MountedBaseId is > 0 and var expected)
+        {
+            cmd.CommandText = $"SELECT Value FROM db_meta WHERE Key = '{Repositories.ConstructorRepository.RelationBaseKey}'";
+            if (!int.TryParse(cmd.ExecuteScalar() as string, out var actual) || actual != expected)
+                throw new IOException("Журнал изменений принадлежит другой базе.");
+        }
     }
 
     private static string MaxLogIdSql(bool postgres) =>

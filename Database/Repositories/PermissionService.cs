@@ -35,6 +35,7 @@ public sealed partial class PermissionService(AppDbContext db)
     /// (фоновые контексты, тесты).
     /// </summary>
     public int DbId { get; init; }
+    internal int ExpectedBaseId => _db.ExpectedBaseId;
 
     // События пользователей идут в общий журнал change_log (targetType "user"):
     // это транспорт живого обновления между машинами — поллер соседа видит строку
@@ -66,6 +67,8 @@ public sealed partial class PermissionService(AppDbContext db)
     // не застанет половину пересчета и не читает словарь, пока его заполняют.
     private sealed record Grants(bool IsAdmin, bool IsApproved, int DbMask, IReadOnlyDictionary<int, int> Collections);
     private volatile Grants _grants = new(false, false, (int)PermAction.All, new Dictionary<int, int>());
+    private long _nextRefresh;
+    private long _appliedRefresh;
 
     /// <summary>Права пересчитаны (допуск, маски, пароль) — UI перечитывает кнопки
     /// и списки пользователей (опции полей «пользователь»).</summary>
@@ -220,15 +223,21 @@ public sealed partial class PermissionService(AppDbContext db)
     {
         var me = FreshUsers.FirstOrDefault(u => u.UserKey == CurrentUser.Key);
         CurrentUserId = me?.Id ?? 0;
-        HasPassword   = _db.DbMeta.Any(m => m.Key == MetaPasswordHash);
-        PasswordAccessEnabled = GetMeta(MetaPasswordAccess) != "0";
+        // Один запрос. Для хеша нужен только признак наличия, его значение не передаем.
+        var meta = _db.DbMeta.AsNoTracking()
+            .Where(m => m.Key == MetaPasswordHash || m.Key == MetaPasswordAccess ||
+                        m.Key == MetaPasswordUnlockedAt || m.Key == MetaRetentionEnabled || m.Key == MetaRetentionMonths)
+            .Select(m => new { m.Key, Value = m.Key == MetaPasswordHash ? "" : m.Value })
+            .ToDictionary(m => m.Key, m => m.Value);
+        HasPassword = meta.ContainsKey(MetaPasswordHash);
+        PasswordAccessEnabled = meta.GetValueOrDefault(MetaPasswordAccess) != "0";
         LastPasswordUnlock = System.DateTimeOffset.TryParse(
-                GetMeta(MetaPasswordUnlockedAt), System.Globalization.CultureInfo.InvariantCulture,
+                meta.GetValueOrDefault(MetaPasswordUnlockedAt), System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.RoundtripKind, out var unlockedAt)
             ? unlockedAt
             : null;
-        RetentionEnabled = GetMeta(MetaRetentionEnabled) == "1";
-        RetentionMonths  = int.TryParse(GetMeta(MetaRetentionMonths), out var rm) && rm > 0
+        RetentionEnabled = meta.GetValueOrDefault(MetaRetentionEnabled) == "1";
+        RetentionMonths  = int.TryParse(meta.GetValueOrDefault(MetaRetentionMonths), out var rm) && rm > 0
             ? rm : DefaultRetentionMonths;
 
         var dbMask = (int)PermAction.All;
@@ -240,9 +249,12 @@ public sealed partial class PermissionService(AppDbContext db)
                 else                           dbMask               = p.ActionsMask;
             }
         _grants = new(me?.IsAdmin ?? false, me?.IsApproved ?? false, dbMask, collectionMasks);
+        _appliedRefresh = Interlocked.Increment(ref _nextRefresh);
 
         if (notify) Changed?.Invoke(this, EventArgs.Empty);
     }
+
+    internal Action ReadRemoteSqliteUpdate(int expectedBaseId) => ReadRemoteUpdate(expectedBaseId);
 
     // ── Панель администратора: пользователи и допуск ──────────────────────────
 

@@ -56,12 +56,45 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     private readonly Dictionary<int, int[]?> _pageFields = [];
     // Страницы, ожидающие отложенного заполнения (показывают «Загрузка…»).
     private readonly HashSet<int> _pending = [];
-    // page → поля, которые сейчас дочитываются (чтобы не запрашивать дважды).
-    private readonly Dictionary<int, HashSet<int>> _topping = [];
+    // У страницы одна дочитка. Следующая берет уже актуальное окно колонок.
+    private readonly HashSet<int> _topping = [];
+    private readonly Dictionary<int, CancellationTokenSource> _pageWork = [];
+    private IReadOnlyDictionary<int, string>? _sharedSchema;
+    private int[]? _allFieldIds;
     // Поколение кеша: растет при Reset; фоновые загрузки со старым поколением отбрасываются.
     private int _generation;
+    private int _firstPage, _lastPage = -1;
+    internal void StopLoading()
+    {
+        _generation++;
+        foreach (var work in _pageWork.Values)
+        {
+            work.Cancel();
+            work.Dispose();
+        }
+        _pageWork.Clear();
+    }
+
+    private CancellationToken PageToken(int page)
+    {
+        if (!_pageWork.TryGetValue(page, out var work)) _pageWork[page] = work = new();
+        return work.Token;
+    }
+
+    private void CancelPageWork(int page)
+    {
+        if (!_pageWork.Remove(page, out var work)) return;
+        work.Cancel();
+        work.Dispose();
+    }
+    private bool SamePage(int gen, int page, TableRowVm owner) => gen == _generation
+        && _pages.TryGetValue(page, out var rows) && rows.Length > 0 && ReferenceEquals(rows[0], owner);
     // Ограничитель параллельных фоновых чтений (защита от всплеска при быстром драге скролла).
-    private readonly System.Threading.SemaphoreSlim _loadGate = new(4);
+    // Смена вида одной общей базы не должна обходить лимит, когда драйвер еще держит
+    // старые чтения. У новой базы после переподключения свой репозиторий и свои места.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ConstructorRepository, SemaphoreSlim>
+        SharedPageReaders = new();
+    private readonly SemaphoreSlim _loadGate;
 
     private int  _dataCount;        // меняется при структурном обновлении и уточнении счетчика
     private bool _countIsEstimate;  // число строк — оценка: край уточняется прочитанными страницами
@@ -111,6 +144,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     // Заглушки «Загрузка…» тоже подписываем — после Fill это тот же экземпляр, подписка сохраняется.
     private TableRowVm Track(TableRowVm row)
     {
+        if (_sharedSchema is not null) row.SetSharedSchema(_collectionId, _sharedSchema);
         row.Edited += (_, rid) => RecordEdited?.Invoke(this, rid);
         return row;
     }
@@ -127,6 +161,8 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         _repo          = repo;
         _collectionId  = collectionId;
         _fields        = fields;
+        _loadGate = repo.UsesSharedCellQueue ? SharedPageReaders.GetValue(repo, static _ => new(4, 4)) : new(4, 4);
+        if (repo.UsesSharedCellQueue) _sharedSchema = FieldTypes(fields);
         _excludeHidden = excludeHidden;
         _source        = source ?? (recordIds is not null ? new IdListRowSource(recordIds) : RowSource.Plain);
         _recordIds     = (_source as IdListRowSource)?.Ids;
@@ -139,6 +175,9 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         _dataCount       = _recordIds?.Count ?? knownCount ?? repo.CountRecords(collectionId, excludeHidden);
         _countIsEstimate = _recordIds is null && knownCount is not null && countIsEstimate;
     }
+
+    private static Dictionary<int, string> FieldTypes(IEnumerable<DbField> fields) =>
+        fields.Where(f => f.Id.HasValue).ToDictionary(f => f.Id!.Value, f => f.FieldType);
 
     // ── Окно колонок и видимый диапазон ────────────────────────────────────────
 
@@ -169,6 +208,13 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     {
         var before = _relationFieldIds;
         _fields           = fields;
+        _allFieldIds      = null;
+        if (_sharedSchema is not null)
+        {
+            _sharedSchema = FieldTypes(fields);
+            foreach (var page in _pages.Values)
+                foreach (var row in page) row.SetSharedSchema(_collectionId, _sharedSchema);
+        }
         _relationFieldIds = fields.Where(f => f.FieldType == "relation" && f.Id is not null)
                                   .Select(f => f.Id!.Value).ToArray();
         SetFieldWindow(_window);
@@ -195,6 +241,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         var p0 = first / PageSize;
         var p1 = last  / PageSize;
 
+        (_firstPage, _lastPage) = (p0, p1);
         for (var p = p0; p <= p1; p++)
         {
             if (_pages.ContainsKey(p)) { Touch(p); TopUp(p); }
@@ -253,11 +300,90 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     private void PrimeRelationLinks(IReadOnlyList<int> recordIds, IReadOnlyList<int>? onlyFields)
     {
         if (_relLinks is null || _relationFieldIds.Length == 0 || recordIds.Count == 0) return;
+        if (_repo.NeedsRelationSnapshot)
+        {
+            if (RelationFieldsIn(onlyFields) is { Length: > 0 } fields)
+                _ = RefreshLinkBatchAsync(recordIds, fields);
+            return;
+        }
         foreach (var fid in _relationFieldIds)
         {
             if (onlyFields is not null && !onlyFields.Contains(fid)) continue;
             _relLinks.Prime(fid, recordIds, _repo.GetLinksBatch(fid, recordIds));
             _relLinks.PrimeTargets(fid, recordIds, _repo.GetRelationLinksBatch(fid, recordIds));
+        }
+    }
+
+    private readonly Dictionary<(int Record, int Field), object> _linkRequests = [];
+    private readonly Dictionary<int, object> _recordRequests = [];
+
+    private async Task RefreshLinkBatchAsync(IReadOnlyList<int> recordIds, int[] fields)
+    {
+        var generation = _generation;
+        var token = new object();
+        var wanted = recordIds.ToHashSet();
+        var owners = _pages.Values.SelectMany(page => page).Where(row => wanted.Contains(row.RecordId))
+            .DistinctBy(row => row.RecordId).ToDictionary(row => row.RecordId);
+        foreach (var id in owners.Keys)
+            foreach (var field in fields) _linkRequests[(id, field)] = token;
+        await _loadGate.WaitAsync();
+        try
+        {
+            if (generation != _generation) return;
+            var ids = owners.Keys.Where(id => fields.Any(f => _linkRequests.GetValueOrDefault((id, f)) == token)).ToList();
+            if (ids.Count == 0) return;
+            var data = await _repo.LoadValuesAsync(ids, [], fields);
+            if (generation != _generation || !_repo.CanReadRelationCollection(_collectionId)) return;
+            var current = _pages.Values.SelectMany(page => page)
+                .Where(row => ReferenceEquals(owners.GetValueOrDefault(row.RecordId), row)).ToList();
+            foreach (var field in fields)
+            {
+                var fresh = current.Where(row => _linkRequests.GetValueOrDefault((row.RecordId, field)) == token)
+                    .Select(row => row.RecordId).ToList();
+                if (data.Links.TryGetValue(field, out var links)) _relLinks?.Prime(field, fresh, links);
+                if (data.Links.Targets.TryGetValue(field, out var targets)) _relLinks?.PrimeTargets(field, fresh, targets);
+            }
+            foreach (var row in current) row.NotifyCellsChanged();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (generation == _generation) SmartBase.Utils.DbErrors.HandleRead(ex, _repo.DbPath);
+        }
+        finally
+        {
+            foreach (var id in owners.Keys)
+                foreach (var field in fields)
+                    if (_linkRequests.GetValueOrDefault((id, field)) == token) _linkRequests.Remove((id, field));
+            _loadGate.Release();
+        }
+    }
+
+    private async Task RefreshRecordAsync(int id, TableRowVm row)
+    {
+        var generation = _generation;
+        var token = _recordRequests[id] = new object();
+        bool Current() => generation == _generation && _recordRequests.GetValueOrDefault(id) == token
+            && ReferenceEquals(row, FindCachedByRecordId(id));
+        await _loadGate.WaitAsync();
+        try
+        {
+            if (!Current()) return;
+            var data = await _repo.LoadPageAsync(_collectionId, reader =>
+                new ConstructorRepository.RecordPage(reader.GetRecord(id) is { } r && r.CollectionId == _collectionId ? [r] : []), null);
+            if (!Current() || !_repo.CanReadRelationCollection(_collectionId) || SharedCellEdits.Busy(_repo)
+                || data.Page.Records.FirstOrDefault() is not { } rec) return;
+            row.SetStyle(data.CellStyles.GetValueOrDefault(id), notify: false);
+            row.Fill(_repo, id, data.Values.GetValueOrDefault(id) ?? [], rec.Title ?? "",
+                rec.CreatedAt ?? "", rec.UpdatedAt ?? "", rec.CreatedBy ?? "", rec.UpdatedBy ?? "");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (generation == _generation) SmartBase.Utils.DbErrors.HandleRead(ex, _repo.DbPath);
+        }
+        finally
+        {
+            if (_recordRequests.GetValueOrDefault(id) == token) _recordRequests.Remove(id);
+            _loadGate.Release();
         }
     }
 
@@ -336,27 +462,32 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     // Стартует фоновую загрузку уже созданной страницы-заглушки: выбор записей собирается на
     // UI-потоке (без гонки с курсорами и списком id) и выполняется на изолированном репозитории.
     // Поколение фиксируем сейчас — если до прихода данных был Reset, результат отбрасывается.
-    private void BeginBackgroundLoad(int page, int skip, int take)
+    private void BeginBackgroundLoad(int page, int skip, int take, int attempt = 0)
     {
         PageCursor? after  = page > 0 && _pageEnd.TryGetValue(page - 1, out var cur) ? cur : null;
         PageCursor? before = after is null && _pageStart.TryGetValue(page + 1, out var nxt) ? nxt : null;
         var query = RecordsQuery(skip, take, after, before);
-        _ = LoadPageBackgroundAsync(_generation, page, query, _window, RelationFieldsIn(_window));
+        if (take == 0) { DropPage(page); return; }
+        _pageFields[page] = _window;
+        _ = LoadPageBackgroundAsync(_generation, page, _pages[page][0], attempt, query, _window, RelationFieldsIn(_window));
     }
 
     // Фоновая загрузка страницы с ограничением параллелизма (семафор): при очень быстром
     // драге скроллбара не плодим сотни подключений/задач. Чтение — в фоне, заполнение — на UI.
-    private async Task LoadPageBackgroundAsync(int gen, int page, Func<ConstructorRepository, ConstructorRepository.RecordPage> query,
+    private async Task LoadPageBackgroundAsync(int gen, int page, TableRowVm owner, int attempt,
+                                               Func<ConstructorRepository, ConstructorRepository.RecordPage> query,
                                                int[]? fields, int[]? relationFields)
     {
-        await _loadGate.WaitAsync();
+        var ct = PageToken(page);
+        try { await _loadGate.WaitAsync(ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         try
         {
             if (gen != _generation) return;   // устарело еще до старта (был Reset)
             // Пока задача ждала слот, пользователь мог проскроллить дальше и страницу вытеснили
             // из кеша. Тогда не тратим слот/запрос — быстрее дойдет очередь до страницы, на которой
             // пользователь остановился. (Возврат на эту страницу запросит загрузку заново.)
-            if (!_pending.Contains(page) || !_pages.ContainsKey(page)) return;
+            if (!_pending.Contains(page) || !SamePage(gen, page, owner)) return;
             // Порог медленности страницы: медленная подгрузка при прокрутке — первый признак
             // деградации базы (сеть, раздутый файл), и виден он здесь раньше жалобы.
             using var slow = Diag.Measure("страница таблицы", Diag.UiPage,
@@ -364,13 +495,12 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
             var tq = GridTimings.Start();
             var data = await _repo.LoadPageAsync(_collectionId, query, fields, relationFields);
             GridTimings.Stop(tq, "страница (фон, запрос)", $"страница {page}, {(_sorted is not null ? "сортировка" : _recordIds is not null ? "список id" : "порядок таблицы")}, полей {fields?.Length.ToString() ?? "все"}");
-            Dispatcher.UIThread.Post(() => FillFromData(gen, page, data));
+            Dispatcher.UIThread.Post(() => { if (SamePage(gen, page, owner)) FillFromData(gen, page, data); });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // Фоновая загрузка: ошибку проглатываем — строки останутся «Загрузка…» до повторного
-            // запроса. Но «файл пропал» сигналит монитору доступности (DbErrors.HandleRead) —
-            // иначе таблица висела бы в вечной «Загрузке…» вместо честного «база недоступна».
+            if (ct.IsCancellationRequested) return;
+            _ = RetryPageAsync(gen, page, owner, CanRetryRead(ex) ? attempt : 3, ct);
             SmartBase.Utils.DbErrors.HandleRead(ex, _repo.DbPath);
             if (!Database.DbHealthMonitor.IsUnavailableError(ex) && !Database.DbHealthMonitor.IsBusyError(ex)
                 && Diag.Throttle("page-load-fail:" + _repo.DbPath, TimeSpan.FromMinutes(1)))
@@ -381,6 +511,40 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         {
             _loadGate.Release();
         }
+    }
+
+    private static bool CanRetryRead(Exception error) =>
+        Database.DbHealthMonitor.IsBusyError(error) ||
+        Database.DbHealthMonitor.IsUnavailableError(error) && !Database.DbHealthMonitor.IsCorruptionError(error);
+
+    private async Task RetryPageAsync(int gen, int page, TableRowVm owner, int attempt, CancellationToken ct,
+                                      bool columns = false)
+    {
+        try { if (attempt < 3) await Task.Delay(500 << attempt, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!SamePage(gen, page, owner)) return;
+            var visible = page >= _firstPage && page <= _lastPage;
+            if (columns)
+            {
+                if (!_topping.Remove(page) || !visible) return;
+                if (attempt < 3) TopUp(page, attempt + 1);
+                else if (Diag.Throttle("page-retry:" + _repo.DbPath, TimeSpan.FromMinutes(1)))
+                    SmartBase.Utils.DbErrors.Notify?.Invoke("Не удалось прочитать столбцы. Прокрутите таблицу для повтора.");
+                return;
+            }
+            if (!_pending.Contains(page)) return;
+            if (!visible || attempt >= 3)
+            {
+                DropPage(page);
+                if (visible && Diag.Throttle("page-retry:" + _repo.DbPath, TimeSpan.FromMinutes(1)))
+                    SmartBase.Utils.DbErrors.Notify?.Invoke("Не удалось прочитать строки. Прокрутите таблицу для повтора.");
+                return;
+            }
+            if (_headCountTask is { IsFaulted: true } or { IsCanceled: true }) _headCountTask = null;
+            BeginBackgroundLoad(page, page * PageSize, _pages[page].Length, attempt + 1);
+        });
     }
 
     /// <summary>Заполняет ранее созданные строки-заглушки данными, пришедшими из фона (UI-поток).</summary>
@@ -434,49 +598,51 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     }
 
     // Дочитать поля окна, которых у загруженной страницы нет (прокрутка вбок после загрузки).
-    private void TopUp(int page)
+    private void TopUp(int page, int attempt = 0)
     {
-        if (_window is null || _pending.Contains(page) || !_pages.TryGetValue(page, out var rows)) return;
+        if (_pending.Contains(page) || _topping.Contains(page) || !_pages.TryGetValue(page, out var rows)) return;
         if (!_pageFields.TryGetValue(page, out var loaded) || loaded is null) return;   // все поля уже есть
-        var missing = RowPaging.MissingFields(loaded, _window, _topping.GetValueOrDefault(page));
+        var wanted = _window ?? (_allFieldIds ??= _fields.Where(f => f.Id.HasValue).Select(f => f.Id!.Value).ToArray());
+        var missing = RowPaging.MissingFields(loaded, wanted, null);
         if (missing is null) return;
         var ids = rows.Where(r => r.RecordId > 0).Select(r => r.RecordId).ToList();
         if (ids.Count == 0) return;
 
-        if (!_topping.TryGetValue(page, out var inFlight)) _topping[page] = inFlight = [];
-        inFlight.UnionWith(missing);
-        _ = TopUpAsync(_generation, page, ids, missing);
+        _topping.Add(page);
+        _ = TopUpAsync(_generation, page, rows[0], ids, missing, attempt);
     }
 
-    private async Task TopUpAsync(int gen, int page, List<int> ids, int[] fields)
+    private async Task TopUpAsync(int gen, int page, TableRowVm owner, List<int> ids, int[] fields, int attempt)
     {
+        var ct = PageToken(page);
+        try { await _loadGate.WaitAsync(ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         try
         {
+            if (!SamePage(gen, page, owner)) return;
             var t0 = GridTimings.Start();
             var data = await _repo.LoadValuesAsync(ids, fields, RelationFieldsIn(fields));
             GridTimings.Stop(t0, "дочитка колонок (фон, запрос)", $"страница {page}, полей {fields.Length}");
-            Dispatcher.UIThread.Post(() => ApplyTopUp(gen, page, ids, fields, data));
+            Dispatcher.UIThread.Post(() => { if (SamePage(gen, page, owner)) ApplyTopUp(gen, page, ids, fields, data); });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            Dispatcher.UIThread.Post(() => { if (_topping.TryGetValue(page, out var inFlight)) inFlight.ExceptWith(fields); });
+            if (ct.IsCancellationRequested) return;
+            _ = RetryPageAsync(gen, page, owner, CanRetryRead(ex) ? attempt : 3, ct, columns: true);
             SmartBase.Utils.DbErrors.HandleRead(ex, _repo.DbPath);
             if (!Database.DbHealthMonitor.IsUnavailableError(ex) && !Database.DbHealthMonitor.IsBusyError(ex)
                 && Diag.Throttle("page-topup-fail:" + _repo.DbPath, TimeSpan.FromMinutes(1)))
                 Log.Warning(ex, "Дочитка колонок страницы не удалась: {Db:l}, коллекция {Collection}, страница {Page}",
                             SmartBase.Utils.DbErrors.Display(_repo.DbPath), _collectionId, page);
         }
+        finally { _loadGate.Release(); }
     }
 
     // Дочитанные значения — в строки страницы (UI-поток).
     private void ApplyTopUp(int gen, int page, List<int> ids, int[] fields, ConstructorRepository.TopUpData data)
     {
         if (gen != _generation) return;
-        if (_topping.TryGetValue(page, out var inFlight))
-        {
-            inFlight.ExceptWith(fields);
-            if (inFlight.Count == 0) _topping.Remove(page);
-        }
+        _topping.Remove(page);
         if (!_pages.TryGetValue(page, out var rows) || _pending.Contains(page)) return;
 
         var t0 = GridTimings.Start();
@@ -489,6 +655,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
             if (data.Values.TryGetValue(row.RecordId, out var v)) row.MergeValues(v);
             else if (touched) row.NotifyCellsChanged();
         }
+        if (page >= _firstPage && page <= _lastPage) TopUp(page);
         GridTimings.Stop(t0, "дочитка колонок (UI)", $"страница {page}, полей {fields.Length}, значений {data.Values.Count}");
     }
 
@@ -676,6 +843,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         if (_pages.Count < _maxPages) return;
         var oldest = _lru.First!.Value;
         _lru.RemoveFirst();
+        CancelPageWork(oldest);
         _pages.Remove(oldest);
         _pageFields.Remove(oldest);
         _topping.Remove(oldest);
@@ -721,49 +889,30 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
             : null;
     }
 
-    /// <summary>
-    /// Строки с данными в диапазоне позиций [start, start + count) — для операций над выделенными
-    /// ячейками (копирование, вставка, очистка), которым нужны значения и id ВСЕХ строк диапазона,
-    /// а не только прокрученных. Загруженные страницы берутся из кеша; недостающие читаются из
-    /// базы синхронно и в кеш НЕ кладутся: на месте страницы, которая сейчас грузится в фоне, грид
-    /// уже держит заглушки «Загрузка…», и подмена массива оставила бы их незаполненными навсегда.
-    /// Прочитанные так строки — только для чтения значений и id: правка через них в таблицу не
-    /// попадет (после записи таблица перечитывает строки).
-    ///
-    /// Индексатор для этого не годится: на каждой незагруженной странице он стартует фоновую
-    /// загрузку, и обход столбца большой коллекции завел бы тысячи загрузок подряд.
-    /// </summary>
-    public IReadOnlyList<TableRowVm> MaterializeRange(int start, int count) => MaterializeRange(start, count, null);
-
-    /// <summary>То же, но с проверкой окна колонок: страница из кеша годится, только если у нее
-    /// прочитаны все <paramref name="fieldIds"/> (при окне колонок в строках лежат значения лишь
-    /// видимых полей) — иначе строки читаются из базы целиком, мимо кеша.</summary>
-    public IReadOnlyList<TableRowVm> MaterializeRange(int start, int count, IReadOnlyList<int>? fieldIds)
+    /// <summary>Если загружены все нужные значения, берем строки прямо из кеша.</summary>
+    public IReadOnlyList<TableRowVm>? CachedRange(int start, int count, IReadOnlyList<int> fieldIds)
     {
-        var end    = Math.Min((long)start + count, _dataCount);
-        var result = new List<TableRowVm>((int)Math.Max(0, end - start));
-
-        var index = Math.Max(0, start);
-        while (index < end)
+        var end = (int)Math.Min((long)start + count, _dataCount);
+        var result = new List<TableRowVm>(Math.Max(0, end - start));
+        for (var index = Math.Max(0, start); index < end;)
         {
             var page = index / PageSize;
-            var skip = page * PageSize;
-            var take = Math.Min(PageSize, _dataCount - skip);
-
-            var rows = _pages.TryGetValue(page, out var cached) && !_pending.Contains(page) && PageHasFields(page, fieldIds)
-                ? cached
-                : ReadDetachedRows(skip, take);
-
-            for (var i = index - skip; i < take && skip + i < end && i < rows.Length; i++)
-                result.Add(rows[i]);
-
-            index = skip + take;
+            if (!_pages.TryGetValue(page, out var rows) || _pending.Contains(page) || !PageHasFields(page, fieldIds))
+                return null;
+            var until = Math.Min(end, page * PageSize + rows.Length);
+            if (until <= index) return null;
+            for (; index < until; index++)
+            {
+                var row = rows[index % PageSize];
+                if (row.IsLoading) return null;
+                result.Add(row);
+            }
         }
         return result;
     }
 
     /// <summary>
-    /// То же, что <see cref="MaterializeRange"/>, но для большого диапазона: чтение идет в фоне
+    /// При промахе кеша или большом выделении чтение идет в фоне
     /// порциями на отдельном подключении, с прогрессом и отменой, и берет значения только
     /// <paramref name="fieldIds"/> — операции над выделением больше не нужно. Кеш не трогается:
     /// строки-результаты отдельные, только для чтения.
@@ -781,12 +930,14 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         var result = new List<TableRowVm>(Math.Max(0, end - from));
 
         PageCursor? cursor = null;
+        var generation = _generation;
         for (var index = from; index < end;)
         {
             ct.ThrowIfCancellationRequested();
             var take  = Math.Min(Chunk, end - index);
             var query = RecordsQuery(index, take, cursor, null);
-            var rows  = await _repo.ReadCellRowsAsync(_collectionId, query, fieldIds, ct);
+            var rows  = await _repo.ReadCellRowsAsync(_collectionId, query, fieldIds, ct).WaitAsync(ct);
+            if (generation != _generation) throw new OperationCanceledException();
             if (rows.Count == 0) break;
 
             for (var i = 0; i < rows.Count; i++)
@@ -818,24 +969,6 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         return true;
     }
 
-    // Строки страницы прямо из базы, мимо кеша и без подписок: см. MaterializeRange.
-    private TableRowVm[] ReadDetachedRows(int skip, int take)
-    {
-        var records = LoadRecordsByOffset(skip, take).Records;
-        var valMap  = _repo.GetFieldValuesBatch(records.Select(r => r.Id!.Value).ToList());
-
-        var rows = new TableRowVm[records.Count];
-        for (var i = 0; i < records.Count; i++)
-        {
-            var rec = records[i];
-            var id  = rec.Id!.Value;
-            rows[i] = new TableRowVm(_repo, id, skip + i + 1, valMap.TryGetValue(id, out var v) ? v : [],
-                                     rec.Title ?? "", rec.CreatedAt ?? "", rec.UpdatedAt ?? "",
-                                     rec.CreatedBy ?? "", rec.UpdatedBy ?? "");
-        }
-        return rows;
-    }
-
     /// <summary>Перечитывает данные ОДНОЙ записи и обновляет ее строку НА МЕСТЕ (если она сейчас в
     /// кеше) — для точечного обновления после правки записи в правой панели, без пересоздания списка
     /// и мелькания «Загрузка…». Строки нет в кеше (прокручена) → ничего не делаем (загрузится свежей).</summary>
@@ -844,6 +977,12 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         var row = FindCachedByRecordId(recordId);
         if (row is null) return;
 
+        if (_repo.NeedsRelationSnapshot)
+        {
+            PrimeRelationLinks([recordId], null);
+            _ = RefreshRecordAsync(recordId, row);
+            return;
+        }
         var rec = _repo.GetRecord(recordId);
         if (rec is null) return;                       // запись удалена — оставляем как есть до Reset
 
@@ -895,6 +1034,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     /// немного — видимые + соседние), читаем смещением по индексу.</summary>
     public void RefreshLoadedPages()
     {
+        if (_repo.NeedsRelationSnapshot) { Reset(); return; }
         foreach (var page in _pages.Keys.ToList())
         {
             if (_pending.Contains(page)) continue;                 // еще грузится — придет свежей
@@ -948,6 +1088,8 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         _headCount       = null;   // состав записей сменился — длина головы сортировки тоже
         _headCountTask   = null;
 
+        if (_repo.NeedsRelationSnapshot) { Reset(); return; }
+
         // Курсоры keyset устарели (набор/порядок записей сдвинулся) — сбрасываем, чтобы незагруженные
         // страницы грузились смещением; перестроенные ниже заново проставят свои (BuildRows).
         _pageEnd.Clear();
@@ -973,6 +1115,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         var take = Math.Min(PageSize, _dataCount - skip);
         if (take <= 0) { DropPage(page); return; }
 
+        CancelPageWork(page);
         _pages[page]      = BuildRows(skip, LoadRecordsByOffset(skip, take));   // BuildRows ставит и курсор страницы
         _pageFields[page] = _window;
         _pending.Remove(page);
@@ -982,6 +1125,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
     private void DropPage(int page)
     {
+        CancelPageWork(page);
         _pages.Remove(page);
         _pageFields.Remove(page);
         _topping.Remove(page);
@@ -994,7 +1138,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     /// <summary>Сбрасывает кеш и сигнализирует сетке о полной перестройке.</summary>
     public void Reset()
     {
-        _generation++;          // отбрасываем фоновые загрузки и дочитки, начатые до сброса
+        StopLoading();          // отбрасываем фоновые загрузки и дочитки, начатые до сброса
         _pages.Clear();
         _pageFields.Clear();
         _topping.Clear();

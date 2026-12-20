@@ -78,6 +78,9 @@ public static class SqliteGate
     /// <summary>Новое подключение SQLite (еще не открытое); откроется под замком своего пула.</summary>
     public static SqliteConnection NewConnection(string connectionString) => new GatedConnection(connectionString);
 
+    internal static SqliteConnection NewConnection(string connectionString, bool shared) =>
+        new GatedConnection(connectionString) { SharedFile = shared };
+
     /// <summary>Сбросить пул той же строки подключения, что у <paramref name="connection"/>, —
     /// под замком этого пула.</summary>
     public static void ClearPool(SqliteConnection connection)
@@ -124,6 +127,7 @@ public static class SqliteGate
     /// <summary>Подключение, чье открытие идет под замком своего пула.</summary>
     public sealed class GatedConnection(string connectionString) : SqliteConnection(connectionString)
     {
+        internal bool SharedFile { get; init; }
         private PreparedWrite? _preparedWrite;
         private IDisposable? _activeAdmission;
 
@@ -177,6 +181,7 @@ public static class SqliteGate
             var registration = new NativeLease(this, lease);
             try
             {
+                if (SharedFile) ProtectSharedJournal((SqliteTransaction)transaction);
                 TransactionAdmissions.Add(transaction, registration);
                 _activeAdmission = registration;
                 return transaction;
@@ -187,6 +192,22 @@ public static class SqliteGate
                 finally { registration.Dispose(); }
                 throw;
             }
+        }
+
+        // После BEGIN, до первой записи. В режиме DELETE SQLite удаляет журнал
+        // по имени. Если каталог подменили во время записи, даже ROLLBACK может
+        // удалить журнал другого файла, а COMMIT вернет ложный успех. TRUNCATE
+        // завершает журнал через уже открытый дескриптор. Это настройка только
+        // текущего подключения, без перевода WAL или изменения присоединенных баз.
+        private void ProtectSharedJournal(SqliteTransaction transaction)
+        {
+            using var cmd = CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText = "PRAGMA main.journal_mode";
+            if (cmd.ExecuteScalar() is not "delete") return;
+            cmd.CommandText = "PRAGMA main.journal_mode=TRUNCATE";
+            if (cmd.ExecuteScalar() is not "truncate")
+                throw new IOException("Не удалось настроить журнал записи общей базы.");
         }
 
         // OpenAsync библиотека не переопределяет: базовый DbConnection.OpenAsync зовет этот Open.

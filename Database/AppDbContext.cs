@@ -47,6 +47,10 @@ public class AppDbContext : DbContext
     /// Признак — «Host=» в строке (см. PgConnectionInfo.IsPostgresConnectionString).</summary>
     public bool IsPostgres { get; }
 
+    // Номер из исходного файла. Повторное открытие общего контекста после обрыва
+    // не должно ни прочитать чужие данные, ни записать в них отложенную правку.
+    internal int ExpectedBaseId { get; set; }
+
     public AppDbContext(string dbPath)
     {
         _dbPath    = dbPath;
@@ -76,7 +80,18 @@ public class AppDbContext : DbContext
     private void OnConnectionStateChange(object? sender, System.Data.StateChangeEventArgs e)
     {
         if (e.CurrentState != System.Data.ConnectionState.Open || sender is not DbConnection conn) return;
-        ApplyConnectionPragmas(conn);
+        try
+        {
+            ApplyConnectionPragmas(conn);
+            if (ExpectedBaseId > 0) CheckExpectedFile(conn);
+        }
+        catch
+        {
+            // StateChange вызывается уже после перехода в Open. Иначе следующий
+            // запрос мог бы обойти проверку и использовать отклоненный файл.
+            conn.Close();
+            throw;
+        }
         // Поиск без учета регистра (SqlText.ContainsIgnoreCase): встроенные LIKE и lower() SQLite
         // регистр различают только у латиницы. Функция — на подключение, как и прагмы.
         if (conn is Microsoft.Data.Sqlite.SqliteConnection sqlite)
@@ -87,6 +102,23 @@ public class AppDbContext : DbContext
             sqlite.CreateFunction(SqlText.FileDisplayName,
                 (string? raw) => SmartBase.Core.Models.FileValue.DisplayName(raw), isDeterministic: true);
         }
+    }
+
+    private void CheckExpectedFile(DbConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT Value FROM db_meta WHERE Key = '{Repositories.ConstructorRepository.RelationBaseKey}'";
+        try
+        {
+            if (int.TryParse(cmd.ExecuteScalar() as string, System.Globalization.NumberStyles.None,
+                             System.Globalization.CultureInfo.InvariantCulture, out var id) && id == ExpectedBaseId) return;
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode == 1)
+        {
+            // Пустой или посторонний файл без таблицы метаданных.
+            throw new IOException("Не удалось подтвердить номер общей базы.", ex);
+        }
+        throw new IOException("По этому пути находится другая база.");
     }
 
     // ── Аудит-метаданные записей (для типов свойств «Дата/Создание/Изменение …») ──
@@ -283,9 +315,10 @@ public class AppDbContext : DbContext
         {
             // Подключение — из SqliteGate: открывается под замком своего пула (обход гонки пула
             // Microsoft.Data.Sqlite, см. там). Закрывает его сам контекст.
-            options.UseSqlite(SqliteGate.NewConnection(SqliteConnectionString(_dbPath)),
+            var shared = NetworkPath.IsNetwork(_dbPath);
+            options.UseSqlite(SqliteGate.NewConnection(SqliteConnectionString(_dbPath, shared), shared),
                               contextOwnsConnection: true,
-                              o => o.CommandTimeout(WaitSeconds(_dbPath)));
+                              o => o.CommandTimeout(WaitSeconds(shared)));
         }
         // Один тип контекста обслуживает два провайдера: без своего ключа кеша EF отдал бы
         // модель первого открытого провайдера второму (у PG имена колонок lowercase — см.
@@ -313,7 +346,7 @@ public class AppDbContext : DbContext
     /// цикла ожидания: замер на стенде (чужой BEGIN IMMEDIATE, сетевой профиль) — 33,3 с до
     /// «database is locked». При равных значениях первый же отказ SQLite выходит наружу.
     /// </summary>
-    private static int WaitSeconds(string path) => NetworkPath.IsNetwork(path) ? 15 : 10;
+    private static int WaitSeconds(bool shared) => shared ? 15 : 10;
 
     /// <summary>Предел размера <c>-wal</c> локальной базы после чекпоинта (см. ApplyConnectionPragmas).</summary>
     public const long WalSizeLimitBytes = 64L * 1024 * 1024;
@@ -374,32 +407,32 @@ public class AppDbContext : DbContext
     /// подключения (в ней пароль).</summary>
     public string DisplayPath => IsPostgres ? "PostgreSQL" : _dbPath;
 
-    private static string SqliteConnectionString(string path) =>
+    private static string SqliteConnectionString(string path, bool shared) =>
         new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
         {
+            // Создание файла — отдельное явное действие. Фоновые контексты и повторы
+            // не должны создавать пустую базу, если файл пропал после проверки пути.
             DataSource     = path,
-            DefaultTimeout = WaitSeconds(path),
+            Mode           = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite,
+            // Между закрытием и новой операцией папка могла исчезнуть или смениться.
+            // Пул способен выдать еще читаемый дескриптор прежнего файла в обход пути.
+            Pooling        = !shared,
+            DefaultTimeout = WaitSeconds(shared),
         }.ToString();
 
     /// <summary>
     /// Сбросить пул подключений Microsoft.Data.Sqlite к файлу <paramref name="dbPath"/>.
     ///
-    /// Пул держит открытые native-соединения по строке подключения и переиспользует их для
-    /// каждого нового <c>new AppDbContext(path)</c> и каждого открытия соединения общего
-    /// контекста. После перезагрузки файлового сервера хендлы SMB в этих соединениях мертвы,
-    /// а SQLite на Windows при отказе <c>LockFileEx</c> отвечает SQLITE_BUSY — не IOERR: каждый
-    /// запрос ждет busy_timeout и падает «database is locked», хотя сервер уже поднялся и свежее
-    /// соединение работает. Так и повторное монтирование брало из пула тот же мертвый хендл.
-    /// Вызывать при размонтировании, при потере базы и когда сетевая база ответила BUSY, а
-    /// свежая проба монитора прошла (см. DbHealthMonitor). Занятые соединения пул не трогает —
-    /// закроет их при возврате; для PostgreSQL — no-op.
+    /// Пул есть только у локального профиля. Сбрасываем его и после того, как путь
+    /// помечен общим, без повторного определения типа диска. Занятые соединения
+    /// закроются при возврате. PostgreSQL использует собственный пул.
     /// </summary>
     public static void ResetPool(string dbPath)
     {
         if (PgConnectionInfo.IsPostgresConnectionString(dbPath)) return;
         try
         {
-            using var key = SqliteGate.NewConnection(SqliteConnectionString(dbPath));
+            using var key = SqliteGate.NewConnection(SqliteConnectionString(dbPath, shared: false));
             SqliteGate.ClearPool(key);
         }
         catch { /* best-effort: без сброса просто останется старое поведение */ }
@@ -475,7 +508,10 @@ public class AppDbContext : DbContext
         }
         catch (Microsoft.Data.Sqlite.SqliteException ex)
         {
-            // Прагмы — не повод не дать открыть соединение: без них работа просто менее
+            // После ошибки доступа к общей базе нельзя продолжать без подтверждения
+            // synchronous=FULL, mmap_size=0 и внешних ключей.
+            if (shared) throw;
+            // Для локальной базы без прагм работа просто менее
             // терпима к конкуренции. Реальная ошибка все равно вылезет на первом запросе.
             // Но след нужен (один на файл за сеанс — соединений открывается сотни): база
             // работает с настройками SQLite по умолчанию, и «database is locked» без ожидания
@@ -508,14 +544,21 @@ public class AppDbContext : DbContext
     private static readonly long MachineMemoryBytes = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
 
     /// <summary>Страничный кеш подключения в КиБ (для PRAGMA cache_size со знаком минус).
-    /// Обычный профиль — 1/512 памяти машины, массовый — 1/64; потолок у обоих прежний
-    /// (64 и 512 МБ), пол — 16 и 64 МБ. То есть на 32 ГБ значения ровно прежние, на 8 ГБ
-    /// вчетверо меньше: 16 МБ обычный и 128 МБ массовый.</summary>
-    private static long CacheKib(bool bulk)
+    /// Для нескольких баз ограничиваем обычный кеш с учетом их числа. Профиль
+    /// массовых правок оставляем прежним для случайного доступа к большим индексам.</summary>
+    private static long CacheKib(bool bulk) =>
+        CacheBudgetKib(MachineMemoryBytes, DatabaseManager.OpenSqliteCount, bulk);
+
+    internal static long CacheBudgetKib(long memory, int databases, bool bulk)
     {
-        var share = bulk ? MachineMemoryBytes / 64 : MachineMemoryBytes / 512;
+        var share = bulk ? memory / 64 : memory / 512;
         var (min, max) = bulk ? (64L << 20, 512L << 20) : (16L << 20, 64L << 20);
-        return Math.Clamp(share, min, max) / 1024;
+        var budget = Math.Clamp(share, min, max);
+        // Ориентир на два рабочих подключения к каждому файлу и 1/32 доступной
+        // памяти на их кеши. Это предел на подключение, память выделяется по чтению.
+        if (!bulk && databases > 2)
+            budget = Math.Min(budget, Math.Max(4L << 20, memory / 32 / databases / 2));
+        return budget / 1024;
     }
 
     /// <summary>Окно mmap подключения в байтах. Страницы mmap — чистые файловые, ОС вытесняет

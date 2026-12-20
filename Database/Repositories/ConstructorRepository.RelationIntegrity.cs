@@ -21,6 +21,32 @@ public partial class ConstructorRepository
             repo => repo.ScanRelationIntegrityCore(settings, progress, ct)));
     }
 
+    // Адреса общие на весь проход. Каждая база проверяется на отдельном подключении.
+    internal static Func<ConstructorRepository, CancellationToken, Task<RelationIntegrityReport?>> CaptureStartupIntegrityScan()
+    {
+        var targets = RelationDbResolver.MountedReposExcept(0)
+            .ToDictionary(p => p.DbId, p => new AutoConnection(p.DbId, p.Repo.DbPath, p.Repo.Permissions));
+        return (repository, ct) =>
+        {
+            var source = new AutoConnection(repository.MountedBaseId, repository.DbPath, repository.Permissions);
+            var connections = new AutoConnections(source, targets);
+            return Task.Run(() => WithIntegrityConnections<RelationIntegrityReport?>(connections, repo =>
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    // Проверяем и ребра без полей, иначе пропустим повреждение.
+                    if (!repo.AutoContext.DbFields.AsNoTracking()
+                        .Where(f => f.FieldType == "relation" || f.FieldType == "lookup" || f.FieldType == "rollup")
+                        .Select(f => 1).Concat(repo.AutoContext.DbRecordLinks.AsNoTracking().Select(e => 1)).Any())
+                        return null;
+                }
+                catch (Exception ex) when (ex is DbException or IOException) { /* штатный отчет о недоступности */ }
+                return repo.ScanRelationIntegrityCore(new(), null, ct);
+            }), ct);
+        };
+    }
+
     // В окне захватываются только адреса уже открытых баз. Scoped API без Workspace может
     // иметь прежние смешанные ребра, которых нет в нынешней настройке поля.
     private AutoConnections CaptureIntegrityConnections()
@@ -191,6 +217,7 @@ public partial class ConstructorRepository
                 var last = page[^1];
                 (lastField, lastRecord, lastPosition, lastId) = (last.FieldId, last.FromRecordId, last.Position, last.Id);
                 progress?.Report(new(_edges, _fields, _confirmed + _unverified));
+                if (page.Count < options.PageSize) break;
             }
             EndCell();
             progress?.Report(new(_edges, _fields, _confirmed + _unverified));
@@ -222,6 +249,7 @@ public partial class ConstructorRepository
                     if (page.Count == 0) break;
                     foreach (var field in page) fields[field.Id] = field;
                     cursor = page[^1].Id;
+                    if (page.Count < options.PageSize) break;
                 }
                 var collections = repository.AutoContext.DbCollections.AsNoTracking().ToList().ToDictionary(c => c.Id);
                 var catalog = new IntegrityCatalog(repository, fields, collections, permissions);

@@ -330,9 +330,13 @@ void BehaveUsers(Window w, Control view, Control grid, Geo geo)
         var pt   = geo.RowCenter(petr, geo.Left(col) + geo.Widths[col] / 2);
         var mask = fx.MaskOf(Fixtures.Users[1]);
         Click(w, pt);
+        WaitUntil(() => grid.IsEnabled && RowCount(grid) > petr &&
+            ItemAt(grid, petr) is AdminUserRow row && row.Mask == (mask | (int)PermAction.EditCollection), TimeSpan.FromSeconds(10));
         var on = fx.MaskOf(Fixtures.Users[1]);
         Expect(on == (mask | (int)PermAction.EditCollection), $"клик по галочке дает право: маска {mask} → {on}");
         Click(w, pt);
+        WaitUntil(() => grid.IsEnabled && RowCount(grid) > petr &&
+            ItemAt(grid, petr) is AdminUserRow row && row.Mask == mask, TimeSpan.FromSeconds(10));
         var off = fx.MaskOf(Fixtures.Users[1]);
         Expect(off == mask, $"второй клик снимает право: маска {on} → {off}");
         w.MouseMove(geo.Park); Pump();
