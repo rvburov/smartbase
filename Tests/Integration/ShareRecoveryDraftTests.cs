@@ -114,6 +114,43 @@ public sealed class ShareRecoveryDraftTests : IDisposable
         }
     }
 
+    // Короткий сбой не рвет подключение, и таблица остается открытой. Новая правка той же ячейки
+    // после паузы снова идет в базу, а не копится в черновике до нажатия «Сохранить».
+    [Fact]
+    public async Task New_input_after_a_short_failure_reaches_the_base_without_the_drafts_window()
+    {
+        using var db = DatabaseManager.Open(2, "общая", FilePath);
+        var repo = db.Constructor;
+        var collection = SampleData.AddCollection(repo).Id!.Value;
+        var field = SampleData.AddField(repo, collection, "заметка", "text").Id!.Value;
+        var record = SampleData.AddRecord(repo, collection, "запись").Id!.Value;
+        var row = new TableRowVm(repo, record, 1, [], "запись");
+        row.SetSharedSchema(collection, new Dictionary<int, string> { [field] = "text" });
+        var pause = SharedCellEdits.RetryPause;
+        try
+        {
+            Directory.Move(Folder, Away);
+            row[field.ToString()] = "первая";
+            await Drain(repo);
+            Assert.Equal("первая", Assert.Single(Pending()).Value);
+            Directory.Move(Away, Folder);
+
+            // Сразу после отказа набор продолжает черновик и базу не трогает.
+            row[field.ToString()] = "вторая";
+            Assert.False(SharedCellEdits.Busy(repo));
+            Assert.Equal("вторая", Assert.Single(Pending()).Value);
+
+            SharedCellEdits.RetryPause = TimeSpan.Zero;
+            row[field.ToString()] = "третья";
+            await Drain(repo);
+            Assert.Empty(Pending());
+            using var verify = new AppDbContext(FilePath);
+            Assert.Equal("третья", verify.DbFieldValues.AsNoTracking()
+                .Single(v => v.FieldId == field && v.RecordId == record).Value);
+        }
+        finally { SharedCellEdits.RetryPause = pause; }
+    }
+
     private SharedCellEdits.Recovery[] Pending() =>
         SharedCellEdits.Unconfirmed().Where(r => r.Path == FilePath).ToArray();
 

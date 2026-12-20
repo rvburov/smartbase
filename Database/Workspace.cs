@@ -36,8 +36,10 @@ public sealed class Workspace : IDisposable
         // До появления отдельного списка используем уже известные номера связей.
         foreach (var pair in RelationDbResolver.ParseKnownBases(registry.Get(RelationDbResolver.KnownBasesKey)))
         {
+            // Два номера у одной записи: файл по этому пути когда-то заменили другой базой. Какая из
+            // них верная, неизвестно — 0 принимает файл как есть, а подключение запомнит его номер.
             if (_sqliteIds.TryGetValue(pair.RegistryId, out var old) && old != pair.LinkId)
-                _sqliteIds[pair.RegistryId] = -1;
+                _sqliteIds[pair.RegistryId] = 0;
             else _sqliteIds[pair.RegistryId] = pair.LinkId;
         }
         foreach (var (registryId, linkId) in RelationDbResolver.ParseKnownBases(registry.Get(SqliteIdsKey)))

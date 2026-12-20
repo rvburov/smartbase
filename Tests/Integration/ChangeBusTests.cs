@@ -139,6 +139,19 @@ public sealed class ChangeBusTests
     }
 
     [Fact]
+    public void Single_record_deleted_in_background_keeps_its_title_in_history()
+    {
+        using var db = new TempDatabase();
+        var (colId, _, _) = Seed(db.Constructor);
+        var named = SampleData.AddRecord(db.Constructor, colId, "Договор № 5").Id!.Value;
+        db.Constructor.DeleteRecordsIsolated([named]);
+
+        using var check = new AppDbContext(db.Path);
+        var entry = check.ChangeLog.OrderByDescending(l => l.Id).First(l => l.Action == "delete");
+        Assert.Equal(("record", "Договор № 5"), (entry.TargetType, entry.TargetName));
+    }
+
+    [Fact]
     public void Ui_only_writes_stay_silent()
     {
         using var db = new TempDatabase();

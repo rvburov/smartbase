@@ -13,6 +13,9 @@ internal static class SectionRead
 {
     private static readonly ConditionalWeakTable<ConstructorRepository, SemaphoreSlim> Readers = new();
 
+    // Через столько проверяем, отвечает ли база. Медленную ждем дальше (см. SlowRead).
+    private static readonly TimeSpan CheckAfter = TimeSpan.FromSeconds(8);
+
     internal static Task<T> Isolated<T>(ConstructorRepository source, Func<ConstructorRepository, T> read) =>
         Task.Run(() =>
         {
@@ -30,17 +33,16 @@ internal static class SectionRead
                 return await read();
 
             var slots = Readers.GetValue(repo, _ => new SemaphoreSlim(3));
-            using var timeout = new CancellationTokenSource(budget ?? TimeSpan.FromSeconds(8));
-            await slots.WaitAsync(timeout.Token).ConfigureAwait(false);
+            using var waiting = new CancellationTokenSource();
             async Task<T> Run()
             {
+                await slots.WaitAsync(waiting.Token).ConfigureAwait(false);
                 try { return await read().ConfigureAwait(false); }
                 finally { slots.Release(); }
             }
-            var job = Run();
-            _ = job.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted |
-                TaskContinuationOptions.ExecuteSynchronously);
-            return await job.WaitAsync(timeout.Token).ConfigureAwait(false);
+            // Кто не дождался места, в очереди не остается: начатые чтения держат свои места сами.
+            try { return await SlowRead.WaitAsync(Run(), repo.DbPath, budget ?? CheckAfter).ConfigureAwait(false); }
+            finally { waiting.Cancel(); }
         }
         catch (Exception ex)
         {

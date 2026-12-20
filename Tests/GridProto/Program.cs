@@ -1501,6 +1501,9 @@ int RunKeys()
             .Select(c => c.DataContext).OfType<SmartBase.Controls.Components.SidebarRow>().Distinct()
             .Where(r => r.Selected).Select(r => r.Node.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
 
+        // Дерево читается в фоне: до его прихода нажимать не на что.
+        Expect(WaitUntil(() => RowOf(names[^1]) is not null, TimeSpan.FromSeconds(15)), "дерево боковой панели прочитано");
+        Settle(ws);
         ClickRow(names[0], RawInputModifiers.Control);
         ClickRow(names[3], RawInputModifiers.Control | RawInputModifiers.Shift);
         Expect(Picked().SequenceEqual(names.Take(4)), $"Ctrl+клик и Ctrl+Shift+клик — с 1-й по 4-ю: {string.Join(", ", Picked())}");

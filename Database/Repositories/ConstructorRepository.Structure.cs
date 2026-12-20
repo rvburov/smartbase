@@ -13,17 +13,14 @@ public partial class ConstructorRepository
 
     internal async Task<T> StructureReadAsync<T>(Func<ConstructorRepository, T> read, CancellationToken ct = default)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(12));
-        var job = RunStructureAsync(read, false, timeout.Token);
-        try { return await job.WaitAsync(timeout.Token).ConfigureAwait(false); }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        // Отмена по зависшей базе снимает только еще не начатую работу.
+        using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
         {
-            _ = job.ContinueWith(t => _ = t.Exception, CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            ct.ThrowIfCancellationRequested();
-            throw new TimeoutException("База не ответила при чтении структуры.");
+            return await SlowRead.WaitAsync(RunStructureAsync(read, false, abandoned.Token), DbPath,
+                                            TimeSpan.FromSeconds(12), ct).ConfigureAwait(false);
         }
+        finally { abandoned.Cancel(); }
     }
 
     internal Task StructureWriteAsync(Action<ConstructorRepository> write, CancellationToken ct = default) =>
@@ -40,7 +37,9 @@ public partial class ConstructorRepository
         // только уже смонтированные адреса без открытия файлов.
         var connections = CaptureAutoConnections(new DbField());
         var gate = write ? _structureWriter : _structureReaders;
-        if (!await gate.WaitAsync(TimeSpan.FromSeconds(8), ct).ConfigureAwait(false))
+        // Чтение ждет места, пока база отвечает: за этим следит SlowRead.
+        if (!write) await gate.WaitAsync(ct).ConfigureAwait(false);
+        else if (!await gate.WaitAsync(TimeSpan.FromSeconds(8), ct).ConfigureAwait(false))
             throw new TimeoutException("Предыдущее обращение к структуре базы еще не завершилось.");
         try
         {

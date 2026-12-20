@@ -24,8 +24,9 @@ public partial class RecordPageView
         {
             await repository.RecalculateDatePeriodsAsync([recordId], selected);
             if (!ReferenceEquals(_repo, repository) || _vm?.RecordId != recordId) return;
-            ReloadFromDb();
+            // Сначала отметка о своей записи: поставленная после, она отменила бы начатое чтение.
             NotifyRecordChanged();
+            ReloadFromDb();
         }
         catch (PermissionDeniedException)
         {

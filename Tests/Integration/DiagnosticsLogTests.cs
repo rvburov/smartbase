@@ -111,6 +111,18 @@ public sealed class DiagnosticsLogTests : IDisposable
         Assert.Contains(path, one);
     }
 
+    // Вид от такой ошибки не падает, поэтому журнал — единственное место, где ее видно.
+    [Fact]
+    public void Unknown_read_failure_is_logged_but_a_cancelled_one_is_not()
+    {
+        var path = @"C:\незнакомая ошибка.db";
+        DbErrors.HandleRead(new OperationCanceledException(), path);
+        DbErrors.HandleRead(new InvalidOperationException("ошибка в коде чтения"), path);
+        DbErrors.HandleRead(new InvalidOperationException("ошибка в коде чтения"), path);
+
+        Assert.Contains(path, Assert.Single(Messages(), m => m.Contains("Сбой чтения базы")));
+    }
+
     [Fact]
     public void Corrupted_file_is_named_as_such()
     {

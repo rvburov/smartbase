@@ -219,6 +219,20 @@ internal static class SidebarFilterChecks
             Pump();
             Expect(items.Items.Count == 0, "отложенный ответ не восстанавливает закрытый список");
 
+            var moved = busy.Path + ".away";
+            File.Move(busy.Path, moved);
+            list.Load(busy.Constructor, listId);
+            Wait(() => Field(list, "_retry") is not null);
+            Expect(items.Items.Count == 0 && Field(list, "_retry") is not null, "отказ первого чтения списка назначает повтор");
+            File.Move(moved, busy.Path);
+            // Повтор идет по таймеру окна, а таймеры работают только в цикле сообщений.
+            for (var turns = 0; turns < 400 && items.Items.Count == 0; turns++)
+            {
+                using var turn = new CancellationTokenSource(20);
+                Dispatcher.UIThread.MainLoop(turn.Token);
+            }
+            Expect(items.Items.Count > 0, "список сам показывает записи после короткого отказа");
+
             // Окно расположения запускает чтение под блокировкой. До снятия блокировки
             // можно сменить базу. Поздний ответ не должен сменить выбор или вернуть старый список.
             var options = new[] { new DbOption(busy.DbId, "Сеть", busy.Constructor),
@@ -338,7 +352,8 @@ internal static class SidebarFilterChecks
                 while (((IEnumerable)Get(sidebar, "_dbs")).Cast<object>()
                        .Any(d => (bool)d.GetType().GetProperty("Reading")!.GetValue(d)!))
                 {
-                    if (wait.Elapsed > TimeSpan.FromSeconds(15)) throw new TimeoutException("Чтение структуры базы");
+                    // Занятый чужой записью файл SQLite ждет 15 с и только потом сообщает об ошибке.
+                    if (wait.Elapsed > TimeSpan.FromSeconds(40)) throw new TimeoutException("Чтение структуры базы");
                     Thread.Sleep(10);
                     Pump();
                 }
@@ -387,6 +402,8 @@ internal static class SidebarFilterChecks
         target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
     private static void Call(object target, string name, params object[] args) =>
         target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, args);
+    private static object? Field(object target, string name) =>
+        target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target);
     private static void Pump() => Dispatcher.UIThread.RunJobs();
     private static void SetFilter(SidebarMode mode, bool on)
     {

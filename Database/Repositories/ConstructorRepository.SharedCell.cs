@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using SmartBase.Core.Models;
 
@@ -16,13 +17,37 @@ public partial class ConstructorRepository
     internal bool UsesSharedCellQueue => !IsPostgres && NetworkPath.IsKnownNetwork(DbPath);
     internal sealed record CellReceipt(string Value, IReadOnlyList<(int FieldId, string Value)> Derived);
 
+    // Слияние побуквенных правок журнала (см. BeginEditMerge) для записи через отдельные
+    // подключения: сам репозиторий записи живет одну правку, поэтому память о последней строке
+    // журнала держит репозиторий открытой базы. Пишет поток очереди, чистит поток окна.
+    private readonly ConcurrentDictionary<(string Kind, int RecordId, int SubId), EditMerge> _sharedMerges = new();
+
+    // Строка журнала известна по номеру. Ее могли удалить очисткой — тогда сливать не с чем.
+    private void AdoptEditMerge((string Kind, int RecordId, int SubId) key, EditMerge? merge)
+    {
+        if (merge is null || DateTime.UtcNow - merge.LastAt >= EditMergeWindow) return;
+        if (db.ChangeLog.FirstOrDefault(c => c.Id == merge.Row.Id) is { } row)
+            _editMerges[key] = merge with { Row = row };
+    }
+
+    private void KeepEditMerge((string Kind, int RecordId, int SubId) key, EditMerge? merge)
+    {
+        if (merge is null) _sharedMerges.TryRemove(key, out _);
+        else _sharedMerges[key] = merge;
+        if (_sharedMerges.Count <= 256) return;
+        foreach (var (stale, old) in _sharedMerges)
+            if (DateTime.UtcNow - old.LastAt >= EditMergeWindow) _sharedMerges.TryRemove(stale, out _);
+    }
+
     internal CellReceipt SaveSharedCell(int recordId, int? fieldId, string expected, string value,
                                         int collection = 0, string? fieldType = null)
     {
         using var ctx = new AppDbContext(DbPath);
         var rights = Permissions is null ? null : new PermissionService(ctx);
         var writer = new ConstructorRepository(ctx) { Permissions = rights, FileAutoPermissions = Permissions };
-        return writer.ExecuteAtomicWrite(() =>
+        var key = fieldId is int f ? (Kind: "field", recordId, f) : (Kind: "title", recordId, 0);
+        var written = false;
+        var receipt = writer.ExecuteAtomicWrite(() =>
         {
             // Проверка номера базы, прав, прежнего значения и запись идут в одной транзакции.
             if (MountedBaseId == 0 || ReadRelationBaseId(ctx) != MountedBaseId)
@@ -50,10 +75,14 @@ public partial class ConstructorRepository
             if (current == value) return new CellReceipt(current, []);
             if (current != expected)
                 throw new DbUpdateConcurrencyException("Значение ячейки изменилось.");
+            writer.AdoptEditMerge(key, _sharedMerges.GetValueOrDefault(key));
             var derived = fieldId is int fid
                 ? writer.SetFieldValueCore(recordId, fid, value)
                 : writer.SetRecordTitleCore(recordId, value);
+            written = true;
             return new CellReceipt(value, derived);
         });
+        if (written) KeepEditMerge(key, writer._editMerges.GetValueOrDefault(key));
+        return receipt;
     }
 }

@@ -4702,6 +4702,9 @@ public partial class ConstructorRepository(AppDbContext db)
         // Одна строка журнала на пакет; имя коллекции — до удаления (мультивыделение
         // таблицы всегда в одной коллекции).
         var colName = log ? CollectionNameOf(CollectionOfRecord(ids[0])) : null;
+        // Единственную запись история называет по имени: после удаления узнать его неоткуда.
+        var only = log && ids.Count == 1
+            ? db.DbRecords.AsNoTracking().Where(r => r.Id == ids[0]).Select(r => new { r.Title }).FirstOrDefault() : null;
 
         using var tx = BeginWrite();
         var done = 0;
@@ -4725,7 +4728,8 @@ public partial class ConstructorRepository(AppDbContext db)
         }
         foreach (var collection in affectedCollections) NotifyRelationDataChanged(collection);
         tx.Commit();
-        if (log) LogNow("delete", "records", "", colName, ids.Count);
+        if (only is not null) LogNow("delete", "record", only.Title, colName);
+        else if (log) LogNow("delete", "records", "", colName, ids.Count);
     }
 
     /// <summary>Дубль выбранных записей на ОТДЕЛЬНОМ подключении (фон + прогресс). Возвращает id копий

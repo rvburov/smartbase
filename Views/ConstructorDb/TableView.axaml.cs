@@ -670,14 +670,16 @@ public partial class TableView : UserControl
     /// списка: число строк и загруженные страницы обновляются на месте (теплый кеш, без заглушек
     /// «Загрузка…»). При отборе или сортировке список пересчитывается целиком.</summary>
     /// <paramref name="countDelta"/> — на сколько изменилось число записей; null — неизвестно
-    /// (число уточнит фоновый счет).
-    public void ReloadRowsStructural(int? countDelta = null)
+    /// (число уточнит фоновый счет). <paramref name="counted"/> — <see cref="CountVersion"/>, снятый до записи.
+    public void ReloadRowsStructural(int? countDelta = null, int? counted = null)
     {
         if (_repository is null) return;
         // Строки перезаполняются на месте, и в строке редактора может оказаться другая запись.
         ForgetCellEditing();
-        RecordsGrid.ReloadRowsStructural(countDelta);
+        RecordsGrid.ReloadRowsStructural(countDelta, counted);
     }
+
+    internal int CountVersion => RecordsGrid.CountVersion;
 
     /// <summary>Пересобрать колонки, СОХРАНЯЯ строки: сдвиг, «Отображение», создание, удаление,
     /// дубль, смена типа, переименование «Названия». При изменении расчета периода страницы
@@ -751,10 +753,18 @@ public partial class TableView : UserControl
         Dictionary<string, int> ColumnOrder, Dictionary<string, (bool Visible, int Level)> ColumnDisplay,
         Dictionary<string, RowStyle> ColumnStyles, Dictionary<string, double> ColumnWidths, List<string>? Users);
 
-    internal async Task<bool> ReloadWrittenColumnsAsync(ConstructorRepository source, int collection)
+    /// <summary>Перечитать столбцы после своей записи. Чтение, начатое позже, ее уже видит: прежнее
+    /// ждет его и отвечает тем же. false — таблица показывает другое или прочитать не удалось.</summary>
+    internal Task<bool> ReloadWrittenColumnsAsync(ConstructorRepository source, int collection) =>
+        _columnReload = ReadWrittenColumnsAsync(source, collection);
+
+    private Task<bool> _columnReload = Task.FromResult(true);
+    private int _columnReloadGeneration;
+
+    private async Task<bool> ReadWrittenColumnsAsync(ConstructorRepository source, int collection)
     {
         if (!ReferenceEquals(source, _repository) || _collectionId != collection) return false;
-        var generation = ++_columnGeneration;
+        var generation = _columnReloadGeneration = ++_columnGeneration;
         try
         {
             var settings = await source.StructureReadAsync(r =>
@@ -765,8 +775,12 @@ public partial class TableView : UserControl
                     r.GetColumnDisplay(collection), r.GetColumnStyles(collection), r.GetColumnWidths(collection),
                     fields.Any(f => f.FieldType == "user") ? r.GetUserOptions() : null);
             });
-            if (generation != _columnGeneration || settings is null || !ReferenceEquals(source, _repository)
+            if (settings is null || !ReferenceEquals(source, _repository)
                 || _collectionId != collection || !source.CanReadRelationCollection(collection)) return false;
+            // Столбцы за это время прочитал кто-то еще: другое перечитывание либо открытие таблицы
+            // заново, а его снимок мог быть старше нашей записи — тогда читаем снова.
+            if (generation != _columnGeneration)
+                return await (generation != _columnReloadGeneration ? _columnReload : ReloadWrittenColumnsAsync(source, collection));
             ApplyColumns(settings);
             return true;
         }
@@ -952,7 +966,7 @@ public partial class TableView : UserControl
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            DbErrors.HandleAction(ex, source.DbPath);
             return false;
         }
         finally { _movingColumn = false; }
@@ -985,7 +999,7 @@ public partial class TableView : UserControl
         try { await source.StructureWriteAsync(r => r.MoveRecord(collection, recordId, up)); }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
         if (!ReferenceEquals(source, _repository) || collection != _collectionId || !ReferenceEquals(rows, RowsSource)) return;
@@ -1627,7 +1641,7 @@ public partial class TableView : UserControl
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
         if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
@@ -1660,7 +1674,7 @@ public partial class TableView : UserControl
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
         if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
@@ -1701,7 +1715,7 @@ public partial class TableView : UserControl
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+            DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
         if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
@@ -2020,9 +2034,8 @@ public partial class TableView : UserControl
     {
         if (_repository is not { } source) return;
         var collection = _collectionId;
-        var generation = _columnGeneration;
         var win = VisualRoot as Window;
-        bool Current() => ReferenceEquals(source, _repository) && collection == _collectionId && generation == _columnGeneration;
+        bool Current() => ReferenceEquals(source, _repository) && collection == _collectionId;
         using var cts = new CancellationTokenSource();
         ProgressDialog? dlg = null;
         var progress = new Progress<double>(f =>
@@ -2196,9 +2209,11 @@ public partial class TableView : UserControl
         var windowWork = new CancellationTokenSource();
         var filterSource = _repository!;
         var filterCollection = _collectionId;
-        var filterGeneration = _columnGeneration;
-        bool CurrentFilter() => !windowWork.IsCancellationRequested && filterGeneration == _columnGeneration
-            && ReferenceEquals(filterSource, _repository) && filterCollection == _collectionId;
+        // Столбцы могли перечитаться, пока окно открыто (вставка завела новые, столбец сдвинули).
+        // Отбор держится за ключ своего столбца, и выбранное в окне остается в силе.
+        bool CurrentFilter() => !windowWork.IsCancellationRequested
+            && ReferenceEquals(filterSource, _repository) && filterCollection == _collectionId
+            && _colDefs.Any(d => d.Key == def.Key && d.FieldType == def.FieldType);
         // Значения действующего фильтра колонки — при открытии они идут первыми (их видно сразу,
         // не листая весь список). Снимок на момент открытия: от щелчков по галочкам строки не прыгают.
         var initialChosen = _filters.TryGetValue(def.Key, out var f0) ? new HashSet<string>(f0) : null;

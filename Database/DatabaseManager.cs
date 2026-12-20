@@ -160,10 +160,12 @@ public sealed partial class DatabaseManager : IDisposable
 
         // Постоянный номер базы для межбазовых связей (db_meta, одинаков на всех компьютерах).
         // Без права записи номер не заводится: база работает, но целью новой межбазовой связи
-        // стать не может.
+        // стать не может. Общий файл, занятый чужой записью, — другое дело: без номера программа
+        // отклоняла бы в нем каждую правку до переподключения, поэтому подключение повторяется.
         try { Constructor.MountedBaseId = Constructor.EnsureRelationBaseId(RelationDbResolver.KnownLinkIds()); }
-        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or IOException
+        catch (Exception ex) when ((ex is DbUpdateException or System.Data.Common.DbException or IOException
                                       or InvalidOperationException)
+                                   && !(verified is not null && IsShared && DbHealthMonitor.IsBusyError(ex)))
         {
             Log.Warning("База «{Name:l}»: номер для межбазовых связей не заведен ({ErrorType})", name, ex.GetType().Name);
         }

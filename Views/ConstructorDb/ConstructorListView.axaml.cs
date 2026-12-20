@@ -2,6 +2,7 @@ using Avalonia;
 using SmartBase.Core.Models;
 using SmartBase.Utils;
 using Avalonia.Controls;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using SmartBase.Database.Repositories;
 using System.Windows.Input;
@@ -22,6 +23,7 @@ public partial class ConstructorListView : UserControl
     private int _start, _end, _total;
     private int? _status, _date;
     private CancellationTokenSource? _request;
+    private object? _retry;   // назначенный повтор; снимается любым новым чтением
     private readonly Dictionary<int, (int Position, int Id)> _cursors = [];
 
     public ConstructorListView()
@@ -45,6 +47,7 @@ public partial class ConstructorListView : UserControl
     {
         _request?.Cancel();
         _request = null;
+        _retry = null;
         _repository = null;
         _collectionId = _start = _end = _total = 0;
         _status = _date = null;
@@ -67,9 +70,11 @@ public partial class ConstructorListView : UserControl
         _ = ReadWindowAsync(start, WindowSize);
     }
 
-    private async Task ReadWindowAsync(int start, int take, List<DbField>? fields = null, Vector? restore = null)
+    private async Task ReadWindowAsync(int start, int take, List<DbField>? fields = null, Vector? restore = null,
+                                       int attempt = 0)
     {
         if (_repository is not { } source) return;
+        _retry = null;
         var collection = _collectionId;
         using var request = new CancellationTokenSource();
         _request = request;
@@ -140,7 +145,20 @@ public partial class ConstructorListView : UserControl
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (Current()) DbErrors.HandleRead(ex, source.DbPath);
+            if (!Current()) return;
+            DbErrors.HandleRead(ex, source.DbPath);
+            // Короткий отказ (база занята чужой записью) не должен оставить список пустым:
+            // повторяем сами, как страницы таблицы, и только потом зовем человека.
+            if (attempt < 3 && ex is not PermissionDeniedException)
+            {
+                var ticket = _retry = new object();
+                DispatcherTimer.RunOnce(() =>
+                {
+                    if (ReferenceEquals(_retry, ticket)) _ = ReadWindowAsync(start, take, fields, restore, attempt + 1);
+                }, TimeSpan.FromMilliseconds(500 << attempt));
+            }
+            else if (Logging.Diag.Throttle("list-retry:" + source.DbPath, TimeSpan.FromMinutes(1)))
+                DbErrors.Notify?.Invoke("Не удалось прочитать список записей. Откройте коллекцию еще раз.");
         }
         finally { if (_request == request) _request = null; }
     }

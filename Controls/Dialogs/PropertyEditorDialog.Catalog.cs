@@ -34,7 +34,6 @@ public partial class PropertyEditorDialog
     {
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
             var data = await source.StructureReadAsync(reader =>
             {
                 reader.Permissions?.Demand(PermAction.ViewCollection, id);
@@ -43,7 +42,7 @@ public partial class PropertyEditorDialog
                 catalog.Collections[source] = reader.GetAllCollections();
                 catalog.Options[(source, id)] = ReadOptions(reader, id);
                 return catalog;
-            }, timeout.Token).WaitAsync(timeout.Token);
+            });
             if (!source.CanReadRelationCollection(id)) return null;
             var field = data.Fields.FirstOrDefault(f => f.Id == edit);
             if (field?.FieldType is "lookup" or "rollup" &&
@@ -55,8 +54,7 @@ public partial class PropertyEditorDialog
                 if (target is not null && !data.Options.ContainsKey((target, cfg.TargetCollectionId)))
                 {
                     var targetData = await target.StructureReadAsync(reader =>
-                        (Collections: reader.GetAllCollections(), Options: ReadOptions(reader, cfg.TargetCollectionId)),
-                        timeout.Token).WaitAsync(timeout.Token);
+                        (Collections: reader.GetAllCollections(), Options: ReadOptions(reader, cfg.TargetCollectionId)));
                     if (cfg.TargetDbId > 0 && !ReferenceEquals(target, RelationDbResolver.MountedRepoFor(cfg.TargetDbId))) return null;
                     data.Collections[target] = targetData.Collections;
                     data.Options[(target, cfg.TargetCollectionId)] = targetData.Options;

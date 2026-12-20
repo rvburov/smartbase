@@ -2,6 +2,7 @@
 using Avalonia.Threading;
 using SmartBase.Controls.Components;
 using SmartBase.Controls.Dialogs;
+using SmartBase.Controls.Widgets;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
@@ -182,9 +183,12 @@ public partial class ConstructorControllerView : UserControl
         _opening?.Cancel();
         using var request = _opening = new CancellationTokenSource();
         _repository = repository;
-        NavbarConstructor.SetTitle("Открываю…");
+        // Перечитывание открытой коллекции: на экране уже есть ее строки и название.
+        var reload = StillOn(repository, collectionId);
+        if (!reload) NavbarConstructor.SetTitle("Открываю…");
 
         CollectionOpenSnapshot? snapshot = null;
+        var denied = false;
         using (SmartBase.Logging.Diag.Measure("чтение коллекции", SmartBase.Logging.Diag.UiOpen,
                                               $"{SmartBase.Utils.DbErrors.Display(repository.DbPath)}, коллекция {collectionId}"))
         {
@@ -194,8 +198,15 @@ public partial class ConstructorControllerView : UserControl
             catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
+                denied = ex is PermissionDeniedException;
                 if (gen == _openGeneration && ReferenceEquals(_repository, repository))
+                {
                     DbErrors.HandleRead(ex, repository.DbPath);
+                    if (!denied && Logging.Diag.Throttle("collection-open:" + repository.DbPath, TimeSpan.FromSeconds(10)))
+                        DbErrors.Notify?.Invoke(reload
+                            ? "База занята или недоступна. Показаны прежние данные коллекции."
+                            : "Не удалось открыть коллекцию: база занята или недоступна. Откройте ее еще раз.");
+                }
             }
             finally { if (ReferenceEquals(request, _opening)) _opening = null; }
         }
@@ -203,7 +214,9 @@ public partial class ConstructorControllerView : UserControl
         if (gen != _openGeneration || !ReferenceEquals(_repository, repository)) return;
         if (snapshot is null)
         {
-            ClearView();
+            // Занятая база — не повод закрывать открытую коллекцию. Пропавшую закроет
+            // отключение базы (DetachDatabase), отозванный доступ убирает строки сразу.
+            if (!reload || denied) ClearView();
             return;
         }
         SelectCollection(collectionId, snapshot);
@@ -276,7 +289,8 @@ public partial class ConstructorControllerView : UserControl
     // без пересоздания списка и мелькания «Загрузка…» (ReloadRowsStructural). false — изменилась
     // ВИДИМОСТЬ записей (окно «Отображение»): набор фильтра по скрытым другой → нужен полный ReloadRows.
     // countDelta — на сколько изменилось число записей (своя операция его знает); null — неизвестно.
-    private void RefreshRows(bool structural = false, int? countDelta = null)
+    // counted — TableViewCtrl.CountVersion до записи: пока она шла в фоне, мог прийти новый счет.
+    private void RefreshRows(bool structural = false, int? countDelta = null, int? counted = null)
     {
         if (_currentCollectionId is null || _repository is null) return;
         Touch();
@@ -285,7 +299,7 @@ public partial class ConstructorControllerView : UserControl
         // отсюда убран; индикатор диапазона таблица обновит сама, когда разложит строки.
         if (TableViewCtrl.IsVisible)
         {
-            if (structural) TableViewCtrl.ReloadRowsStructural(countDelta);
+            if (structural) TableViewCtrl.ReloadRowsStructural(countDelta, counted);
             else            TableViewCtrl.ReloadRows();
         }
         else
@@ -395,12 +409,13 @@ public partial class ConstructorControllerView : UserControl
         // в одном кадре UI заставляла грид моргать при добавлении одной строки. Фоновый путь + await
         // (как у удаления/дубля нескольких) дает гриду чистый кадр → без мерцания.
         var source = _repository;
+        var counted = TableViewCtrl.CountVersion;
         DbRecord rec;
         try { rec = await Task.Run(() => source.AddRecordIsolated(newRecord, afterRecordId)); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(source, ex); return; }
         if (!StillOn(source, newRecord.CollectionId)) return;
 
-        RefreshRows(structural: true, countDelta: rec.Id.HasValue ? 1 : 0);
+        RefreshRows(structural: true, countDelta: rec.Id.HasValue ? 1 : 0, counted: counted);
         // CollectionsChanged НЕ зовем: новая пустая запись не меняет ни список коллекций/групп в
         // сайдбарах, ни события календаря (даты еще нет). Прежний кросс-БД рефреш на каждое создание
         // давал заметную задержку (~1 с) на мультибазе. Появится дата — ее правка обновит календарь сама.
@@ -466,10 +481,11 @@ public partial class ConstructorControllerView : UserControl
         var keepVertical = TableViewCtrl.IsVisible ? TableViewCtrl.CurrentVerticalOffset() : (double?)null;
 
         // Право могли отозвать, пока меню было открыто: DbErrors покажет причину окном.
+        var counted = TableViewCtrl.CountVersion;
         try { await Task.Run(() => repo.DeleteRecordsIsolated([recordId], new IntProgress(_ => { }))); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(repo, ex); return; }
         if (!StillOn(repo, collectionId)) return;
-        RefreshRows(structural: true, countDelta: -1);
+        RefreshRows(structural: true, countDelta: -1, counted: counted);
         TableViewCtrl.ClearRecordSelection();   // удаленная строка не должна оставаться «подсвеченной»
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
         RecordPageClosed?.Invoke(this, EventArgs.Empty);
@@ -518,6 +534,7 @@ public partial class ConstructorControllerView : UserControl
         // прежний цикл DeleteRecord с SaveChanges на каждую запись вешал UI на 1000+ строк. Индикатор
         // (RunBulkOp) появляется отложенно: мелкое удаление проходит без окна.
         var many = ids.Count > 1;
+        var counted = TableViewCtrl.CountVersion;
         var deleted = await RunBulkOp(many ? "Удаление записей" : "Удаление записи",
             (p, setPhase) =>
             {
@@ -530,7 +547,7 @@ public partial class ConstructorControllerView : UserControl
         if (!StillOn(repo, collectionId)) return;
         if (!deleted) { RefreshRows(structural: true); return; }
 
-        RefreshRows(structural: true, countDelta: -ids.Count);
+        RefreshRows(structural: true, countDelta: -ids.Count, counted: counted);
         TableViewCtrl.ClearRecordSelection();   // удаленные строки не должны оставаться «подсвеченными»
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
         RecordPageClosed?.Invoke(this, EventArgs.Empty);
@@ -553,6 +570,7 @@ public partial class ConstructorControllerView : UserControl
         var source = _repository;
         var colId = _currentCollectionId.Value;
         var newIds = new List<int>();
+        var counted = TableViewCtrl.CountVersion;
         if (!await RunBulkOp("Дублирование записей", (p, _) =>
         {
             if (ids.Count == 1)
@@ -563,7 +581,7 @@ public partial class ConstructorControllerView : UserControl
                 new IntProgress(done => p.Report((done, ids.Count))));
         }) || !StillOn(source, colId)) return;
 
-        RefreshRows(structural: true, countDelta: newIds.Count);
+        RefreshRows(structural: true, countDelta: newIds.Count, counted: counted);
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
 
         if (keepVertical is { } off && TableViewCtrl.IsVisible)
@@ -622,7 +640,7 @@ public partial class ConstructorControllerView : UserControl
                     res.CreateMissingFields, sourceLinkId, targetLinkId);
             });
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, repo.DbPath); return; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, repo.DbPath, reading: true); return; }
         if (!StillOn(repo, sourceCollectionId) || !ReferenceEquals(targetRepo, RepoFor(res.DbId))) return;
         if (dropped.Count > 0)
             warnings.Add($"• не перенесутся свойства: {NameList(dropped)}");
@@ -702,10 +720,11 @@ public partial class ConstructorControllerView : UserControl
 
         var source = _repository;
         var collection = _currentCollectionId;
+        var counted = TableViewCtrl.CountVersion;
         try { await Task.Run(() => source.DuplicateRecordIsolated(recordId)); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(source, ex); return; }
         if (!StillOn(source, collection)) return;
-        RefreshRows(structural: true, countDelta: 1);
+        RefreshRows(structural: true, countDelta: 1, counted: counted);
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
 
         if (keepVertical is { } off && TableViewCtrl.IsVisible)
@@ -836,7 +855,7 @@ public partial class ConstructorControllerView : UserControl
             Touch();
             await RefreshColumnsAsync(source, collection);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, source.DbPath, reading: true); }
     }
 
     // Окно «Отображение записей» — менеджер видимости/уровней/порядка строк. Список
@@ -849,19 +868,22 @@ public partial class ConstructorControllerView : UserControl
 
         // Id записей в порядке позиций (на больших коллекциях — миллионы; названия окно подгружает
         // само для видимых строк) грузим в ФОНЕ на отдельном подключении, чтобы открытие окна не
-        // подвешивало UI. Если загрузка дольше короткого мгновения — индикатор «Загрузка записей…».
+        // подвешивало UI. Если загрузка дольше короткого мгновения — говорим об этом: рабочая область
+        // остается живой, и без подсказки выбор пункта меню выглядел бы несработавшим.
         var colId = _currentCollectionId.Value;
         var source = _repository;
         var generation = _openGeneration;
         try
         {
-            var (records, saved) = await source.StructureReadAsync(r =>
-                (r.ReadRecordOrder(colId), r.GetRecordDisplay(colId)));
+            var load = source.StructureReadAsync(r => (r.ReadRecordOrder(colId), r.GetRecordDisplay(colId)));
+            if (await Task.WhenAny(load, Task.Delay(FieldOpDialogDelayMs)) != load)
+                AppNotifications.Info("Загружаю список для окна «Отображение записей»…");
+            var (records, saved) = await load;
             if (generation != _openGeneration || !StillOn(source, colId) || VisualRoot != win) return;
             var dlg = new RecordDisplayDialog(source, colId, records, saved);
             if (await dlg.ShowDialog<bool?>(win) == true && StillOn(source, colId)) RefreshRows();
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, source.DbPath, reading: true); }
 
     }
 
@@ -893,7 +915,7 @@ public partial class ConstructorControllerView : UserControl
             {
                 await source.StructureWriteAsync(r => r.SaveColumnOrder(collection, order));
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, source.DbPath); }
             if (!Current()) return;
         }
 
@@ -1063,7 +1085,7 @@ public partial class ConstructorControllerView : UserControl
             metadata = await source.StructureReadAsync(r =>
                 (r.GetFields(collection), r.HasTaskExecField(collection), r.HasCalendarDateField(collection)));
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); return; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, source.DbPath, reading: true); return; }
         if (!Current() || !source.CanReadRelationCollection(collection)) return;
         var fields = metadata.Fields;
         var allowed = fields.Where(f => !f.IsRequired && f.Id.HasValue).Select(f => f.Id!.Value).ToHashSet();

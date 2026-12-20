@@ -102,7 +102,7 @@ public partial class DisplayDialog : Window
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            if (!DbErrors.Handle(ex, _repository.DbPath)) DbErrors.HandleRead(ex, _repository.DbPath);
+            DbErrors.HandleAction(ex, _repository.DbPath);
         }
         finally { if (form is not null) form.IsEnabled = true; }
     }

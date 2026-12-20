@@ -122,6 +122,7 @@ public partial class TableView
             || cells.Count + titles.Count + links.Count > SyncWriteCells;
         bool Current() => ReferenceEquals(repository, _repository) && step.CollectionId == _collectionId;
 
+        var counted = CountVersion;
         var values = ConstructorRepository.CellBulkResult.Nothing;
         var edges  = ConstructorRepository.LinkBulkResult.Nothing;
         try
@@ -170,7 +171,7 @@ public partial class TableView
             }
             catch (Exception ex) when (DbErrors.Handle(ex, repository.DbPath)) { }
             if (removedFields > 0 && !await ReloadWrittenColumnsAsync(repository, step.CollectionId)) return;
-            if (removedRecords > 0) ReloadRowsStructural(-removedRecords);
+            if (removedRecords > 0) ReloadRowsStructural(-removedRecords, counted);
             if (removedRecords + removedFields > 0) TableStructureChanged?.Invoke(this, EventArgs.Empty);
         }
 

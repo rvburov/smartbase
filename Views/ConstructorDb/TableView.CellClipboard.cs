@@ -70,7 +70,7 @@ public partial class TableView
                 links = await source.RelationWorkAsync(reader => fields.ToDictionary(pair => pair.Key,
                     pair => LinksOf(reader, pair.Value, recordIds)));
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, source.DbPath); return false; }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, source.DbPath, reading: true); return false; }
             if (!Current()) return false;
         }
 
@@ -247,7 +247,7 @@ public partial class TableView
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         { AppNotifications.Error(ex.Message); return; }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, destination.DbPath); return; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, destination.DbPath, reading: true); return; }
         if (!SameSelection()) return;
 
         var values = text.Length == 0 && structured?.Cells.Any(c => c.Row == 0 && c.Column == 0) == true
@@ -265,9 +265,25 @@ public partial class TableView
         var growth = PasteGrowth.None;
         if (ConstructorSettings.PasteGrowsTable)
         {
-            if (await GrowForPasteAsync(values, range) is not { } grown || !SameSelection()) return;
+            if (await GrowForPasteAsync(values, range) is not { } grown) return;
             growth = grown;
         }
+
+        // Строки и столбцы уже заведены. Вставка, не дошедшая до записи, забирает их с собой: отмена о
+        // ней не знает, и пустое осталось бы в таблице.
+        if (!await PasteValuesAsync(destination, range, values, structured, growth))
+            await DropPasteGrowthAsync(destination, destinationCollection, growth);
+    }
+
+    // false — до записи не дошло. Выделение за время создания строк могло уйти на другую ячейку: блок
+    // все равно ложится туда, где нажали «Вставить».
+    private async Task<bool> PasteValuesAsync(ConstructorRepository destination, CellRange range,
+        IReadOnlyList<IReadOnlyList<string>> values, RelationClipboard? structured, PasteGrowth growth)
+    {
+        var collection = _collectionId;
+        bool SameTable() => ReferenceEquals(destination, _repository) && collection == _collectionId
+            && (!growth.IsEmpty || Equals(_cellRange, range)) && Can(PermAction.EditRecord);
+        if (!SameTable()) return false;
 
         // Вставка идет только по ВИДИМЫМ столбцам — тем же, что копируются: скрытый столбец места в
         // блоке не занимает (PlanInGrid), иначе скопированный блок ложился бы обратно со сдвигом на
@@ -277,24 +293,24 @@ public partial class TableView
         if (visible.Any(c => _colDefs[c].FieldType == "user"))
         {
             try { users = await destination.RelationWorkAsync(r => r.GetUserOptions()); }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, destination.DbPath); return; }
-            if (!SameSelection()) return;
+            catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, destination.DbPath, reading: true); return false; }
+            if (!SameTable()) return false;
         }
         var columns = visible.Select(c => PasteColumnOf(_colDefs[c], users, structured is not null)).ToList();
         var plan    = TablePastePlanner.PlanInGrid(values, range, visible, columns, VisibleRowCount);
 
-        if (TooManyCells(plan.Cells.Count)) return;
+        if (TooManyCells(plan.Cells.Count)) return false;
 
         // Подтверждение — только когда отменить вставку будет нельзя: остальное возвращается Ctrl+Z,
         // и вопрос на каждую вставку был бы рутиной, которую перестают читать.
         if (plan.Cells.Count > ConstructorRepository.UndoChangesLimit)
         {
-            if (VisualRoot is not Window win) return;
+            if (VisualRoot is not Window win) return false;
             var dlg = new ConfirmDialog(
                 $"Вставить {plan.Cells.Count:N0} {ValuesPlural(plan.Cells.Count)}? Отменить вставку будет нельзя: " +
                 "столько изменений не запоминается.",
                 confirmText: "Вставить");
-            if (await dlg.ShowDialog<bool>(win) != true || !SameSelection()) return;
+            if (await dlg.ShowDialog<bool>(win) != true || !SameTable()) return false;
         }
 
         var writes = new List<(TableRowVm Row, TableColumnDef Column, string Value)>();
@@ -305,7 +321,7 @@ public partial class TableView
             // Вставке нужны только id записей — значения полей не читаются.
             var top    = plan.Cells.Min(c => c.Row);
             var bottom = plan.Cells.Max(c => c.Row);
-            if (await RowsOfRangeAsync(top, bottom - top + 1, []) is not { } rows || !SameSelection()) return;
+            if (await RowsOfRangeAsync(top, bottom - top + 1, []) is not { } rows || !SameTable()) return false;
 
             var byPosition = new Dictionary<int, TableRowVm>(rows.Count);
             foreach (var row in rows) byPosition[row.RowNumber - 1] = row;
@@ -325,6 +341,24 @@ public partial class TableView
 
         var outcome = await WriteCellsAsync(writes, "Вставка", identities, growth);
         ReportPaste(outcome, plan.Skipped, growth);
+        return true;
+    }
+
+    // Убираются только нетронутые строки и столбцы: заполненное соседом остается.
+    private async Task DropPasteGrowthAsync(ConstructorRepository source, int collection, PasteGrowth growth)
+    {
+        if (growth.IsEmpty) return;
+        var counted = CountVersion;
+        try
+        {
+            var (records, fields) = await source.GridBatchWorkAsync(
+                r => r.RemoveUntouchedPasteGrowth(collection, growth.Records, growth.Fields));
+            if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
+            if (fields > 0 && !await ReloadWrittenColumnsAsync(source, collection)) return;
+            if (records > 0) ReloadRowsStructural(-records, counted);
+            if (records + fields > 0) TableStructureChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, source.DbPath); }
     }
 
     /// <summary>Что вставка завела под блок, не поместившийся в таблицу: id новых записей и свойств
@@ -366,24 +400,28 @@ public partial class TableView
         var collection = _collectionId;
         bool Current() => ReferenceEquals(source, _repository) && collection == _collectionId;
         List<int> records = [], fields = [];
+        var counted = CountVersion;
         try
         {
             if (needCols > 0 && Can(PermAction.CreateField))
                 fields = await source.GridBatchWorkAsync(r => r.AddPasteTextFields(collection, needCols));
-            if (!Current()) return null;
-            if (needRows > 0 && plain && Can(PermAction.CreateRecord))
+            if (Current() && needRows > 0 && plain && Can(PermAction.CreateRecord))
                 records = await source.GridBatchWorkAsync(r => r.AddEmptyRecords(collection, needRows));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            DbErrors.HandleRead(ex, source.DbPath);
-            if (Current() && fields.Count > 0) await ReloadWrittenColumnsAsync(source, collection);
+            DbErrors.HandleAction(ex, source.DbPath);
+            // Столбцы завелись, а строки уже нет: вставки не будет, и столбцам без нее делать нечего.
+            await DropPasteGrowthAsync(source, collection, new PasteGrowth(records, fields, rowsRefused));
             return null;
         }
 
-        if (!Current()) return null;
-        if (fields.Count > 0 && !await ReloadWrittenColumnsAsync(source, collection)) return null;
-        if (records.Count > 0) ReloadRowsStructural(records.Count);
+        if (!Current() || fields.Count > 0 && !await ReloadWrittenColumnsAsync(source, collection))
+        {
+            await DropPasteGrowthAsync(source, collection, new PasteGrowth(records, fields, rowsRefused));
+            return null;
+        }
+        if (records.Count > 0) ReloadRowsStructural(records.Count, counted);
         if (fields.Count + records.Count > 0) TableStructureChanged?.Invoke(this, EventArgs.Empty);
         return new PasteGrowth(records, fields, rowsRefused);
     }

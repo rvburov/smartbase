@@ -121,6 +121,8 @@ public sealed class NetworkIsolationTests
             Interlocked.Increment(ref starts);
             return finish.Task;
         }, TimeSpan.FromMilliseconds(100));
+        // Папка не отвечает: ждать дальше нечего.
+        DbHealthMonitor.ProbeOverride = path => path == slow.Path ? (false, true) : null;
         try
         {
             var jobs = Enumerable.Range(0, 8).Select(_ => Read()).ToList();
@@ -129,8 +131,46 @@ public sealed class NetworkIsolationTests
             Assert.Equal("данные", Assert.Single(results.OfType<string>()));
             Assert.Equal(3, starts);
         }
-        finally { finish.TrySetResult("поздний ответ"); }
+        finally { DbHealthMonitor.ProbeOverride = null; finish.TrySetResult("поздний ответ"); }
         Assert.Equal("поздний ответ", await Read());
+    }
+
+    // Медленный сетевой диск — не обрыв. Пока файл читается, раздел ждет его данных,
+    // а не показывает список без записей этой базы.
+    [Fact]
+    public async Task Slow_but_readable_database_keeps_its_place_in_the_section()
+    {
+        using var slow = new TempDatabase();
+        var finish = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = SectionRead.RunAsync(slow.Constructor, "медленная", () => finish.Task,
+                                        TimeSpan.FromMilliseconds(50));
+        await Task.Delay(400);
+        Assert.False(read.IsCompleted);
+        finish.SetResult("данные");
+        Assert.Equal("данные", await read.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    // Открытие большой коллекции и окна «Отображение записей»: предел относится к молчащей базе,
+    // а не ко времени чтения.
+    [Fact]
+    public async Task Slow_read_ends_only_when_the_file_stops_answering_or_the_reader_leaves()
+    {
+        using var db = new TempDatabase();
+        var step = TimeSpan.FromMilliseconds(50);
+        var answer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var alive = SlowRead.WaitAsync(answer.Task, db.Path, step);
+        using var leave = new CancellationTokenSource();
+        var left = SlowRead.WaitAsync(answer.Task, db.Path, step, leave.Token);
+        await Task.Delay(400);
+        Assert.False(alive.IsCompleted);
+        leave.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => left.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        DbHealthMonitor.ProbeOverride = path => path == db.Path ? (false, true) : null;
+        try { await Assert.ThrowsAsync<TimeoutException>(() => alive.WaitAsync(TimeSpan.FromSeconds(5))); }
+        finally { DbHealthMonitor.ProbeOverride = null; }
+        answer.SetResult(7);
+        Assert.Equal(7, await SlowRead.WaitAsync(answer.Task, db.Path, step));
     }
 
     [Fact]

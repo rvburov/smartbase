@@ -145,7 +145,13 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     private TableRowVm Track(TableRowVm row)
     {
         if (_sharedSchema is not null) row.SetSharedSchema(_collectionId, _sharedSchema);
-        row.Edited += (_, rid) => RecordEdited?.Invoke(this, rid);
+        row.Edited += (_, rid) =>
+        {
+            // Строку сейчас перечитывает фон, и его ответ снят до этой правки: без нового чтения он
+            // вернул бы на экран прежнее значение.
+            if (_recordRequests.ContainsKey(rid)) _ = RefreshRecordAsync(rid, row);
+            RecordEdited?.Invoke(this, rid);
+        };
         return row;
     }
 

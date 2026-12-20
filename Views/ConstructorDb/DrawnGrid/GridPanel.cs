@@ -69,6 +69,10 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     private CollectionOpenSnapshot?      _snapshot;
     private bool                         _hiddenRecords;
     private int?                         _exactCount;     // точное число записей, когда пришло из фона
+
+    /// <summary>Сколько раз точное число приходило из фона (см. <see cref="ReloadRowsStructural"/>).</summary>
+    internal int CountVersion { get; private set; }
+
     private VirtualRowList?              _rows;
     private List<TableColumnDef>         _defs        = [];
     private Dictionary<string, double>   _widths      = [];   // модель ручных ширин: ключ → DIP; пусто — стандарт
@@ -620,8 +624,10 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     /// <summary>Структурное обновление строк (создание, удаление, дубль) без пересоздания списка —
     /// теплый кеш, без заглушек; при отборе или сортировке — полная пересборка.
     /// <paramref name="countDelta"/> — на сколько изменилось число записей (известно вызывающему);
-    /// null — неизвестно (чужая правка): число остается прежним и уточняется фоновым счетом.</summary>
-    public void ReloadRowsStructural(int? countDelta = null)
+    /// null — неизвестно (чужая правка): число остается прежним и уточняется фоновым счетом.
+    /// <paramref name="counted"/> — <see cref="CountVersion"/> до записи: пришедший за это время счет
+    /// мог уже учесть ее, и поправка посчитала бы записи дважды — тогда число уточняется.</summary>
+    public void ReloadRowsStructural(int? countDelta = null, int? counted = null)
     {
         if (_repo is null) return;
         // Отбор или сортировка (список пересчитывается целиком) либо новый список еще считается в фоне.
@@ -631,7 +637,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
             return;
         }
         _countGeneration++;             // счет в полете считал прежний состав
-        var estimate = countDelta is null || _rows.CountIsEstimate;
+        var estimate = countDelta is null || _rows.CountIsEstimate || counted is { } version && version != CountVersion;
         _rows.RefreshStructural(_rows.DataCount + (countDelta ?? 0), estimate);
         _exactCount = estimate ? null : _rows.DataCount;
         if (estimate) RefineCount();
@@ -754,6 +760,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
             {
                 if (gen != _countGeneration || !ReferenceEquals(_repo, repo) || _collectionId != cid) return;
                 _exactCount = t.Result;
+                CountVersion++;
                 if (_rows is { CountIsEstimate: true } rows) rows.SetCount(t.Result);
                 UpdateNumWidth();
                 ApplyPendingOffset();
@@ -884,7 +891,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
             try { await source.StructureWriteAsync(r => save(r, collection)); }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                if (!DbErrors.Handle(ex, source.DbPath)) DbErrors.HandleRead(ex, source.DbPath);
+                DbErrors.HandleAction(ex, source.DbPath);
             }
         }
     }

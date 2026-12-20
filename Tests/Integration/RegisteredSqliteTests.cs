@@ -150,6 +150,80 @@ public sealed class RegisteredSqliteTests : IDisposable
         Assert.Equal("по этому пути другая база", reopened.TakeMountFailReason(copy.Id));
     }
 
+    // Прежние версии могли записать одной базе реестра два номера: файл по пути заменяли другим.
+    [Fact]
+    public void Two_old_numbers_of_one_entry_accept_the_file_and_then_pin_its_number()
+    {
+        using var registry = DatabaseRegistry.Open(_primary, _app);
+        var entry = registry.Add("общая", _path);
+        int own;
+        using (var created = DatabaseManager.Open(entry.Id, entry.Name, _path)) own = created.Constructor.MountedBaseId;
+        registry.Set(RelationDbResolver.KnownBasesKey, FormattableString.Invariant($"{entry.Id}:{own ^ 1};{entry.Id}:{own}"));
+        using (var ws = Open(registry))
+        {
+            Assert.Equal(own, Assert.IsType<DatabaseManager>(ws.Mount(entry)).Constructor.MountedBaseId);
+            RelationDbResolver.Configure(ws, mountedOnly: true);
+            try { RelationDbResolver.SaveKnownBases(); }
+            finally { RelationDbResolver.Configure(null); }
+        }
+        File.Move(_path, _path + ".original");
+        using (DatabaseManager.Open(99, "другая", _path)) { }
+        using var reopened = Open(registry);
+        Assert.Null(reopened.Mount(entry));
+        Assert.Equal("по этому пути другая база", reopened.TakeMountFailReason(entry.Id));
+    }
+
+    [Fact]
+    public void Failed_creation_frees_the_name_for_the_next_attempt()
+    {
+        // Папка на месте журнала: SQLite открывает файл, но первая же запись схемы невозможна.
+        var journal = Directory.CreateDirectory(_path + "-journal");
+        Assert.ThrowsAny<Exception>(() => DatabaseManager.CreateSqliteFile(_path));
+        Assert.False(File.Exists(_path));
+        journal.Delete();
+        DatabaseManager.CreateSqliteFile(_path);
+        using var created = DatabaseManager.Open(7, "новая", _path);
+        Assert.True(RelationDbResolver.IsLinkId(created.Constructor.MountedBaseId));
+    }
+
+    // Сосед занял файл между отметкой пользователя и записью номера. Подключенная без номера общая
+    // база отклоняла бы каждую правку до перезапуска — вместо этого подключение повторяется.
+    [Fact]
+    public void Shared_file_busy_while_its_number_is_saved_is_connected_again()
+    {
+        NetworkPath.ForceNetwork(_path);
+        using var registry = DatabaseRegistry.Open(_primary, _app);
+        using var ws = Open(registry);
+        var entry = registry.Add("общая", _path);
+        using (var created = DatabaseManager.Open(entry.Id, entry.Name, _path))
+            created.Context.Database.ExecuteSqlRaw(
+                "DELETE FROM db_meta WHERE Key='relation.base'; UPDATE db_users SET DisplayName='прежнее имя'");
+        using (var neighbour = SqliteGate.NewConnection($"Data Source={_path};Pooling=False"))
+        {
+            neighbour.Open();
+            using var command = neighbour.CreateCommand();
+            command.CommandText = "BEGIN IMMEDIATE";
+            var taken = false;
+            // Смена имени идет в журнал, и ее коммит виден отсюда: самое время занять файл.
+            void Take(string path, IReadOnlyList<ChangeBus.Change> _)
+            {
+                if (taken || path != _path) return;
+                taken = true;
+                command.ExecuteNonQuery();
+            }
+            ChangeBus.Committed += Take;
+            try
+            {
+                var refused = Assert.ThrowsAny<Exception>(() =>
+                    DatabaseManager.OpenRegisteredSqlite(entry.Id, entry.Name, _path, 0, null).Dispose());
+                Assert.True(taken && DbHealthMonitor.IsBusyError(refused), refused.ToString());
+            }
+            finally { ChangeBus.Committed -= Take; }
+        }
+        var manager = Assert.IsType<DatabaseManager>(ws.Mount(entry));
+        Assert.True(RelationDbResolver.IsLinkId(manager.Constructor.MountedBaseId));
+    }
+
     [Fact]
     public void Closed_workspace_will_not_remount_a_database()
     {

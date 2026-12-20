@@ -66,4 +66,45 @@ public sealed class SharedCellEditTests
         Assert.Throws<DbUpdateConcurrencyException>(() => repo.SaveSharedCell(rid, null, "после", "другой файл"));
         Assert.Equal("после", repo.GetRecord(rid, refresh: true)!.Title);
     }
+
+    // Панель записи сохраняет ввод на каждую букву. Каждая запись в общую базу идет на своем
+    // подключении, но в журнале остается одна строка: от исходного значения к последнему.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Letters_typed_in_a_shared_base_stay_one_change_log_row(bool title)
+    {
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        var cid = SampleData.AddCollection(repo).Id!.Value;
+        var rid = SampleData.AddRecord(repo, cid, "до").Id!.Value;
+        int? field = title ? null : SampleData.AddField(repo, cid, "Текст", "text").Id!.Value;
+        if (field is int fid) repo.SetFieldValue(rid, fid, "до");
+        repo.ForgetEditMerges();
+        List<string?> Details()
+        {
+            using var ctx = new AppDbContext(db.Path);
+            return ctx.ChangeLog.AsNoTracking().OrderBy(c => c.Id).Select(c => c.Detail).ToList();
+        }
+        var before = Details();
+
+        repo.SaveSharedCell(rid, field, "до", "п");
+        repo.SaveSharedCell(rid, field, "п", "по");
+        repo.SaveSharedCell(rid, field, "по", "после");
+        var detail = Assert.Single(Details().Skip(before.Count))!;
+        Assert.Contains("до", detail);
+        Assert.Contains("после", detail);
+
+        // Вернули исходное значение: события не было.
+        repo.SaveSharedCell(rid, field, "после", "до");
+        Assert.Equal(before, Details());
+
+        // Строку журнала успели удалить (очистка журнала): правка пишет новую, а не падает.
+        repo.SaveSharedCell(rid, field, "до", "раз");
+        using (var ctx = new AppDbContext(db.Path)) ctx.ChangeLog.ExecuteDelete();
+        repo.SaveSharedCell(rid, field, "раз", "два");
+        var fresh = Assert.Single(Details())!;
+        Assert.Contains("раз", fresh);
+        Assert.Contains("два", fresh);
+    }
 }

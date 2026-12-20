@@ -137,6 +137,30 @@ public static class DbErrors
                 Log.Warning(ex, "Чтение уперлось в занятую базу: {Path:l}", Display(dbPath));
             ReportBusy?.Invoke(dbPath);
         }
+        else if (ex is not (OperationCanceledException or Core.Models.PermissionDeniedException)
+                 && Diag.Throttle("read-failed:" + ex.GetType().Name + dbPath, ReadLogPeriod))
+        {
+            // Незнакомая ошибка вид не роняет, но в журнале остается: иначе сбой был бы не виден никому.
+            Log.Error(ex, "Сбой чтения базы: {Path:l}", Display(dbPath));
+        }
+    }
+
+    /// <summary>Действие человека не выполнено, и пробрасывать ошибку некуда (async void, окно уже
+    /// ждет ответа). В отличие от <see cref="Handle"/> незнакомое исключение тоже гасится, но не
+    /// молча: человек видит отказ, в журнале остается причина.</summary>
+    /// <param name="reading">Отказало чтение, нужное действию: менять базу еще не начинали.</param>
+    public static void HandleAction(Exception ex, string? dbPath, bool reading = false)
+    {
+        if (reading && ex is not Core.Models.PermissionDeniedException)
+        {
+            HandleRead(ex, dbPath);
+            Post("Не удалось прочитать базу — действие не выполнено, попробуйте еще раз.");
+        }
+        else if (!Handle(ex, dbPath))
+        {
+            Log.Error(ex, "Сбой записи в базу: {Path:l}", Display(dbPath));
+            Post("Не удалось сохранить изменение. Обновите данные и попробуйте еще раз.");
+        }
     }
 
     private static readonly TimeSpan ReadLogPeriod = TimeSpan.FromMinutes(1);

@@ -54,6 +54,7 @@ public partial class RecordPageView : UserControl
     private void NotifyRecordChanged()
     {
         if (_vm is null) return;
+        _edits++;
         Touch();
         RecordChanged?.Invoke(this, _vm.RecordId);
     }
@@ -354,8 +355,15 @@ public partial class RecordPageView : UserControl
         if (repo.NeedsRelationSnapshot)
         {
             var stamp = DataStamp;
+            var edits = _edits;
+            if (SharedCellEdits.Busy(repo)) { ReloadLater(); return; }
             var page = await ReadSharedAsync(repo, recordId);
-            if (DataStamp != stamp || !ReferenceEquals(_vm, previous) || SharedCellEdits.Busy(repo)
+            // Пока шло чтение, в панели набирали или открыли ту же запись заново со снимком постарше:
+            // прочитанное показывать нельзя. Перечитываем после паузы — иначе чужая правка, ради
+            // которой читали, так и не появилась бы.
+            if (StillShows(repo, recordId)
+                && (_edits != edits || !ReferenceEquals(_vm, previous) || SharedCellEdits.Busy(repo))) { ReloadLater(); return; }
+            if (DataStamp != stamp || !ReferenceEquals(_vm, previous)
                 || page?.Model is not { } snapshot || snapshot.CollectionId != collectionId
                 || !repo.CanReadRelationCollection(collectionId) || DeferReloadForList()) return;
             _vm = snapshot;
@@ -378,6 +386,20 @@ public partial class RecordPageView : UserControl
         // Возвращаем нижний блок на ту же цель (по id), если она еще есть; иначе — «Описание».
         // Текст не перечитываем, пока редактор в фокусе (не затереть набираемое).
         RestoreBottom();
+    }
+
+    // Счетчик правок в самой панели и отложенное перечитывание: ждет паузы в наборе.
+    private int  _edits;
+    private bool _reloadWaits;
+
+    private bool StillShows(ConstructorRepository repo, int recordId) =>
+        ReferenceEquals(_repo, repo) && _vm?.RecordId == recordId;
+
+    private void ReloadLater()
+    {
+        if (_reloadWaits) return;
+        _reloadWaits = true;
+        DispatcherTimer.RunOnce(() => { _reloadWaits = false; ReloadFromDb(); }, TimeSpan.FromSeconds(1));
     }
 
     public void Clear()
@@ -944,6 +966,7 @@ public partial class RecordPageView : UserControl
     private void ApplyTitleEdit(string text, TitleSource source)
     {
         if (_vm is null) return;
+        _edits++;
         ApplyFileSideEffects(_vm.SaveTitleInput(text));   // «Название» — источник авто-file: обновить файл-ячейки
         if (_repo?.UsesSharedCellQueue != true) NotifyRecordChanged();
 
@@ -1553,6 +1576,7 @@ public partial class RecordPageView : UserControl
     // строку точечно (RefreshRecordRow), а не перезагружалась целиком. Дешево: одна строка на месте.
     private void PersistProperty(PropertyRowVm row)
     {
+        _edits++;
         ApplyFileSideEffects(row.Persist());
         if (_repo?.UsesSharedCellQueue != true) NotifyRecordChanged();
         PropertiesHost.RefreshValues();

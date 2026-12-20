@@ -17,6 +17,9 @@ internal static class SharedCellEdits
     internal sealed record Recovery(object Session, string Path, int BaseId, string User, int Record,
         int? Field, int Collection, string? FieldType, string Expected, string Value)
     {
+        // Когда база отказала: после паузы новый ввод в ту же ячейку снова идет в базу. Спор о значении
+        // и отказ в правах повтором не лечатся (null): такой черновик ждет решения пользователя.
+        internal long? FailedAt { get; init; }
         internal string Address => $"{System.IO.Path.GetFileName(Path)} · запись {Record} · " +
             (Field is int id ? $"свойство {id}" : "Название");
         internal bool Matches(ConstructorRepository repo) =>
@@ -31,6 +34,8 @@ internal static class SharedCellEdits
     private static readonly List<Recovery> Failed = [];
     private static readonly Dictionary<string, Queue<Cell>> Queues = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> Slow = new(StringComparer.OrdinalIgnoreCase);
+    // Пока ячейка открыта, буквы после отказа копятся в черновике и не дергают пропавшую папку.
+    internal static TimeSpan RetryPause { get; set; } = TimeSpan.FromSeconds(5);
     internal static bool HasDrafts { get { lock (Sync) return Drafts.Count > 0 || Failed.Count > 0; } }
     internal static bool Busy(ConstructorRepository repo) { lock (Sync) return Queues.ContainsKey(repo.DbPath); }
     internal sealed record Update(ConstructorRepository Repo, int Record, int? Field, ConstructorRepository.CellReceipt Receipt);
@@ -102,7 +107,9 @@ internal static class SharedCellEdits
             if (Posted.Remove(cell, out var posted) && expected == posted.Draft.Input.Value)
                 expected = posted.Stored;
             // Пока та же ячейка открыта и человек продолжает печатать после отказа,
-            // обновляем черновик. Не открываем пропавшую папку на каждую букву.
+            // обновляем черновик. Не открываем пропавшую папку на каждую букву. После паузы
+            // новая правка идет в базу от последнего подтвержденного значения: короткий сбой
+            // не рвет подключение, и без этого ячейка молча перестала бы сохраняться.
             if (old is null && Failed.Count > 0)
             {
                 var index = Failed.FindLastIndex(r => r.Session == repo.EditSession && r.User == user
@@ -110,8 +117,15 @@ internal static class SharedCellEdits
                     && r.FieldType == fieldType && r.Value == expected);
                 if (index >= 0)
                 {
-                    Failed[index] = Failed[index] with { Value = value };
-                    return;
+                    var failed = Failed[index];
+                    if (failed.FailedAt is not { } at || Environment.TickCount64 - at < RetryPause.TotalMilliseconds)
+                    {
+                        Failed[index] = failed with { Value = value };
+                        return;
+                    }
+                    Failed.RemoveAt(index);
+                    expected = failed.Expected;
+                    Dispatcher.UIThread.Post(() => RecoveryChanged?.Invoke());
                 }
             }
             var input = new Recovery(repo.EditSession, path, repo.MountedBaseId, user, record, field,
@@ -160,7 +174,11 @@ internal static class SharedCellEdits
                 lock (Sync)
                 {
                     // За время ожидания в редакторе могли набрать продолжение.
-                    Failed.Add(Drafts[cell].Input);
+                    Failed.Add(Drafts[cell].Input with
+                    {
+                        FailedAt = error is DbUpdateConcurrencyException or PermissionDeniedException
+                            ? null : Environment.TickCount64,
+                    });
                     Drafts.Remove(cell);
                 }
                 ReportFailure(error, path);

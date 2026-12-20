@@ -2,8 +2,10 @@ using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Microsoft.EntityFrameworkCore;
 using SmartBase.Controls.Components;
 using SmartBase.Controls.Dialogs;
 using SmartBase.ViewModels.ConstructorDb;
@@ -255,6 +257,8 @@ internal static class RemovedLibraryMainWindowChecks
                     : "скрытие окна в трей не мешает регистрации созданной базы");
                 if (!close) owner.Close();
             }
+            CheckEditsDuringReads(window, workspace, directory, Expect);
+            CheckFailedReload(window, workspace, directory, Expect);
             CheckLostShare(window, workspace, directory, Expect);
             Console.WriteLine($"Главное окно: проверок {assertions}, расхождений 0.");
             return 0;
@@ -284,6 +288,258 @@ internal static class RemovedLibraryMainWindowChecks
             assertions++;
             if (!condition) throw new InvalidOperationException(message);
             Console.WriteLine("  OK: " + message);
+        }
+    }
+
+    // Правка, сделанная, пока фон перечитывает ту же строку или столбцы, не теряется. Рядом подключена
+    // общая база, поэтому и основная читает записи в фоне.
+    private static void CheckEditsDuringReads(MainWindow window, Workspace workspace, string directory, Action<bool, string> expect)
+    {
+        var path = Path.Combine(directory, "соседняя общая.db");
+        NetworkPath.ForceNetwork(path);
+        DatabaseManager.CreateSqliteFile(path);
+        var entry = workspace.Registry.Add("соседняя общая", path);
+        if (workspace.Mount(entry) is null) throw new InvalidOperationException("База не подключилась");
+        var repo = workspace.Default.Constructor;
+        var collection = repo.AddCollection(new DbCollection { Name = "Правки" }).Id!.Value;
+        var text = repo.AddField(new DbField { CollectionId = collection, Name = "Текст", FieldType = "text" }).Id!.Value;
+        var first = repo.AddRecord(new DbRecord { CollectionId = collection, Title = "Первая" }).Id!.Value;
+        var last = repo.AddRecord(new DbRecord { CollectionId = collection, Title = "Последняя" }).Id!.Value;
+        repo.SetFieldValue(first, text, "до правки");
+        var key = text.ToString();
+        var grows = ConstructorSettings.PasteGrowsTable;
+        try
+        {
+            Call(window, "ShowModule", "constructor");
+            Call(window, "SyncMountedToUi", false);
+            expect(repo.NeedsRelationSnapshot && !repo.UsesSharedCellQueue, "основная база читает записи в фоне");
+            var module = Required<ConstructorControllerView>(window, "ConstructorModule");
+            var table = Required<TableView>(module, "TableViewCtrl");
+            var grid = Required<SmartBase.Views.ConstructorDb.DrawnGrid.GridPanel>(table, "RecordsGrid");
+            void Open()
+            {
+                module.OpenFrom(repo, collection);
+                Wait(() => grid.Rows is { } rows && rows.FindCachedByRecordId(first) is not null);
+            }
+            Open();
+            var row = grid.Rows!.FindCachedByRecordId(first)!;
+            expect(row.GetRaw(text) == "до правки", "строка прочитана");
+
+            // Чтение строки уже закончилось, но его ответ еще ждет окно.
+            grid.Rows.RefreshRecord(first);
+            Thread.Sleep(700);
+            row[key] = "набрано в таблице";
+            Settle();
+            expect(row.GetRaw(text) == "набрано в таблице" && repo.GetFieldValues(first)[text] == "набрано в таблице",
+                "запоздалое чтение строки не вернуло прежнее значение");
+
+            var panel = Required<RecordPageView>(window, "RecordPanel");
+            PropertyRowVm Card() => ((Dictionary<int, PropertyRowVm>)Field(panel, "_rowsByField")!)[text];
+            typeof(MainWindow).GetField("_currentConstructorDbId", Private)!.SetValue(window, workspace.Default.DbId);
+            Call(window, "OpenRecordPanel", 0, first);
+            Wait(() => panel.IsVisible && panel.Shows(repo) && Card().Value == "набрано в таблице");
+            Settle();   // кнопка панели открывает запись второй раз
+            void Neighbour(string value, Action during, string message)
+            {
+                using (var context = new AppDbContext(repo.DbPath))
+                    context.Database.ExecuteSqlRaw("UPDATE db_field_values SET Value = {0} WHERE RecordId = {1} AND FieldId = {2}", value, first, text);
+                panel.ReloadFromDb();
+                during();
+                Wait(() => Card().Value == value);
+                expect(Card().Value == value, message);
+            }
+            Neighbour("сосед 1", () => Call(panel, "NotifyRecordChanged"), "своя правка во время чтения не отменила показ чужой насовсем");
+            var old = new RecordPageViewModel(repo, first, collection);
+            Neighbour("сосед 2", () => panel.Show(repo, first, collection, 0, old), "повторное открытие записи не оставило в панели старый снимок");
+            Call(window, "CloseRecordPanel");
+            Settle();
+
+            // Столбцы перечитаны, пока открыто окно фильтра: выбор в окне остается в силе.
+            var columns = (List<TableColumnDef>)Field(table, "_colDefs")!;
+            Call(table, "ShowFilterFlyout", table, columns.First(c => c.Key == key));
+            var flyout = table.LastOpenedFilter!;
+            T[] Parts<T>() where T : Control => ((Control)flyout.Content!).GetSelfAndLogicalDescendants().OfType<T>().ToArray();
+            Wait(() => Parts<CheckBox>().Any(c => c.IsChecked is not null && c.IsEnabled));
+            Settle();
+            var reload = table.ReloadWrittenColumnsAsync(repo, collection);
+            table.ReloadColumns();
+            Wait(() => reload.IsCompleted);
+            expect(reload.Result, "следующее перечитывание столбцов не превращает прежнее в отказ");
+            Parts<TextBox>().First(t => t.Watermark == "Поиск значений...").Text = "набрано";
+            Settle();
+            Parts<Button>().First(b => b.Content as string == "Готово")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            var filters = (Dictionary<string, HashSet<string>>)Field(table, "_filters")!;
+            expect(filters.ContainsKey(key), "«Готово» применяет отбор и после перечитывания столбцов");
+            filters.Clear();
+            Open();
+
+            // Запись удалена в фоне, и счет, взятый уже без нее, пришел раньше поправки.
+            Wait(() => grid.Rows is { CountIsEstimate: false });
+            var extra = repo.AddRecord(new DbRecord { CollectionId = collection, Title = "Лишняя" }).Id!.Value;
+            Open();
+            Wait(() => grid.Rows is { CountIsEstimate: false, DataCount: 3 });
+            var counted = table.CountVersion;
+            repo.DeleteRecordsIsolated([extra]);
+            table.ReloadRowsStructural();
+            Wait(() => table.CountVersion != counted);
+            table.ReloadRowsStructural(-1, counted);
+            Wait(() => grid.Rows is { CountIsEstimate: false });
+            expect(grid.Rows!.DataCount == 2, $"поправка не вычла удаленную запись второй раз: строк {grid.Rows.DataCount} из 2");
+
+            // Вставка завела строки, а выделение за это время ушло: значения ложатся на выбранное место.
+            ConstructorSettings.SetPasteGrowsTable(true);
+            if (!TopLevel.GetTopLevel(table)!.Clipboard!.SetTextAsync("1\n2\n3\n4").Wait(2000)) throw new TimeoutException("Буфер");
+            int Records() => repo.GetRecords(collection).Count;
+            void Paste(Action during)
+            {
+                var column = ((List<TableColumnDef>)Field(table, "_colDefs")!).FindIndex(c => c.Key == key);
+                Call(table, "SetCellSelection", new CellRange(1, column, 1, column));
+                EventHandler act = (_, _) => during();
+                table.TableStructureChanged += act;
+                try
+                {
+                    var paste = table.PasteCellsAsync();
+                    Wait(() => paste.IsCompleted);
+                    paste.GetAwaiter().GetResult();
+                }
+                finally { table.TableStructureChanged -= act; }
+                Settle();
+            }
+            Paste(() => Call(table, "SetCellSelection", new CellRange(0, 0, 0, 0)));
+            var pasted = repo.GetRecords(collection).Select(r => repo.GetFieldValues(r.Id!.Value).GetValueOrDefault(text)).ToArray();
+            expect(pasted is [_, "1", "2", "3", "4"], $"вставка закончена на выбранном месте: {string.Join(", ", pasted)}");
+
+            // Таблицу закрыли, пока вставка заводила строки: пустых строк за собой она не оставляет.
+            Open();
+            var before = Records();
+            if (!TopLevel.GetTopLevel(table)!.Clipboard!.SetTextAsync(string.Join('\n', Enumerable.Range(1, 9))).Wait(2000)) throw new TimeoutException("Буфер");
+            var most = 0;
+            Paste(() => { most = Math.Max(most, Records()); table.Clear(); });
+            expect(most > before && Records() == before, $"брошенная вставка убрала свои строки: было {before}, заводила до {most}, осталось {Records()}");
+            expect(repo.GetFieldValues(last)[text] == "1", "значения прежних строк не тронуты");
+        }
+        finally { ConstructorSettings.SetPasteGrowsTable(grows); }
+
+        // Отложенное перечитывание идет по таймеру окна, а таймеры работают только в цикле сообщений.
+        void Turn(int milliseconds)
+        {
+            using var turn = new CancellationTokenSource(milliseconds);
+            Dispatcher.UIThread.MainLoop(turn.Token);
+            Pump(window);
+        }
+        void Settle() => Turn(400);
+        void Wait(Func<bool> ready)
+        {
+            var until = Environment.TickCount64 + 15_000;
+            do Turn(20); while (!ready() && Environment.TickCount64 < until);
+        }
+    }
+
+    // Короткий отказ чтения при живой базе: открытая коллекция остается на экране.
+    private static void CheckFailedReload(MainWindow window, Workspace workspace, string directory, Action<bool, string> expect)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(directory, "занятая")).FullName;
+        var away = Path.Combine(directory, "занятая временно");
+        var path = Path.Combine(folder, "общая.db");
+        NetworkPath.ForceNetwork(path);
+        var notify = DbErrors.Notify;
+        var notes = new List<string>();
+        try
+        {
+            DatabaseManager.CreateSqliteFile(path);
+            var entry = workspace.Registry.Add("занятая", path);
+            var repo = (workspace.Mount(entry) ?? throw new InvalidOperationException("База не подключилась")).Constructor;
+            var collection = repo.AddCollection(new DbCollection { Name = "Открытая" }).Id!.Value;
+            var other = repo.AddCollection(new DbCollection { Name = "Соседняя" }).Id!.Value;
+            var record = repo.AddRecord(new DbRecord { CollectionId = collection, Title = "Запись" }).Id!.Value;
+            Call(window, "ShowModule", "constructor");
+            Call(window, "SyncMountedToUi", false);
+            var module = window.FindControl<ConstructorControllerView>("ConstructorModule")!;
+            bool Reading() => Field(module, "_opening") is not null;
+            module.OpenFrom(repo, collection);
+            Wait(() => module.CurrentCollectionId == collection && !Reading());
+            expect(module.CurrentCollectionId == collection, "коллекция общей базы открыта");
+
+            // Долгая загрузка окна «Отображение записей» видна. Без менеджера карточек сообщения копятся в списке.
+            var manager = typeof(AppNotifications).GetField("_manager", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var pending = (List<(NoticeBanner.BannerKind Kind, string Text)>)typeof(AppNotifications)
+                .GetField("_pending", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            var cards = manager.GetValue(null);
+            manager.SetValue(null, null);
+            using (var neighbour = SqliteGate.NewConnection($"Data Source={path};Pooling=False"))
+            {
+                neighbour.Open();
+                using var command = neighbour.CreateCommand();
+                command.CommandText = "BEGIN EXCLUSIVE";
+                command.ExecuteNonQuery();
+                Call(module, "OpenRecordDisplayDialog");
+                Wait(() => pending.Any(p => p.Text.Contains("Отображение записей")));
+                expect(pending.Any(p => p.Text.Contains("Отображение записей")), "о долгой загрузке окна сказано");
+                command.CommandText = "ROLLBACK";
+                command.ExecuteNonQuery();
+            }
+            manager.SetValue(null, cards);
+            pending.Clear();
+            Wait(() => window.OwnedWindows.OfType<RecordDisplayDialog>().Any());
+            var display = window.OwnedWindows.OfType<RecordDisplayDialog>().SingleOrDefault();
+            expect(display is not null, "окно «Отображение записей» открылось после ожидания");
+            display!.Close();
+            Pump(window);
+
+            DbErrors.Notify = notes.Add;
+            DbHealthMonitor.ProbeOverride = target => target == path ? (true, true) : null;
+            Directory.Move(folder, away);
+            module.Refresh();
+            Wait(() => !Reading());
+            expect(module.CurrentCollectionId == collection && Required<TableView>(module, "TableViewCtrl").IsVisible,
+                "неудачное перечитывание не закрыло открытую коллекцию");
+            expect(notes.Any(n => n.Contains("прежние данные")), "о прежних данных на экране сказано");
+
+            // Выбранное действие не выполнено: человек обязан об этом узнать.
+            void Refused(string text, string message, Action act)
+            {
+                notes.Clear();
+                act();
+                Wait(() => notes.Any(n => n.Contains(text)));
+                expect(notes.Any(n => n.Contains(text)), message);
+            }
+            var table = Required<TableView>(module, "TableViewCtrl");
+            Refused("действие не выполнено", "отказ открыть окно «Отображение записей» виден",
+                () => Call(module, "OpenRecordDisplayDialog"));
+            Refused("изменение не сохранено", "отказ вставки, которой нужны новые строки, виден",
+                () => Call(table, "GrowForPasteAsync", new string[][] { ["1"], ["2"], ["3"] }, new CellRange(0, 1, 0, 1)));
+            Refused("изменение не сохранено", "отказ сдвинуть запись виден", () => Call(table, "MoveRecord", record, true));
+            Refused("Не удалось сохранить", "незнакомая ошибка записи видна",
+                () => DbErrors.HandleAction(new InvalidOperationException("проверка"), path));
+
+            module.OpenFrom(repo, other);
+            Wait(() => !Reading());
+            expect(module.CurrentCollectionId is null, "коллекция, которую не прочитали, не открыта");
+            Directory.Move(away, folder);
+            module.OpenFrom(repo, other);
+            Wait(() => module.CurrentCollectionId == other && !Reading());
+            expect(module.CurrentCollectionId == other, "после возврата чтения коллекция открывается");
+        }
+        finally
+        {
+            DbHealthMonitor.ProbeOverride = null;
+            DbErrors.Notify = notify;
+            NetworkPath.Forget(path);
+        }
+
+        void Wait(Func<bool> ready)
+        {
+            var until = Environment.TickCount64 + 15_000;
+            do
+            {
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                Thread.Sleep(10);
+            }
+            while (!ready() && Environment.TickCount64 < until);
+            Pump(window);
         }
     }
 
@@ -364,7 +620,7 @@ internal static class RemovedLibraryMainWindowChecks
         method.Invoke(owner, arguments);
     }
 
-    private static T Required<T>(Window window, string name) where T : Control =>
+    private static T Required<T>(Control window, string name) where T : Control =>
         window.FindControl<T>(name) ?? throw new InvalidOperationException($"Не найден контрол {name}.");
 
     private static void Pump(Window window)
