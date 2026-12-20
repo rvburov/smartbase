@@ -81,6 +81,32 @@ internal static class ProfileAvailabilityChecks
                 "история изменений открывается");
             Expect(!window.OwnedWindows.Any(), "при обходе разделов не появилось окно входа");
 
+            // Имя сменили, пока в базу пишет сосед: раздел дозаписывает его сам, без переподключения.
+            profile.ShowCategory("general");
+            Pump();
+            using (var neighbour = SqliteGate.NewConnection($"Data Source={path};Pooling=False"))
+            {
+                neighbour.Open();
+                using var command = neighbour.CreateCommand();
+                command.CommandText = "BEGIN IMMEDIATE";
+                command.ExecuteNonQuery();
+                var busy = false;
+                var report = DbErrors.ReportBusy;
+                DbErrors.ReportBusy = _ => busy = true;
+                try
+                {
+                    profile.FindControl<TextBox>("LastNameBox")!.Text = "Занятая";
+                    profile.ShowCategory("history");
+                    Wait(() => busy, "занятая база не отказала в записи имени", 30);
+                }
+                finally { DbErrors.ReportBusy = report; }
+                Expect(NameInBase() != "Занятая", "занятая база имя пока не приняла");
+                command.CommandText = "ROLLBACK";
+                command.ExecuteNonQuery();
+            }
+            Wait(() => NameInBase() == "Занятая", "имя не дошло до освободившейся базы", 30);
+            Expect(NameInBase() == "Занятая", "новое имя записано в освободившуюся базу без переподключения");
+
             Console.WriteLine($"Разделы профиля: проверок {checks}, провалов {failed}.");
             return failed == 0 ? 0 : 2;
         }
@@ -94,6 +120,12 @@ internal static class ProfileAvailabilityChecks
             window?.Close();
         }
 
+        string NameInBase()
+        {
+            using var context = new AppDbContext(path);
+            return context.DbUsers.Single(user => user.UserKey == CurrentUser.Key).DisplayName;
+        }
+
         void Expect(bool condition, string description)
         {
             checks++;
@@ -104,10 +136,10 @@ internal static class ProfileAvailabilityChecks
 
     private static void Pump() => Dispatcher.UIThread.RunJobs();
 
-    private static void Wait(Func<bool> condition, string failure)
+    private static void Wait(Func<bool> condition, string failure, int seconds = 10)
     {
         var clock = Stopwatch.StartNew();
-        while (!condition() && clock.Elapsed < TimeSpan.FromSeconds(10))
+        while (!condition() && clock.Elapsed < TimeSpan.FromSeconds(seconds))
         {
             using var timeout = new CancellationTokenSource(20);
             Dispatcher.UIThread.MainLoop(timeout.Token);

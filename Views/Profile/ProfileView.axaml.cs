@@ -154,24 +154,10 @@ public partial class ProfileView : UserControl
         if (_workspace is null) return;
         if (_lastDisplayName == CurrentUser.DisplayName) return;
         _lastDisplayName = CurrentUser.DisplayName;
-        foreach (var db in _workspace.Mounted)
-            _ = SyncDisplayNameAsync(db);
+        _ = ProfileNameSync.RunAsync(_workspace);
     }
 
     private string _lastDisplayName = CurrentUser.DisplayName;
-
-    private async Task SyncDisplayNameAsync(DatabaseManager db)
-    {
-        try
-        {
-            await db.Permissions.RunIsolatedAsync(db.Constructor.MountedBaseId,
-                p => { p.SyncDisplayName(); return true; }, write: true);
-        }
-        catch (Exception error) when (error is not OutOfMemoryException)
-        {
-            if (ReferenceEquals(_workspace?.Get(db.DbId), db)) DbErrors.HandleRead(error, db.Path);
-        }
-    }
 
     // ── Панель администратора ─────────────────────────────────────────────────
 

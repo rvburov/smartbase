@@ -259,6 +259,7 @@ internal static class RemovedLibraryMainWindowChecks
             }
             CheckEditsDuringReads(window, workspace, directory, Expect);
             CheckFailedReload(window, workspace, directory, Expect);
+            CheckRowsRetry(window, workspace, directory, Expect);
             CheckLostShare(window, workspace, directory, Expect);
             Console.WriteLine($"Главное окно: проверок {assertions}, расхождений 0.");
             return 0;
@@ -540,6 +541,103 @@ internal static class RemovedLibraryMainWindowChecks
             }
             while (!ready() && Environment.TickCount64 < until);
             Pump(window);
+        }
+    }
+
+    // Строки таблицы не перечитались при живой базе: повтор приходит сам, без нового обновления, и не
+    // обрывает набор в ячейке.
+    private static void CheckRowsRetry(MainWindow window, Workspace workspace, string directory, Action<bool, string> expect)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(directory, "повтор")).FullName;
+        var away = Path.Combine(directory, "повтор временно");
+        var path = Path.Combine(folder, "общая.db");
+        NetworkPath.ForceNetwork(path);
+        try
+        {
+            DatabaseManager.CreateSqliteFile(path);
+            var entry = workspace.Registry.Add("повтор", path);
+            var repo = (workspace.Mount(entry) ?? throw new InvalidOperationException("База не подключилась")).Constructor;
+            var collection = repo.AddCollection(new DbCollection { Name = "Повтор" }).Id!.Value;
+            var text = repo.AddField(new DbField { CollectionId = collection, Name = "Текст", FieldType = "text" }).Id!.Value;
+            var ids = new[] { "Первая", "Вторая", "Третья" }.Select(title =>
+                repo.AddRecord(new DbRecord { CollectionId = collection, Title = title }).Id!.Value).ToArray();
+            foreach (var id in ids) repo.SetFieldValue(id, text, id == ids[0] ? "да" : "нет");
+            Call(window, "ShowModule", "constructor");
+            Call(window, "SyncMountedToUi", false);
+            var module = Required<ConstructorControllerView>(window, "ConstructorModule");
+            var table = Required<TableView>(module, "TableViewCtrl");
+            var grid = Required<SmartBase.Views.ConstructorDb.DrawnGrid.GridPanel>(table, "RecordsGrid");
+            module.OpenFrom(repo, collection);
+            bool Loaded() => grid.Rows?.TryGetCached(0) is { IsLoading: false };
+            Wait(() => module.CurrentCollectionId == collection && grid.DataRowCount == 3 && Loaded());
+            Turn(1000);   // события о заведенных записях обновляют таблицу еще раз
+            Wait(Loaded);
+            expect(grid.DataRowCount == 3 && Loaded(), "коллекция для повтора открыта");
+
+            // Сосед скрыл и раскрасил запись; события об этом нет, узнать можно только чтением.
+            Neighbour($"INSERT INTO record_display (CollectionId, RecordId, Visible, Level) VALUES ({collection}, {ids[1]}, 0, 1)");
+            DbHealthMonitor.ProbeOverride = target => target == path ? (true, true) : null;
+            Directory.Move(folder, away);
+            table.ReloadRows();
+            Wait(() => Field(grid, "_rowsRetry") is not null);
+            expect(grid.DataRowCount == 3, "после отказа чтения на экране прежние строки");
+            Turn(1200);
+            expect((int)Field(grid, "_rowsAttempt")! > 1 && grid.DataRowCount == 3, "повтор при том же отказе продолжается");
+
+            var column = grid.Columns.ToList().FindIndex(c => c.Key == text.ToString());
+            typeof(TableView).GetMethod("BeginEdit", Private)!.Invoke(table, [0, column, false]);
+            expect(table.IsCellEditing, "правка ячейки открыта");
+            Directory.Move(away, folder);
+            Wait(() => Field(grid, "_hiddenRecords") is true);
+            Turn(500);
+            expect(table.IsCellEditing && grid.DataRowCount == 3, "повтор не оборвал набор в ячейке");
+            Call(table, "CancelEdit", false);
+            Wait(() => grid.DataRowCount == 2);
+            expect(grid.DataRowCount == 2 && Field(grid, "_rowsRetry") is null && (int)Field(grid, "_rowsAttempt")! == 0,
+                "строки обновились сами после возврата чтения");
+
+            // Отбор выбран, а список под него не прочитан: воронка уже горит, строки догоняют ее сами.
+            Directory.Move(folder, away);
+            grid.SetQuery(new Dictionary<string, HashSet<string>> { [text.ToString()] = ["да"] }, null, true);
+            Wait(() => Field(grid, "_rowsRetry") is not null);
+            expect(grid.DataRowCount == 2, "при отказе отбора строки прежние");
+            Directory.Move(away, folder);
+            Wait(() => grid.DataRowCount == 1);
+            expect(grid.DataRowCount == 1, "отбор применился сам после возврата чтения");
+
+            // Закрытая таблица ничего не ждет.
+            Directory.Move(folder, away);
+            table.ReloadRows();
+            Wait(() => Field(grid, "_rowsRetry") is not null);
+            table.Clear();
+            expect(Field(grid, "_rowsRetry") is null, "закрытие таблицы снимает повтор");
+            Directory.Move(away, folder);
+        }
+        finally
+        {
+            DbHealthMonitor.ProbeOverride = null;
+            NetworkPath.Forget(path);
+        }
+
+        void Neighbour(string sql)
+        {
+            using var connection = SqliteGate.NewConnection($"Data Source={path};Pooling=False");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+        // Повтор идет по таймеру окна, а таймеры работают только в цикле сообщений.
+        void Turn(int milliseconds)
+        {
+            using var turn = new CancellationTokenSource(milliseconds);
+            Dispatcher.UIThread.MainLoop(turn.Token);
+            Pump(window);
+        }
+        void Wait(Func<bool> ready)
+        {
+            var until = Environment.TickCount64 + 20_000;
+            do Turn(20); while (!ready() && Environment.TickCount64 < until);
         }
     }
 

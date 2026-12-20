@@ -91,6 +91,7 @@ public partial class TableView
         RecordsGrid.RowsChanged   += (_, _) => { FollowEdit(); SyncSelection(); };
         RecordsGrid.RowsReplacing += (_, _) => ForgetCellEditing();   // набранное — в строку, пока она живая
         RecordsGrid.RecordEdited  += (_, rid) => RecordValueEdited?.Invoke(this, rid);
+        RecordsGrid.CanReplaceRows = CanRefreshDatePeriodQuery;
 
         // Escape в правке — отмена без записи. Всплытием, а не туннелем: раскрытый список закрывает
         // себя по Escape сам (и помечает клавишу), правка при этом остается.

@@ -9,6 +9,7 @@ using Avalonia.VisualTree;
 using SmartBase.Logging;
 using SmartBase.Controls.Behaviors;
 using SmartBase.Core.Models;
+using SmartBase.Database;
 using SmartBase.Database.Repositories;
 using SmartBase.Utils;
 using SmartBase.ViewModels.ConstructorDb;
@@ -93,6 +94,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     private double? _pendingOffsetY;
     private int?    _pendingScrollRecord;   // прокрутка к записи, заказанная, пока список считался в фоне
     private CancellationTokenSource? _rowSettings;
+    private object? _rowsRetry;             // ждет паузы перед повтором неудавшегося чтения строк
+    private int     _rowsAttempt;           // отказов чтения строк подряд
     private int _layoutGeneration;
     private int     _countGeneration;       // отбрасывает точный счет, пришедший к устаревшему открытию
     private TableViewportRange _lastRange = TableViewportRange.Empty;
@@ -152,6 +155,10 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     /// <summary>Список строк сейчас заменят новым (перезагрузка, отбор): последний момент, когда строки
     /// прежнего списка еще подписаны, — фасад записывает в них открытую правку.</summary>
     public event EventHandler? RowsReplacing;
+
+    /// <summary>Можно ли сейчас подменить список строк по своей инициативе: повтор чтения приходит,
+    /// когда человек его не ждет, и не должен прервать набор в ячейке или жест.</summary>
+    internal Func<bool>? CanReplaceRows { get; set; }
 
     /// <summary>Значение записи изменено правкой строки (ячейка, галочка, путь файла) — id записи.</summary>
     public event EventHandler<int>? RecordEdited;
@@ -262,6 +269,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     {
         _rowSettings?.Cancel();
         _rowSettings = null;
+        _rowsRetry = null;
+        _rowsAttempt = 0;
         ++_layoutGeneration;
         var (colResize, rowResize, _) = snapshot.UiSettings;
         var sameList = keepOffsets && _rows is not null && _repo == repo && _collectionId == collectionId;
@@ -306,6 +315,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     {
         _rowSettings?.Cancel();
         _rowSettings = null;
+        _rowsRetry = null;
+        _rowsAttempt = 0;
         ++_layoutGeneration;
         _query?.Cancel();  _query = null;
         _ranks?.Cancel();  _ranks = null;
@@ -529,9 +540,14 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         }
         catch (Exception ex)
         {
-            // База пропала или занята: строки остаются прежними, причина — в журнале и окне ошибки чтения.
+            // База пропала или занята: строки остаются прежними до повтора, причина — в журнале.
             DbErrors.HandleRead(ex, repo.DbPath);
-            Dispatcher.UIThread.Post(() => { if (ReferenceEquals(_query, cts)) _query = null; });
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!ReferenceEquals(_query, cts)) return;
+                _query = null;
+                RetryRows(ex, keepY);
+            });
             return;
         }
 
@@ -539,6 +555,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         {
             if (ct.IsCancellationRequested) return;
             if (ReferenceEquals(_query, cts)) _query = null;
+            if (_rowsRetry is null) _rowsAttempt = 0;
             AttachSource(source, keepX: true, keepY);
         }
         if (canReplaceRows is not null)
@@ -576,13 +593,33 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     /// новый список по текущему отбору и сортировке. Колонки и прокрутка не трогаются.</summary>
     public void ReloadRows()
     {
-        if (_repo is null || _snapshot is null) return;
-        _rowSettings?.Cancel();
-        var request = _rowSettings = new CancellationTokenSource();
-        QueryTask = ReloadRowSettingsAsync(_repo, _collectionId, request);
+        _rowsAttempt = 0;
+        ReadRows(keepY: true);
     }
 
-    private async Task ReloadRowSettingsAsync(ConstructorRepository repo, int collection, CancellationTokenSource request)
+    private void ReadRows(bool keepY)
+    {
+        if (_repo is null || _snapshot is null) return;
+        _rowsRetry = null;
+        _rowSettings?.Cancel();
+        var request = _rowSettings = new CancellationTokenSource();
+        QueryTask = ReloadRowSettingsAsync(_repo, _collectionId, keepY, request);
+    }
+
+    // Прочитать строки не удалось, на экране прежние. Другого повода перечитать их может не быть долго,
+    // поэтому повторяем сами: занятую или пропавшую базу ждем, пока открыта коллекция, незнакомую
+    // ошибку — три раза.
+    private void RetryRows(Exception error, bool keepY)
+    {
+        if (_repo is null || _rowsRetry is not null || error is PermissionDeniedException) return;
+        if (_rowsAttempt >= 3 && !DbHealthMonitor.IsBusyError(error) && !DbHealthMonitor.IsUnavailableError(error)) return;
+        var pause = TimeSpan.FromMilliseconds(Math.Min(500 << Math.Min(_rowsAttempt, 5), 15_000));
+        _rowsAttempt++;
+        var ticket = _rowsRetry = new object();
+        DispatcherTimer.RunOnce(() => { if (ReferenceEquals(_rowsRetry, ticket)) ReadRows(keepY); }, pause);
+    }
+
+    private async Task ReloadRowSettingsAsync(ConstructorRepository repo, int collection, bool keepY, CancellationTokenSource request)
     {
         var generation = _layoutGeneration;
         var manual = _manualRow;
@@ -599,10 +636,14 @@ public sealed class GridPanel : Avalonia.Controls.Grid
             _hiddenRecords = data.Hidden;
             if (generation == _layoutGeneration) _rowHeights = data.Heights;
             _rowStyles = data.Styles;
-            ApplyRowSettings(data.Display);
+            ApplyRowSettings(data.Display, keepY);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleRead(ex, repo.DbPath); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DbErrors.HandleRead(ex, repo.DbPath);
+            if (ReferenceEquals(_rowSettings, request)) RetryRows(ex, keepY);
+        }
         finally
         {
             if (ReferenceEquals(_rowSettings, request)) _rowSettings = null;
@@ -610,7 +651,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         }
     }
 
-    private void ApplyRowSettings(Dictionary<int, (bool Visible, int Level)> display)
+    private void ApplyRowSettings(Dictionary<int, (bool Visible, int Level)> display, bool keepY)
     {
         if (_snapshot is null) return;
         var lastKnown  = _exactCount ?? _snapshot.VisibleRecordCount;
@@ -618,7 +659,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         _snapshot      = _snapshot with { RecordDisplay = display, RowHeights = _rowHeights, RowStyles = _rowStyles,
                                           CountIsEstimate = true, RecordCount = lastKnown, VisibleRecordCount = lastKnown };
         RefineCount();
-        StartQuery(keepY: true);
+        StartQuery(keepY, _rowsAttempt > 0 ? CanReplaceRows : null);
     }
 
     /// <summary>Структурное обновление строк (создание, удаление, дубль) без пересоздания списка —
