@@ -31,7 +31,7 @@ const primaryScreens = [
 const screenCatalog = screens.screenCatalog || primaryScreens;
 const state = { key:'screen/constructor', scale:'fit', sidebar:true, modalReturn:null, edits:{}, restoring:false, rendering:false, viewDispose:null, modalDispose:null };
 
-function fields(root) { return [...root.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(element=>!['password','file'].includes(element.type)&&!element.matches('[data-secret],[data-control="FreeTextBox"],[data-sb-calendar-view],[data-navigation]')); }
+function fields(root) { return [...root.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(element=>!['password','file'].includes(element.type)&&!element.matches('[data-secret],[data-control="FreeTextBox"],[data-sb-calendar-view],[data-sb-collection-view],.sb-view-properties input,[data-navigation]')); }
 function fieldKey(element,index) { return element.id?'id:'+element.id:element.dataset.control?'control:'+element.dataset.control:element.name?'name:'+element.name:'index:'+index; }
 function remember() {
   if(state.restoring||state.rendering)return;

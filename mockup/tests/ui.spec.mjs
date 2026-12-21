@@ -473,6 +473,88 @@ test('панель записи открывается рядом с колле�
   await expect(title).toHaveValue('Название в панели записи');
 });
 
+test('вид коллекции переключает таблицу, список и карточки, у каждого вида свой экран', async ({ page }) => {
+  await go(page);
+  const view = () => stage(page).locator('[data-sb-collection-view]');
+  await expect(view().locator('option')).toHaveText(['Таблица', 'Список', 'Карточки']);
+  await view().selectOption('Список');
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-list');
+  await expect(stage(page).locator('.sb-constructor-list-row')).toHaveCount(7);
+  await expect(stage(page).locator('.sb-constructor-table')).toHaveCount(0);
+  await view().selectOption('Карточки');
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-cards');
+  const card = stage(page).locator('.sb-constructor-card').first();
+  await expect(stage(page).locator('.sb-constructor-card')).toHaveCount(7);
+  // По умолчанию на карточке название, статус и дата.
+  await expect(card.locator('.sb-card-title')).toHaveText('План первого этапа');
+  await expect(card.locator('[data-view-property]')).toHaveCount(2);
+  await expect(card.locator('[data-view-property="status"]')).toHaveText('В работе');
+  await expect(card.locator('[data-view-property="date"]')).toHaveText('03.12.2026');
+  // Запись открывается справа от карточек, «Скрыть страницу записи» возвращает к карточкам.
+  await card.click();
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-record');
+  await expect(stage(page).locator('.sb-record-pane')).toBeVisible();
+  await expect(stage(page).locator('.sb-constructor-card.sb-current-record .sb-card-title')).toHaveText('План первого этапа');
+  await stage(page).locator('[aria-label="Скрыть страницу записи"]').click();
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-cards');
+  // Экран таблицы показывает таблицу, даже если до этого выбирали другой вид.
+  await choose(page, 'screen/constructor');
+  await expect(stage(page).locator('.sb-constructor-table')).toBeVisible();
+  await expect(view()).toHaveValue('Таблица');
+});
+
+test('свойства списка и карточки выбираются в окне: не больше трех, у каждого вида свои', async ({ page }) => {
+  await go(page, 'screen/constructor-list');
+  const button = () => stage(page).locator('[data-sb-action="view-properties"]');
+  const menu = () => stage(page).locator('.sb-view-properties-menu');
+  const box = key => menu().locator(`[data-sb-view-property="${key}"]`);
+  const shown = item => item.locator('[data-view-property]').evaluateAll(cells => cells.map(cell => cell.dataset.viewProperty));
+  const row = () => stage(page).locator('.sb-constructor-list-row').first();
+  await expect(button()).toHaveAttribute('title', 'Свойства в списке');
+  expect(await shown(row())).toEqual(['status', 'date']);
+  await expect(menu()).toBeHidden();
+  await button().click();
+  await expect(menu()).toBeVisible();
+  await expect(button()).toHaveAttribute('aria-expanded', 'true');
+  await expect(menu().locator('[data-view-properties-count]')).toHaveText('2 из 3');
+  await expect(menu().locator('.sb-view-property-fixed input')).toBeChecked();
+  await expect(menu().locator('.sb-view-property-fixed input')).toBeDisabled();
+  await box('executor').check();
+  await expect(menu()).toBeVisible();
+  await expect(menu().locator('[data-view-properties-count]')).toHaveText('3 из 3');
+  expect(await shown(row())).toEqual(['status', 'date', 'executor']);
+  await expect(row().locator('[data-view-property="executor"]')).toContainText('Иванов А. С.');
+  // Предел набран: остальные свойства недоступны, пока одно не снять.
+  await expect(box('code')).toBeDisabled();
+  await expect(box('description')).toBeDisabled();
+  await box('status').uncheck();
+  await expect(box('code')).toBeEnabled();
+  await box('code').check();
+  // Порядок — как у столбцов таблицы, а не как выбирали.
+  expect(await shown(row())).toEqual(['code', 'date', 'executor']);
+  await expect(row().locator('[data-view-property="code"]')).toHaveText('ПР-024.01');
+  await page.keyboard.press('Escape');
+  await expect(menu()).toBeHidden();
+  await expect(button()).toBeFocused();
+  // У карточек свой выбор, список помнит свой.
+  await stage(page).locator('[data-sb-collection-view]').selectOption('Карточки');
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-cards');
+  await expect(button()).toHaveAttribute('title', 'Свойства на карточке');
+  expect(await shown(stage(page).locator('.sb-constructor-card').first())).toEqual(['status', 'date']);
+  await stage(page).locator('[data-sb-collection-view]').selectOption('Список');
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-list');
+  expect(await shown(row())).toEqual(['code', 'date', 'executor']);
+  // «Сбросить» возвращает статус и дату, щелчок мимо окна закрывает его.
+  await button().click();
+  await menu().locator('[data-sb-action="view-properties-reset"]').click();
+  expect(await shown(row())).toEqual(['status', 'date']);
+  await expect(box('code')).not.toBeChecked();
+  await expect(box('code')).toBeEnabled();
+  await stage(page).locator('.sb-screen-heading').click();
+  await expect(menu()).toBeHidden();
+  await expect(button()).toHaveAttribute('aria-expanded', 'false');
+});
+
 test('пустое название дает видимую ошибку, фокус и безопасный текстовый ввод', async ({ page }) => {
   await go(page, 'dialog/create-item'); await dialog(page).locator('[type="submit"]').click();
   await expect(dialog(page).locator('[data-error]')).toContainText('название коллекции');

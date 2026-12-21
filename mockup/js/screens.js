@@ -7,6 +7,7 @@ import { renderSettings, bindSettings } from './settings.js';
 const clone = value => JSON.parse(JSON.stringify(value));
 const state = {
   records: clone(seedRecords), selected: 1, collection: 'Рабочие материалы', collectionView: 'Таблица',
+  viewProperties: { 'Список': ['status', 'date'], 'Карточки': ['status', 'date'] },
   preview: false, hideEmpty: false, treeOpen: {constructor:true, calendar:false, tasks:false}, expandedAll: {constructor:false,calendar:false,tasks:false}, databaseOpen: true, sort: 0, enabledCollections: {calendar:true,tasks:true},
   calendarDate: new Date(2026, 11, 3), calendarSearch: '', calendarView: 'Месяц', calendarDiagramScale:0, calendarDiagramExpanded:false,
   taskSearch: '', taskFilter: 'Все задачи', taskView: 'Список', taskGroupOpen: true,
@@ -32,6 +33,8 @@ const selectedRecord = () => state.records.find(row => row.id === state.selected
 export const screenCatalog = [
   { id: 'constructor', title: 'Конструктор — таблица', source: 'Views/ConstructorDb/ConstructorControllerView.axaml', caller: 'Views/MainWindow.axaml.cs' },
   { id: 'constructor-record', title: 'Конструктор — страница записи', source: 'Views/ConstructorDb/RecordPageView.axaml', caller: 'Views/ConstructorDb/ConstructorControllerView.axaml.cs' },
+  { id: 'constructor-list', title: 'Конструктор — список', source: 'Views/ConstructorDb/ConstructorListView.axaml', caller: 'Views/ConstructorDb/ConstructorControllerView.axaml.cs', context: 'Выбор свойств строки есть только в макете: в программе список показывает название, статус и дату.' },
+  { id: 'constructor-cards', title: 'Конструктор — карточки', source: 'Views/ConstructorDb/ConstructorControllerView.axaml', caller: 'Views/ConstructorDb/ConstructorControllerView.axaml.cs', context: 'Вида «Карточки» в программе еще нет: макет задает его до переноса.' },
   { id: 'calendar', title: 'Календарь — месяц', source: 'Views/ConstructorDb/Calendar/MonthView.axaml', caller: 'Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs' },
   { id: 'calendar-week', title: 'Календарь — неделя', source: 'Views/ConstructorDb/Calendar/WeekView.axaml', caller: 'Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs' },
   ...calendarViews.filter(item=>!['month','week'].includes(item[0])).map(([id,title,file])=>({id:`calendar-${id}`,title:`Календарь — ${title.toLowerCase()}`,source:`Views/ConstructorDb/Calendar/${file}`,caller:'Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs'})),
@@ -66,7 +69,11 @@ function listSidebar(title, items, active, prefix, path) {
 }
 
 export function renderScreen(name) {
-  if (name.startsWith('constructor')) return renderConstructor(name === 'constructor-record');
+  if (name.startsWith('constructor')) {
+    // Экран каталога задает вид коллекции. Страница записи открывается поверх того вида, из которого ее позвали.
+    if (name !== 'constructor-record') state.collectionView = collectionViews.find(item => item[0] === name)?.[1] || 'Таблица';
+    return renderConstructor(name === 'constructor-record');
+  }
   if (name.startsWith('calendar')) return renderCalendar(calendarViews.find(item => item[0] === (name === 'calendar' ? 'month' : name.slice(9)))?.[1] || 'Месяц');
   if (name === 'tasks') return renderTasks();
   if (name.startsWith('settings')) {
@@ -81,7 +88,7 @@ export function renderScreen(name) {
   return '';
 }
 
-// Конструктор: таблица, список и правая страница записи — исходные три области.
+// Конструктор: таблица, список, карточки и правая страница записи.
 const tableColumns = [
   ['title', 'Название', 'IconFieldText'], ['code', 'Обозначение', 'IconFieldText'], ['status', 'Статус', 'IconFieldStatus'], ['count', 'Количество', 'IconFieldNumber'], ['date', 'Дата', 'IconCalendarDate'], ['files', 'Файлы', 'IconFieldFile'], ['executor', 'Исполнитель', 'IconUser'], ['assigner', 'Назначил', 'IconUser'], ['description', 'Описание', 'IconFieldText'],
 ];
@@ -91,11 +98,57 @@ function tableRows() {
 function renderTable() {
   return `<div class="sb-constructor-table-scroll" ${source('Controls/DrawnGrid/GridSurface.cs')}><table class="sb-constructor-table"><colgroup><col style="width:36px">${tableColumns.map(() => '<col style="width:160px">').join('')}</colgroup><thead><tr><th class="sb-number-cell">№</th>${tableColumns.map(([key, title, image], i) => `<th><button type="button" class="sb-column-heading ${i === 0 ? 'sb-primary-column' : ''}" ${act('column', `data-column="${key}"`)}>${icon(image, 16)}<span>${title}</span>${icon('IconChevronDown', 12)}</button></th>`).join('')}</tr></thead><tbody>${tableRows()}<tr class="sb-add-row"><td><button type="button" aria-label="Добавить запись" ${act('add-record')}>${icon('IconPlus', 16)}</button></td>${tableColumns.map(() => '<td></td>').join('')}</tr></tbody></table></div>`;
 }
+// Виды коллекции: экран каталога и пункт списка «Вид коллекции».
+const collectionViews = [['constructor', 'Таблица'], ['constructor-list', 'Список'], ['constructor-cards', 'Карточки']];
+const viewScreen = view => collectionViews.find(item => item[1] === view)?.[0] || 'constructor';
+// Список и карточки: название показано всегда, остальные свойства выбирает пользователь — не больше трех.
+const propertyLimit = 3;
+const defaultViewProperties = ['status', 'date'];
+const viewOptions = () => tableColumns.filter(([key]) => key !== 'title');
+const chosenProperties = () => state.viewProperties[state.collectionView] || [];
+// Порядок — как у столбцов таблицы, а не как выбирали.
+const shownProperties = () => viewOptions().filter(([key]) => chosenProperties().includes(key));
+const listWidths = { code: 96, status: 116, count: 72, date: 136, files: 88, executor: 176, assigner: 176, description: 240 };
+const statusTone = value => value === 'Выполнено' ? 'done' : value === 'В работе' ? 'active' : 'planned';
+const shortName = value => { const [last, ...rest] = String(value || '').trim().split(/\s+/).filter(Boolean); return last ? [last, ...rest.map(part => part[0] + '.')].join(' ') : ''; };
+const plural = (count, one, few, many) => { const tens = count % 100, units = count % 10; return tens > 10 && tens < 20 ? many : units === 1 ? one : units > 1 && units < 5 ? few : many; };
+const plainText = value => String(value || '').replace(/^\s*#.*$/gm, '').replace(/[*_`>|]+/g, ' ').replace(/^\s*(?:[-+]|\d+\.)\s+/gm, '').replace(/\s+/g, ' ').trim();
+// Значение свойства в строке списка и на карточке. Пустое значение — пустая ячейка.
+function viewValue(row, key) {
+  const value = row[key];
+  if (key === 'status') return value ? `<span class="sb-view-status sb-view-${statusTone(value)}">${esc(value)}</span>` : '';
+  // У двух свойств-пользователей одна иконка: различает их подпись в самой строке.
+  if (key === 'executor' || key === 'assigner') return value ? `<span class="sb-view-key">${key === 'executor' ? 'Исполнитель' : 'Назначил'}</span><span class="sb-view-text">${esc(shortName(value))}</span>` : '';
+  const text = key === 'date' ? [row.date, row.time].filter(Boolean).join(' ')
+    : key === 'files' ? (row.files.length ? `${row.files.length} ${plural(row.files.length, 'файл', 'файла', 'файлов')}` : '')
+    : key === 'description' ? plainText(value) : value;
+  return text ? `${icon(tableColumns.find(item => item[0] === key)[2], 14)}<span class="sb-view-text">${esc(text)}</span>` : '';
+}
 function renderList() {
-  return `<div class="sb-constructor-list" ${source('Views/ConstructorDb/ConstructorListView.axaml')}>${state.records.map(row => `<button class="sb-constructor-list-row" ${act('open-record', `data-id="${row.id}"`)}><span>${esc(row.title)}</span><span class="sb-list-stage">${esc(row.status)}</span><span class="sb-list-date">${row.date}</span></button>`).join('')}<button class="sb-constructor-list-add" ${act('add-record')}>${icon('IconPlus', 16)}</button></div>`;
+  const shown = shownProperties();
+  // Узкая панель (открыта страница записи) сначала сжимает название до 140, затем свойства до 64.
+  const columns = ['minmax(140px,1fr)', ...shown.map(([key]) => `minmax(64px,${listWidths[key]}px)`)].join(' ');
+  return `<div class="sb-constructor-list" style="--list-columns:${columns}" ${source('Views/ConstructorDb/ConstructorListView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-list-row ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-list-title">${esc(row.title)}</span>${shown.map(([key]) => `<span class="sb-view-cell" data-view-property="${key}">${viewValue(row, key)}</span>`).join('')}</button>`).join('')}<button type="button" class="sb-constructor-list-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
+}
+function renderCards() {
+  const shown = shownProperties();
+  const properties = row => shown.map(([key]) => { const value = viewValue(row, key); return value ? `<span class="sb-view-cell" data-view-property="${key}">${value}</span>` : ''; }).join('');
+  return `<div class="sb-constructor-cards" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
+}
+// Кнопка в навбаре списка и карточек: какие свойства показывать. Правка видна сразу.
+function renderPropertyPicker() {
+  const chosen = chosenProperties(), full = chosen.length >= propertyLimit;
+  const label = state.collectionView === 'Карточки' ? 'Свойства на карточке' : 'Свойства в списке';
+  const option = ([key, title, image]) => { const on = chosen.includes(key); return `<label class="sb-view-property"><input type="checkbox" data-sb-view-property="${key}" ${on ? 'checked' : ''} ${!on && full ? 'disabled' : ''}>${icon(image, 16)}<span>${title}</span></label>`; };
+  return `<span class="sb-view-properties"><button type="button" class="sb-nav-button" aria-label="${label}" title="${label}" aria-haspopup="dialog" aria-expanded="false" ${act('view-properties')}>${icon('IconSliders')}</button><div class="sb-view-properties-menu" role="dialog" aria-label="${label}" hidden><header class="sb-view-properties-head"><strong>${label}</strong><span data-view-properties-count>${chosen.length} из ${propertyLimit}</span></header><label class="sb-view-property sb-view-property-fixed"><input type="checkbox" checked disabled>${icon('IconFieldText', 16)}<span>Название</span><small>всегда</small></label>${viewOptions().map(option).join('')}<footer class="sb-view-properties-foot"><span>Можно выбрать до ${propertyLimit}</span><button type="button" class="sb-view-properties-reset" ${act('view-properties-reset')}>Сбросить</button></footer></div></span>`;
+}
+function renderCollectionBody() {
+  return state.collectionView === 'Список' ? renderList() : state.collectionView === 'Карточки' ? renderCards() : renderTable();
 }
 function renderConstructor(open) {
-  return `<section class="sb-screen sb-constructor-screen ${open ? 'sb-record-open' : ''}" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}><div class="sb-collection-pane">${navbar(state.collection, select('Вид коллекции', ['Таблица', 'Список'], state.collectionView, 'data-sb-collection-view', 130) + smallButton(open ? 'IconArrowRightToLine' : 'IconArrowLeftFromLine', open ? 'Скрыть страницу записи' : 'Показать страницу записи', `data-view="${open ? 'constructor' : 'constructor-record'}"`), source('Controls/Components/Navbar/NavbarConstructor.axaml'), 'data-sb-title="collection" tabindex="0"')}<div class="sb-collection-content">${state.collectionView === 'Список' ? renderList() : renderTable()}</div><footer class="sb-constructor-footer" ${source('Controls/Components/Footer/FooterConstructor.axaml')}><div class="sb-pager">${smallButton('IconChevronsLeft', 'Первая страница', 'disabled')}${smallButton('IconChevronLeft', 'Предыдущая страница', 'disabled')}<span>1 – ${state.records.length} из ${state.records.length}</span>${smallButton('IconChevronRight', 'Следующая страница', 'disabled')}${smallButton('IconChevronsRight', 'Последняя страница', 'disabled')}</div></footer></div>${open ? renderRecordPane() : ''}</section>`;
+  const view = state.collectionView;
+  const actions = select('Вид коллекции', collectionViews.map(item => item[1]), view, 'data-sb-collection-view', 130) + (view === 'Таблица' ? '' : renderPropertyPicker()) + smallButton(open ? 'IconArrowRightToLine' : 'IconArrowLeftFromLine', open ? 'Скрыть страницу записи' : 'Показать страницу записи', `data-view="${open ? viewScreen(view) : 'constructor-record'}"`);
+  return `<section class="sb-screen sb-constructor-screen ${open ? 'sb-record-open' : ''}" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}><div class="sb-collection-pane">${navbar(state.collection, actions, source('Controls/Components/Navbar/NavbarConstructor.axaml'), 'data-sb-title="collection" tabindex="0"')}<div class="sb-collection-content">${renderCollectionBody()}</div><footer class="sb-constructor-footer" ${source('Controls/Components/Footer/FooterConstructor.axaml')}><div class="sb-pager">${smallButton('IconChevronsLeft', 'Первая страница', 'disabled')}${smallButton('IconChevronLeft', 'Предыдущая страница', 'disabled')}<span>1 – ${state.records.length} из ${state.records.length}</span>${smallButton('IconChevronRight', 'Следующая страница', 'disabled')}${smallButton('IconChevronsRight', 'Последняя страница', 'disabled')}</div></footer></div>${open ? renderRecordPane() : ''}</section>`;
 }
 function recordValue(row, key) {
   if (key === 'status') return select('Статус записи', ['Запланировано', 'В работе', 'Выполнено'], row.status, `data-record-field="status"`, 180);
@@ -229,7 +282,22 @@ export function bindScreen(root, name) {
   const repaint = () => { const focus = main.querySelector(':focus'), position = focus?.selectionStart, hook = focus?.hasAttribute('data-sb-task-search') ? '[data-sb-task-search]' : focus?.hasAttribute('data-sb-calendar-search') ? '[data-sb-calendar-search]' : null; main.innerHTML = renderScreen(name); initialize(); if (hook) { const input = main.querySelector(hook); input?.focus(); if (typeof position === 'number') input?.setSelectionRange(position, position); } };
   const repaintSidebar = () => { const sidebar = stage.querySelector('.sb-sidebar'); if (sidebar) sidebar.innerHTML = renderSidebar(name); };
   const requestView = view => { const button = document.createElement('button'); button.hidden = true; button.dataset.view = view; main.append(button); button.click(); button.remove(); };
+  // Окно свойств списка и карточек: перерисовывается только тело коллекции, чтобы окно и фокус остались на месте.
+  const propertyMenu = () => main.querySelector('.sb-view-properties-menu');
+  const setPicker = (open, focus = false) => {
+    const menu = propertyMenu(), button = main.querySelector('[data-sb-action="view-properties"]');
+    if (!menu || !button) return;
+    menu.hidden = !open; button.setAttribute('aria-expanded', String(open));
+    if (open) menu.querySelector('input:not(:disabled)')?.focus(); else if (focus) button.focus();
+  };
+  const refreshView = () => {
+    const content = main.querySelector('.sb-collection-content'); if (content) content.innerHTML = renderCollectionBody();
+    const chosen = chosenProperties(), full = chosen.length >= propertyLimit;
+    main.querySelectorAll('[data-sb-view-property]').forEach(box => { box.checked = chosen.includes(box.dataset.sbViewProperty); box.disabled = full && !box.checked; });
+    const count = main.querySelector('[data-view-properties-count]'); if (count) count.textContent = `${chosen.length} из ${propertyLimit}`;
+  };
   const click = event => {
+    if (propertyMenu() && !propertyMenu().hidden && !event.target.closest('.sb-view-properties')) setPicker(false);
     if(!event.target.closest('.sb-extra-year-cell')) main.querySelectorAll('.sb-extra-year-cell[open]').forEach(item=>item.open=false);
     const calendarItem=event.target.closest('[data-calendar-select]'); if(calendarItem){ main.querySelectorAll('[data-calendar-select]').forEach(item=>item.setAttribute('aria-selected',String(item===calendarItem))); }
     const taskItem=event.target.closest('[data-sb-task-edit]'); if(taskItem&&!event.target.closest('[data-sb-action]')) main.querySelectorAll('[data-sb-task-edit]').forEach(item=>item.classList.toggle('sb-task-selected',item===taskItem));
@@ -238,6 +306,8 @@ export function bindScreen(root, name) {
     const action = control.dataset.sbAction;
     if (action === 'open-record') { state.selected = Number(control.dataset.id); if (name === 'constructor-record') repaint(); else requestView('constructor-record'); }
     else if (action === 'add-record') { const id = Math.max(...state.records.map(row => row.id)) + 1; state.records.push({ ...clone(seedRecords[0]), id, title: 'Новая запись', code: '', status: 'Запланировано', count: '0', files: [], description: '' }); repaint(); status(stage, 'Новая демонстрационная запись создана. Изменения хранятся только на этой странице.'); }
+    else if (action === 'view-properties') setPicker(control.getAttribute('aria-expanded') !== 'true');
+    else if (action === 'view-properties-reset') { state.viewProperties[state.collectionView] = [...defaultViewProperties]; refreshView(); }
     else if (action === 'record-preview') { state.preview = !state.preview; repaint(); }
     else if (action === 'record-empty') { state.hideEmpty = !state.hideEmpty; repaint(); }
     else if (action === 'record-expand') { main.querySelector('.sb-constructor-screen')?.classList.toggle('sb-record-expanded'); }
@@ -286,7 +356,14 @@ export function bindScreen(root, name) {
   };
   const change = event => {
     const target = event.target;
-    if (target.matches('[data-sb-collection-view]')) { state.collectionView = target.value; repaint(); }
+    // У каждого вида свой экран каталога. Со страницей записи вид меняется на месте, запись остается открытой.
+    if (target.matches('[data-sb-collection-view]')) { if (name === 'constructor-record') { state.collectionView = target.value; repaint(); } else requestView(viewScreen(target.value)); }
+    else if (target.matches('[data-sb-view-property]')) {
+      const key = target.dataset.sbViewProperty, chosen = chosenProperties();
+      const next = target.checked ? [...new Set([...chosen, key])] : chosen.filter(item => item !== key);
+      if (next.length <= propertyLimit) state.viewProperties[state.collectionView] = next;
+      refreshView();
+    }
     else if (target.matches('[data-sb-task-filter]')) { state.taskFilter = target.value; repaint(); }
     else if (target.matches('[data-sb-calendar-view]')) {const key=calendarViews.find(item=>item[1]===target.value)?.[0]||'month'; requestView(key==='month'?'calendar':`calendar-${key}`);}
     else if (target.matches('[data-sb-task-view]')) { target.value = 'Список'; status(stage, 'Этот экран воспроизводит исходный TaskListView.'); }
@@ -300,7 +377,7 @@ export function bindScreen(root, name) {
     if (event.target.closest('[data-calendar-day],[data-calendar-create-day]') && !event.target.closest('[data-calendar-open],[data-dialog]')) { const proxy = document.createElement('button'); proxy.dataset.dialog = 'calendar-record'; proxy.hidden = true; main.append(proxy); proxy.click(); proxy.remove(); }
   };
   const focusout = event => { if (event.target.matches('[data-cell]')) event.target.readOnly = true; if(event.target.matches('[data-sb-title]')) event.target.contentEditable = 'false'; };
-  const keydown = event => { if(event.key==='Escape')main.querySelectorAll('.sb-extra-year-cell[open]').forEach(item=>item.open=false); if(event.key==='Enter'&&event.target.matches('[data-calendar-open]')){const proxy=document.createElement('button');proxy.dataset.dialog='calendar-record-edit';proxy.dataset.recordId=event.target.dataset.calendarOpen;proxy.hidden=true;main.append(proxy);proxy.click();proxy.remove();} if (event.key === 'Enter' && event.target.matches('[data-cell],[data-sb-title]')) {event.preventDefault();event.target.blur();} if (event.key === 'Enter' && event.target.matches('[data-sb-task-edit]')) { const proxy = document.createElement('button'); proxy.dataset.dialog = 'task-edit'; proxy.hidden = true; main.append(proxy); proxy.click(); proxy.remove(); } };
+  const keydown = event => { if (event.key === 'Escape' && propertyMenu() && !propertyMenu().hidden) { event.preventDefault(); event.stopPropagation(); setPicker(false, true); return; } if(event.key==='Escape')main.querySelectorAll('.sb-extra-year-cell[open]').forEach(item=>item.open=false); if(event.key==='Enter'&&event.target.matches('[data-calendar-open]')){const proxy=document.createElement('button');proxy.dataset.dialog='calendar-record-edit';proxy.dataset.recordId=event.target.dataset.calendarOpen;proxy.hidden=true;main.append(proxy);proxy.click();proxy.remove();} if (event.key === 'Enter' && event.target.matches('[data-cell],[data-sb-title]')) {event.preventDefault();event.target.blur();} if (event.key === 'Enter' && event.target.matches('[data-sb-task-edit]')) { const proxy = document.createElement('button'); proxy.dataset.dialog = 'task-edit'; proxy.hidden = true; main.append(proxy); proxy.click(); proxy.remove(); } };
   const submit = event => { if (!event.target.matches('[data-sb-task-quick]')) return; event.preventDefault(); const fields = new FormData(event.target), title = String(fields.get('title') || '').trim(); if (!title) { event.target.querySelector('[name="title"]').focus(); return; } const id = Math.max(...state.records.map(row => row.id)) + 1, date = String(fields.get('date') || ''), parts = date.split(/[.\/-]/); if (parts[0]?.length === 4) parts.reverse(); state.records.push({ ...clone(seedRecords[0]), id, title, code: '', status: 'Запланировано', count: '0', day: date?Number(parts[0]):null, date: date?parts.join('.'):'', time: String(fields.get('time') || ''), allDay: false, executor: String(fields.get('executor')), files: [], description: '' }); repaint(); status(stage, 'Создана демонстрационная задача. Рабочие базы не изменены.'); };
   const toggle = event => {
     if(event.target.matches('.sb-extra-diagram-group')) state.calendarDiagramExpanded=event.target.open;
