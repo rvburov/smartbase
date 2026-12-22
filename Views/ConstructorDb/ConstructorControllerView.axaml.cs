@@ -112,9 +112,13 @@ public partial class ConstructorControllerView : UserControl
             CollectionsChanged?.Invoke(this, EventArgs.Empty);
         };
 
+        // «Список» и «Карточки» работают с записями так же, как таблица: те же команды и окна.
         ListViewCtrl.RecordClicked              += (_, rid) => OpenPage(rid);
-        ListViewCtrl.RecordCreateRequested      += (_, _)   => _ = CreateAndOpen();
-        ListViewCtrl.RecordDeleteRequested      += (_, rid) => _ = DeleteRecord(rid);
+        ListViewCtrl.RecordCreateRequested      += (_, e)   => _ = CreateAndOpen(e.Open, e.AfterId);
+        ListViewCtrl.RecordsDeleteRequested     += (_, ids) => _ = DeleteRecordsWithConfirm(ids);
+        ListViewCtrl.RecordDuplicateRequested   += (_, ids) => _ = DuplicateRecords(ids);
+        ListViewCtrl.RecordRelocateRequested    += (_, ids) => _ = RelocateRecords(ids);
+        ListViewCtrl.RecordDisplayRequested     += (_, _)   => _ = OpenRecordDisplayDialog();
 
         // CRUD для свойств — через контекстное меню заголовков колонок.
         TableViewCtrl.PropertyCreateRequested    += (_, _)   => _ = OpenPropertyDialog(null);
@@ -126,15 +130,16 @@ public partial class ConstructorControllerView : UserControl
         TableViewCtrl.ColumnDisplayRequested     += (_, _)   => _ = OpenDisplayDialog();
         TableViewCtrl.RecordDisplayRequested     += (_, _)   => _ = OpenRecordDisplayDialog();
 
-        // Навигация по строкам из нижней панели. Таблица виртуализирована и прокручивается
-        // непрерывно, поэтому «‹›» двигают окно ровно на экран, а «‹‹››» ставят его к краю;
-        // индикатор («10 – 50 из 125 437») таблица отдает сама, когда окно съехало.
-        FooterConstructor.FirstRowClicked += (_, _) => TableViewCtrl.ScrollRowsToStart();
-        FooterConstructor.PrevPageClicked += (_, _) => TableViewCtrl.ScrollRowsPageBack();
-        FooterConstructor.NextPageClicked += (_, _) => TableViewCtrl.ScrollRowsPageForward();
-        FooterConstructor.LastRowClicked  += (_, _) => TableViewCtrl.ScrollRowsToEnd();
-        TableViewCtrl.VisibleRangeChanged += (_, range) => FooterConstructor.SetRange(range);
-        TableViewCtrl.CellSelectionChanged += (_, label) => FooterConstructor.SetSelection(label);
+        // Навигация по записям из нижней панели — у показанного вида. Таблица, список и карточки
+        // прокручиваются непрерывно, поэтому «‹›» двигают окно ровно на экран, а «‹‹››» ставят его
+        // к краю; индикатор («10 – 50 из 125 437») вид отдает сам, когда окно съехало.
+        FooterConstructor.FirstRowClicked += (_, _) => { if (RecordsShown) ListViewCtrl.ScrollToStart();     else TableViewCtrl.ScrollRowsToStart(); };
+        FooterConstructor.PrevPageClicked += (_, _) => { if (RecordsShown) ListViewCtrl.ScrollPageBack();    else TableViewCtrl.ScrollRowsPageBack(); };
+        FooterConstructor.NextPageClicked += (_, _) => { if (RecordsShown) ListViewCtrl.ScrollPageForward(); else TableViewCtrl.ScrollRowsPageForward(); };
+        FooterConstructor.LastRowClicked  += (_, _) => { if (RecordsShown) ListViewCtrl.ScrollToEnd();       else TableViewCtrl.ScrollRowsToEnd(); };
+        TableViewCtrl.VisibleRangeChanged += (_, range) => { if (!RecordsShown) FooterConstructor.SetRange(range); };
+        ListViewCtrl.VisibleRangeChanged  += (_, range) => { if (RecordsShown) FooterConstructor.SetRange(range); };
+        TableViewCtrl.CellSelectionChanged += (_, label) => { if (!RecordsShown) FooterConstructor.SetSelection(label); };
 
         TableViewCtrl.DatabaseId  = () => CurrentDbId;
 
@@ -173,6 +178,9 @@ public partial class ConstructorControllerView : UserControl
 
     private ConstructorRepository? RepoFor(int dbId) => _dbs.FirstOrDefault(d => d.Id == dbId)?.Repo;
 
+    // На экране «Список» или «Карточки», а не таблица.
+    private bool RecordsShown => ListViewCtrl.IsVisible;
+
     // БД текущей открытой коллекции — по ссылке на активный репозиторий (его экземпляр стабилен).
     private int CurrentDbId =>
         _dbs.FirstOrDefault(d => ReferenceEquals(d.Repo, _repository))?.Id ?? (_dbs.Count > 0 ? _dbs[0].Id : 0);
@@ -180,8 +188,10 @@ public partial class ConstructorControllerView : UserControl
     // Открыть коллекцию из конкретной БД: перенацеливаем модуль на ее репозиторий.
     // В основной области одновременно открыта одна коллекция, поэтому достаточно
     // держать активным один репозиторий (мульти-маунт живет в сайдбаре).
-    public void OpenFrom(ConstructorRepository repository, int collectionId) =>
-        _ = OpenAsync(repository, collectionId);
+    /// <param name="name">Название коллекции, если его уже знает вызывающий (дерево сайдбара):
+    /// тогда заголовок стоит сразу, пока коллекция читается в фоне.</param>
+    public void OpenFrom(ConstructorRepository repository, int collectionId, string? name = null) =>
+        _ = OpenAsync(repository, collectionId, name);
 
     // Открытие по клику в сайдбаре: данные коллекции читаются в фоне одним снимком, UI-поток
     // только строит таблицу. На медленной сетевой папке прежний синхронный путь замораживал окно
@@ -191,17 +201,17 @@ public partial class ConstructorControllerView : UserControl
     private int _openGeneration;
     private CancellationTokenSource? _opening;
 
-    private async Task OpenAsync(ConstructorRepository repository, int collectionId)
+    private async Task OpenAsync(ConstructorRepository repository, int collectionId, string? name = null)
     {
-        // Старые строки нельзя редактировать через уже переключенный репозиторий.
-        if (_currentCollectionId.HasValue && !StillOn(repository, collectionId)) ClearView();
+        // Перечитывание открытой коллекции: на экране уже есть ее строки и название.
+        var reload = StillOn(repository, collectionId);
+        // Старые строки нельзя редактировать через уже переключенный репозиторий: их убираем, но
+        // раздел не гаснет до подсказки «Выберите коллекцию» — сразу стоит новая коллекция.
+        if (!reload) ShowOpening(repository, collectionId, name);
         var gen = ++_openGeneration;
         _opening?.Cancel();
         using var request = _opening = new CancellationTokenSource();
         _repository = repository;
-        // Перечитывание открытой коллекции: на экране уже есть ее строки и название.
-        var reload = StillOn(repository, collectionId);
-        if (!reload) NavbarConstructor.SetTitle("Открываю…");
 
         CollectionOpenSnapshot? snapshot = null;
         var denied = false;
@@ -243,6 +253,25 @@ public partial class ConstructorControllerView : UserControl
         if (_repository is { } source) _ = OpenAsync(source, collectionId);
     }
 
+    // Новая коллекция открывается сразу: название (из дерева) в заголовке, вид на месте, а пока
+    // коллекция читается в фоне, в его строках, рядах или карточках стоит «Загрузка…». Таблица
+    // строит столбцы по снимку коллекции — до него она пуста, а «Список» и «Карточки» читают
+    // коллекцию сами и показывают строки «Загрузка…» с первого кадра.
+    private void ShowOpening(ConstructorRepository repository, int collectionId, string? name)
+    {
+        if (_currentCollectionId.HasValue) ClearRecords();
+        NavbarConstructor.SetTitle(name ?? "");
+        SetEmptyState(false);
+        var mode = NavbarConstructor.CurrentViewMode;
+        var records = mode is CollectionViewLayout.List or CollectionViewLayout.Cards;
+        TableViewCtrl.IsVisible = !records;
+        ListViewCtrl.IsVisible  = records;
+        NavbarConstructor.ShowViewProperties(mode);
+        FooterConstructor.SetRange(TableViewportRange.Empty);
+        FooterConstructor.SetSelection(null);
+        if (records) ListViewCtrl.Load(repository, collectionId, mode: mode);
+    }
+
     private void SelectCollection(int collectionId, CollectionOpenSnapshot snapshot, bool reload = false)
     {
         var col = snapshot.Collection;
@@ -263,15 +292,13 @@ public partial class ConstructorControllerView : UserControl
         // Перечитывание открытой коллекции (правка записи на странице, чужие правки) оставляет
         // вид, выбранный человеком: иначе «Список» и «Карточки» после каждой правки уходили бы
         // обратно на сохраненный вид.
-        var (_, _, saved) = snapshot.UiSettings;
-        SwitchView(NavbarConstructor.SetViewMode(reload ? NavbarConstructor.CurrentViewMode : saved), snapshot);
-
-
-        // Нижняя панель: диапазон видимых строк приедет от таблицы, когда она разложится
+        // Нижняя панель: диапазон видимых записей приедет от вида, когда он разложится
         // (VisibleRangeChanged) — до тех пор кнопки погашены. Своего счетчика записей у
         // панели нет, поэтому и CountRecords при открытии коллекции больше не считаем:
         // на большой коллекции это был заметный запрос на UI-потоке.
-        FooterConstructor.SetRange(TableViewportRange.Empty);
+        if (!reload) FooterConstructor.SetRange(TableViewportRange.Empty);
+        var (_, _, saved) = snapshot.UiSettings;
+        SwitchView(NavbarConstructor.SetViewMode(reload ? NavbarConstructor.CurrentViewMode : saved), snapshot);
     }
 
     // БД текущей коллекции размонтирована (удалена в настройках): переключаемся на
@@ -315,16 +342,28 @@ public partial class ConstructorControllerView : UserControl
         Touch();
 
         // Число записей нижней панели больше не нужно (счетчика нет) — его пересчет
-        // отсюда убран; индикатор диапазона таблица обновит сама, когда разложит строки.
+        // отсюда убран; индикатор диапазона вид обновит сам, когда разложит записи.
         if (TableViewCtrl.IsVisible)
         {
             if (structural) TableViewCtrl.ReloadRowsStructural(countDelta, counted);
             else            TableViewCtrl.ReloadRows();
         }
-        else
-        {
-            Refresh();
-        }
+        // «Список» и «Карточки» перечитывают окно на месте: прокрутка и выделение остаются,
+        // ничего не мелькает. Сменилась видимость записей — число записей считается заново.
+        else if (RecordsShown) ListViewCtrl.Refresh(structural ? countDelta : null);
+    }
+
+    // Выделение записей — у показанного вида.
+    private void SelectRecords(IReadOnlyList<int> ids)
+    {
+        if (TableViewCtrl.IsVisible) TableViewCtrl.SelectRecords(ids);
+        else if (RecordsShown) ListViewCtrl.Select(ids);
+    }
+
+    private void ClearRecordSelection()
+    {
+        TableViewCtrl.ClearRecordSelection();
+        ListViewCtrl.ClearSelection();
     }
 
     // Точечное обновление ОДНОЙ строки после правки записи в правой панели (имя/описание/значения):
@@ -336,19 +375,25 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId is null || _repository is null) return;
         Touch();
         if (TableViewCtrl.IsVisible) TableViewCtrl.RefreshRecordRow(recordId);
-        else                         Refresh();
+        else if (RecordsShown)       ListViewCtrl.Refresh();
     }
 
     private void ClearView()
     {
         ++_openGeneration;
         _opening?.Cancel();
-        _currentCollectionId = null;
         NavbarConstructor.SetTitle("");
+        ClearRecords();
+        SetEmptyState(true);
+    }
+
+    // Убрать записи прежней коллекции: строки, страницу записи справа и диапазон нижней панели.
+    private void ClearRecords()
+    {
+        _currentCollectionId = null;
         TableViewCtrl.Clear();
         ListViewCtrl.Clear();
         FooterConstructor.SetRange(TableViewportRange.Empty);
-        SetEmptyState(true);
         RecordPageClosed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -358,49 +403,60 @@ public partial class ConstructorControllerView : UserControl
     /// </summary>
     public void ApplyViewVisibility() => NavbarConstructor.ApplyViewVisibility();
 
+    // Смена вида — сразу: вид на экране в том же кадре, данные подставляются по мере чтения.
+    // «Список» и «Карточки» читают коллекцию сами в фоне (строки «Загрузка…» стоят на местах с
+    // первого кадра); число записей и выделение берут у прежнего вида. Таблице нужен снимок
+    // коллекции для столбцов: пока он читается, на экране ее прежние строки этой коллекции, если
+    // она уже была открыта, и снимок их перечитывает на месте.
     private async void SwitchView(string mode, CollectionOpenSnapshot? snapshot = null)
     {
-        if (snapshot is null && _repository is { } source && _currentCollectionId is int collection)
-        {
-            var generation = ++_openGeneration;
-            try { snapshot = await source.ReadOpenSnapshotAsync(collection, deferCount: true); }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                if (generation == _openGeneration && StillOn(source, collection)) DbErrors.HandleRead(ex, source.DbPath);
-                return;
-            }
-            if (generation != _openGeneration || !StillOn(source, collection) || snapshot.Collection is null) return;
-        }
         // Коллекция не открыта — показывать нечего: таблицу и список прячет пустое состояние
         // (SetEmptyState), а вид поставит открытие коллекции. Сюда так попадает скрытие вида,
         // открытого у прошлой коллекции.
-        if (_currentCollectionId is null) return;
+        if (_currentCollectionId is not int collection || _repository is not { } source) return;
 
         var records = mode is CollectionViewLayout.List or CollectionViewLayout.Cards;
+        var wasRecords = RecordsShown;
+        var selection = wasRecords ? ListViewCtrl.SelectedRecordIds.ToList() : TableViewCtrl.SelectedRecordIds();
+        var known = wasRecords ? ListViewCtrl.KnownCount : TableViewCtrl.VisibleRowRange().Total;
         TableViewCtrl.IsVisible = !records;
         ListViewCtrl.IsVisible  = records;
         NavbarConstructor.ShowViewProperties(mode);
+        if (records != wasRecords)
+        {
+            // Диапазон прежнего вида врал бы про видимые записи: ставим диапазон нового вида, а
+            // свежий он отдаст сам первым же проходом разметки. Выделение ячеек — у таблицы, в
+            // «Списке» и «Карточках» его нет.
+            FooterConstructor.SetRange(records ? ListViewCtrl.Range : TableViewCtrl.VisibleRowRange());
+            FooterConstructor.SetSelection(null);
+        }
 
-        // Навигация нижней панели двигает таблицу — в «Списке» и «Карточках» ее гасим (индикатор
-        // от прошлой таблицы врал бы про видимые строки). В таблицу диапазон вернется первым же
-        // проходом разметки.
         if (records)
         {
-            FooterConstructor.SetRange(TableViewportRange.Empty);
-            FooterConstructor.SetSelection(null);   // выделение ячеек — у таблицы, в «Списке» его нет
+            ListViewCtrl.Load(source, collection, snapshot, mode, countHint: known > 0 ? known : null);
+            if (!wasRecords && selection.Count > 0) ListViewCtrl.Select(selection);
+            return;
         }
 
-        if (_currentCollectionId.HasValue && _repository is not null)
+        if (snapshot is null)
         {
-            if (records)
-                ListViewCtrl.Load(_repository, _currentCollectionId.Value, snapshot, mode);
-            else
+            var generation = ++_switchGeneration;
+            try { snapshot = await source.ReadOpenSnapshotAsync(collection, deferCount: true); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                ListViewCtrl.Clear();
-                TableViewCtrl.Load(_repository, _currentCollectionId.Value, snapshot);
+                if (generation == _switchGeneration && StillOn(source, collection)) DbErrors.HandleRead(ex, source.DbPath);
+                return;
             }
+            // Пока снимок читался, человек мог сменить вид или коллекцию.
+            if (generation != _switchGeneration || !StillOn(source, collection) || !TableViewCtrl.IsVisible
+                || snapshot.Collection is null) return;
         }
+        ListViewCtrl.Clear();
+        TableViewCtrl.Load(source, collection, snapshot);
+        if (wasRecords && selection.Count > 0) TableViewCtrl.SelectRecords(selection);
     }
+
+    private int _switchGeneration;
 
     // ── Записи ────────────────────────────────────────────────────────────────
 
@@ -436,7 +492,14 @@ public partial class ConstructorControllerView : UserControl
         catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(source, ex); return; }
         if (!StillOn(source, newRecord.CollectionId)) return;
 
-        RefreshRows(structural: true, countDelta: rec.Id.HasValue ? 1 : 0, counted: counted);
+        // «Список» и «Карточки»: новая запись встает на место «Новой записи» без перечитывания всего
+        // вида — ничего не мелькает и не прыгает.
+        if (RecordsShown && rec.Id is { } added)
+        {
+            Touch();
+            ListViewCtrl.RecordAdded(added, afterRecordId);
+        }
+        else RefreshRows(structural: true, countDelta: rec.Id.HasValue ? 1 : 0, counted: counted);
         // CollectionsChanged НЕ зовем: новая пустая запись не меняет ни список коллекций/групп в
         // сайдбарах, ни события календаря (даты еще нет). Прежний кросс-БД рефреш на каждое создание
         // давал заметную задержку (~1 с) на мультибазе. Появится дата — ее правка обновит календарь сама.
@@ -474,46 +537,6 @@ public partial class ConstructorControllerView : UserControl
 
     private bool StillOn(ConstructorRepository repo, int? collectionId) =>
         ReferenceEquals(repo, _repository) && collectionId == _currentCollectionId;
-
-    private async Task DeleteRecord(int recordId)
-    {
-        if (_repository is not { } repo || _recordOpInFlight) return;
-        _recordOpInFlight = true;
-        try { await DeleteRecordCore(repo, _currentCollectionId, recordId); }
-        finally { _recordOpInFlight = false; }
-    }
-
-    private async Task DeleteRecordCore(ConstructorRepository repo, int? collectionId, int recordId)
-    {
-        // Предупреждаем ТОЛЬКО если удаление оборвет входящие связи (иначе — мгновенно, как раньше):
-        // окно называет, кто ссылается; связь с запретом удаления не дает удалить вовсе.
-        var check = await RelationDeleteImpact.CheckRecordsAsync(repo, [recordId]);
-        if (!StillOn(repo, collectionId)) return;
-        if (check.References.Length > 0 || check.Blocked is not null)
-        {
-            if (VisualRoot is not Avalonia.Controls.Window confirmWin) return;
-            if (check.Blocked is { } blocked) { await ConfirmDialog.Info(blocked).ShowDialog(confirmWin); return; }
-            var warnDlg = new ConfirmDialog($"Удалить запись?{check.Warning("нее")}");
-            if (await warnDlg.ShowDialog<bool>(confirmWin) != true || !StillOn(repo, collectionId)) return;
-        }
-
-        // Удаление в середине таблицы — сохраняем вертикальную позицию, чтобы при
-        // тысячах записей таблицу не откидывало в начало (снимаем offset ДО пересборки).
-        var keepVertical = TableViewCtrl.IsVisible ? TableViewCtrl.CurrentVerticalOffset() : (double?)null;
-
-        // Право могли отозвать, пока меню было открыто: DbErrors покажет причину окном.
-        var counted = TableViewCtrl.CountVersion;
-        try { await Task.Run(() => repo.DeleteRecordsIsolated([recordId], new IntProgress(_ => { }))); }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(repo, ex); return; }
-        if (!StillOn(repo, collectionId)) return;
-        RefreshRows(structural: true, countDelta: -1, counted: counted);
-        TableViewCtrl.ClearRecordSelection();   // удаленная строка не должна оставаться «подсвеченной»
-        CollectionsChanged?.Invoke(this, EventArgs.Empty);
-        RecordPageClosed?.Invoke(this, EventArgs.Empty);
-
-        if (keepVertical is { } off && TableViewCtrl.IsVisible)
-            TableViewCtrl.RestoreVerticalOffset(off);
-    }
 
     // Пакетное удаление записей (мультивыделение в таблице) с подтверждением — аналог
     // DeletePropertiesWithConfirm для свойств. Сохраняем вертикальную позицию, чтобы при
@@ -569,7 +592,7 @@ public partial class ConstructorControllerView : UserControl
         if (!deleted) { RefreshRows(structural: true); return; }
 
         RefreshRows(structural: true, countDelta: -ids.Count, counted: counted);
-        TableViewCtrl.ClearRecordSelection();   // удаленные строки не должны оставаться «подсвеченными»
+        ClearRecordSelection();   // удаленные строки не должны оставаться «подсвеченными»
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
         RecordPageClosed?.Invoke(this, EventArgs.Empty);
 
@@ -609,8 +632,7 @@ public partial class ConstructorControllerView : UserControl
             TableViewCtrl.RestoreVerticalOffset(off);
 
         // Выделяем голубым КОПИИ (а не исходники, которые оставались выделены раньше).
-        if (TableViewCtrl.IsVisible)
-            TableViewCtrl.SelectRecords(newIds);
+        SelectRecords(newIds);
     }
 
     // «Расположение»: перенос выбранных записей в другую коллекцию/БД. Окно (как у коллекций в

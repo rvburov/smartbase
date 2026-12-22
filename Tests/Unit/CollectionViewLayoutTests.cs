@@ -130,6 +130,19 @@ public sealed class CollectionViewLayoutTests
         Assert.Equal(expected, CollectionViewText.Files(count));
     }
 
+    /// <summary>Плашка статуса «Запланировано» и дата со временем в строке списка не обрезаются.</summary>
+    [Fact]
+    public void List_columns_fit_status_and_date_with_time()
+    {
+        Assert.Equal(160, CollectionViewLayout.ListColumnWidth("status", false, false, 0));
+        Assert.Equal(176, CollectionViewLayout.ListColumnWidth("date", false, false, 0));
+        Assert.Equal(176, CollectionViewLayout.ListColumnWidth("updated_at", false, false, 0));
+        Assert.Equal(240, CollectionViewLayout.ListColumnWidth("text", true, false, 0));
+        // С подписями названием прибавляется место под название; у пользователя оно и так в ширине.
+        Assert.Equal(160 + 6 * 7 + 12, CollectionViewLayout.ListColumnWidth("status", false, false, 6));
+        Assert.Equal(176, CollectionViewLayout.ListColumnWidth("user", false, true, 11));
+    }
+
     [Fact]
     public void Values_are_one_line_and_typed()
     {

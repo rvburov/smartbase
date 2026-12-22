@@ -1,11 +1,12 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using SmartBase.Controls.Components;
+using SmartBase.Controls.Dialogs;
 using SmartBase.Core.Models;
 using SmartBase.Database.Repositories;
 using SmartBase.Utils;
@@ -16,36 +17,55 @@ namespace SmartBase.Views.ConstructorDb;
 /// <summary>
 /// Виды коллекции «Список» и «Карточки». Записи читаются окнами в фоне, как страницы таблицы:
 /// название и только показанные свойства, уже готовым текстом. Высота строки и карточки одна на
-/// весь вид и известна до чтения (<see cref="CollectionViewLayout"/>), поэтому окно записей в памяти
-/// с запасом, а созданы и разложены только видимые строки или ряды карточек; полную высоту
-/// прокрутки задает арифметика. Какие свойства показать, человек выбирает окном у кнопки навбара
+/// весь вид и известна до чтения (<see cref="CollectionViewLayout"/>), поэтому полная высота
+/// прокрутки задает арифметика, а созданы и разложены только видимые строки или ряды карточек.
+/// Запись, которую еще не прочитали (быстрая прокрутка, открытие), стоит на своем месте строкой
+/// «Загрузка…», как в таблице: пустого места на экране нет.
+///
+/// С записями вид работает так же, как столбец «№» таблицы: щелчок выделяет и открывает запись,
+/// Ctrl или Shift — добавляют или убирают ее из выделения, Ctrl+Shift — диапазон от последней
+/// выделенной; меню и сочетания клавиш те же (<see cref="ShortcutSettings"/>) и применяются ко
+/// всему выделению. Какие свойства показать, человек выбирает окном у кнопки навбара
 /// (<see cref="ShowPropertyPicker"/>); как показать — «Настройки → Конструктор базы данных».
 /// </summary>
 public partial class ConstructorListView : UserControl
 {
     public event EventHandler<int>? RecordClicked;
-    public event EventHandler<int>? RecordDeleteRequested;
-    public event EventHandler?      RecordCreateRequested;
+    public event EventHandler<(bool Open, int? AfterId)>? RecordCreateRequested;
+    public event EventHandler<IReadOnlyList<int>>? RecordsDeleteRequested;
+    public event EventHandler<IReadOnlyList<int>>? RecordDuplicateRequested;
+    public event EventHandler<IReadOnlyList<int>>? RecordRelocateRequested;
+    public event EventHandler? RecordDisplayRequested;
+    /// <summary>Видимые записи для нижней панели («41 – 60 из 600 000»), как у таблицы.</summary>
+    public event EventHandler<TableViewportRange>? VisibleRangeChanged;
 
     private ConstructorRepository? _repository;
     private int _collectionId;
     private string _mode = CollectionViewLayout.List;
 
-    // Что знает вид о коллекции (свойства, порядок столбцов, выбор) и что показывает сейчас.
+    // Что знает вид о коллекции (свойства, порядок столбцов, выбор, оформление) и что показывает.
     private ViewStructure? _structure;
     private ViewPlan? _plan;
     private IReadOnlyList<PreparedRow> _rows = [];
 
     private const int ListBufferLines = 16, CardBufferLines = 3;
     private int _start, _end, _total;
+    private bool _counted;   // _total — точное число записей, а не оценка
     private int _columns = 1;   // карточек в ряду
     private CancellationTokenSource? _request;
     private object? _retry;   // назначенный повтор; снимается любым новым чтением
     private readonly Dictionary<int, (int Position, int Id)> _cursors = [];
 
+    // Выделение — по id записи, как в таблице: после правок и прокрутки оно следует за записью.
+    private readonly List<int> _selection = [];
+    private readonly HashSet<int> _selected = [];
+    private int _anchorIndex = -1;   // последняя выделенная щелчком: от нее Ctrl+Shift берет диапазон
+    private int _focusIndex = -1;    // от нее ходят стрелки
+
     // Открытая на странице справа запись подсвечена, пока страница открыта.
     private int? _current;
     private bool _panelOpen;
+    private TableViewportRange _range = TableViewportRange.Empty;
 
     public ConstructorListView()
     {
@@ -55,6 +75,7 @@ public partial class ConstructorListView : UserControl
             if (e.ViewportDelta.X != 0 && _mode == CollectionViewLayout.Cards) Relayout();
             ShowVisible();
             UpdateWindow();
+            RecordsPanel.InvalidateLines();
         };
         ConstructorSettings.Changed += () => Dispatcher.UIThread.Post(OnSettingsChanged);
     }
@@ -65,20 +86,85 @@ public partial class ConstructorListView : UserControl
     /// <summary>Вид прочитал коллекцию: окно выбора свойств можно открыть.</summary>
     public bool HasProperties => _structure is not null && _repository is not null;
 
+    /// <summary>Выделенные записи в порядке выделения.</summary>
+    public IReadOnlyList<int> SelectedRecordIds => _selection;
+
+    /// <summary>Сколько записей знает вид (точно или по оценке): подсказка другому виду при смене.</summary>
+    public int KnownCount => _repository is null ? 0 : _total;
+
+    /// <summary>
+    /// Открыть коллекцию в виде. Строки «Загрузка…» стоят на экране сразу, данные подставляются
+    /// по мере чтения. Та же коллекция в том же виде перечитывается на месте (<see cref="Refresh"/>):
+    /// прокрутка и выделение остаются, ничего не мелькает. <paramref name="countHint"/> — сколько
+    /// записей ожидать, пока точное число не посчитано (оценка снимка или прежнего вида).
+    /// </summary>
     public void Load(ConstructorRepository repository, int collectionId, CollectionOpenSnapshot? snapshot = null,
-                     string? mode = null)
+                     string? mode = null, int? countHint = null)
     {
         mode = mode == CollectionViewLayout.Cards ? CollectionViewLayout.Cards
              : mode == CollectionViewLayout.List ? CollectionViewLayout.List : _mode;
-        var keep = ReferenceEquals(repository, _repository) && collectionId == _collectionId && mode == _mode;
-        var offset = keep ? ListScroll.Offset : default;
+        var sameCollection = ReferenceEquals(repository, _repository) && collectionId == _collectionId;
+        if (sameCollection && mode == _mode && _plan is not null)
+        {
+            // Первое окно еще читается (коллекцию открыли, снимок пришел следом) — ждем его.
+            if (!_plan.Provisional) Refresh();
+            return;
+        }
+        // Та же коллекция в другом виде («Список» ↔ «Карточки»): число записей, свойства коллекции
+        // и начатый подсчет уже есть — новый вид сразу строит свои строки или карточки, а не
+        // заглушки, и не ждет второго подсчета.
+        var selection = sameCollection ? _selection.ToList() : [];
+        var (known, counted) = sameCollection ? (_total, _counted) : (0, false);
+        var (structure, counting) = sameCollection ? (_structure, _counting) : (null, null);
         Clear();
         _mode = mode;
         _repository = repository;
         _collectionId = collectionId;
+        _counting = counting;
+        Select(selection);
         _columns = ColumnsNow(CollectionViewLayout.Card(ConstructorSettings.CardSize));
-        if (snapshot is { CountIsEstimate: false }) _total = snapshot.RecordCount;
-        _ = ReadWindowAsync(0, FirstTake(), fields: snapshot?.Fields, restoreOffset: offset, fresh: true);
+        // Точное число прежнего вида лучше оценки снимка.
+        if (known > 0 && counted) (_total, _counted) = (known, true);
+        else if (snapshot is not null)
+        {
+            _total = snapshot.RecordCount;
+            _counted = !snapshot.CountIsEstimate;
+        }
+        else if (known > 0) _total = known;
+        else if (countHint is > 0) _total = countHint.Value;
+        ListScroll.Offset = default;
+        _structure = structure;
+        _plan = structure is not null ? ViewPlan.For(structure, ViewOptions.Current(_mode))
+                                      : ViewPlan.Placeholder(ViewOptions.Current(_mode));
+        Render();
+        _ = ReadWindowAsync(0, FirstTake(), fields: snapshot?.Fields, fresh: true);
+    }
+
+    /// <summary>
+    /// Перечитать открытое на месте: правка записи, создание, удаление, чужие правки. Старые строки
+    /// остаются на экране, пока не пришли новые, прокрутка не сдвигается. <paramref name="countDelta"/>
+    /// — на сколько изменилось число записей (своя операция его знает); null — посчитать заново.
+    /// <paramref name="select"/> — выделить эти записи; <paramref name="reveal"/> — номер записи,
+    /// которая должна остаться на экране (новая запись у плитки «Новая запись»).
+    /// </summary>
+    public void Refresh(int? countDelta = 0, IReadOnlyList<int>? select = null, int? reveal = null)
+    {
+        if (_repository is null) return;
+        var total = countDelta is { } delta && _counted ? Math.Max(0, _total + delta) : (int?)null;
+        if (select is not null) Select(select);
+        var start = Math.Max(0, FirstVisibleLine - BufferLines) * PerLine;
+        _ = ReadWindowAsync(start, WindowLines * PerLine, fresh: true, inPlace: true, total: total, reveal: reveal);
+    }
+
+    /// <summary>
+    /// Создана запись: в конце она встает на место «Новой записи» (та сдвигается дальше), после
+    /// записи из меню — под ней. Прокрутка остается, пока новая запись на экране; новая выделена.
+    /// </summary>
+    public void RecordAdded(int id, int? afterId)
+    {
+        int? index = afterId is { } after ? IndexOf(after) + 1 : _counted ? _total : null;
+        Refresh(1, select: [id], reveal: index);
+        _anchorIndex = _focusIndex = index ?? -1;
     }
 
     public void Clear()
@@ -88,30 +174,53 @@ public partial class ConstructorListView : UserControl
         _retry = null;
         _repository = null;
         _collectionId = _start = _end = _total = 0;
+        _counted = false;
         _structure = null;
         _plan = null;
+        _counting = null;
         _rows = [];
         _cursors.Clear();
+        _selection.Clear();
+        _selected.Clear();
+        _anchorIndex = _focusIndex = -1;
         // Строки и карточки остаются для следующего показа с тем же набором свойств.
         foreach (var view in _pool) view.Hide();
-        if (_cardAdd is not null) _cardAdd.IsVisible = false;
-        ListFooter.IsVisible = false;
+        if (_addTile is not null) _addTile.IsVisible = false;
         RecordsPanel.Set(RecordsPanel.Pitch, 1, 0);
+        SetRange(TableViewportRange.Empty);
     }
 
-    /// <summary>Запись открыта на странице справа (или страница закрыта): подсветить ее строку.</summary>
+    /// <summary>Запись открыта на странице справа (или страница закрыта): подсветить ее.</summary>
     public void SetCurrentRecord(int? recordId, bool panelOpen)
     {
         if (_current == recordId && _panelOpen == panelOpen) return;
         _current = recordId;
         _panelOpen = panelOpen;
-        foreach (var view in _pool) view.MarkCurrent(panelOpen ? recordId : null);
+        Restyle();
     }
 
-    /// <summary>Для стендов: окно записей, высота строки или ряда, карточек в ряду, показанные свойства.</summary>
-    internal (int Start, int End, int Total, double Pitch, int Columns, IReadOnlyList<string> Shown, bool Busy, int Created, int Visible) Probe =>
-        (_start, _end, _total, Pitch, PerLine, _plan?.Shown.Select(f => f.Field.Name).ToList() ?? [], _request is not null,
-         _pool.Count, _pool.Count(v => v.Root.IsVisible));
+    /// <summary>Для стендов: окно записей, высота ряда, карточек в ряду, показанные свойства, сколько
+    /// элементов создано и видно, сколько из видимых — «Загрузка…», сколько мест на экране пусто.</summary>
+    internal (int Start, int End, int Total, double Pitch, int Columns, IReadOnlyList<string> Shown, bool Busy, int Created,
+              int Visible, int Loading, int Blank) Probe =>
+        (_start, _end, _total, Pitch, PerLine, _plan is { Provisional: false } p ? p.Shown.Select(f => f.Field.Name).ToList() : [],
+         _request is not null, _pool.Count, _pool.Count(v => v.Root.IsVisible), _pool.Count(v => v.Root.IsVisible && v.Id == 0),
+         BlankOnScreen());
+
+    // Места на экране, где не стоит ни запись, ни «Загрузка…».
+    private int BlankOnScreen()
+    {
+        if (_plan is null || DisplayTotal == 0 || ListScroll.Viewport.Height <= 0) return 0;
+        var per = PerLine;
+        var top = ListScroll.Offset.Y - TopPad;
+        var first = Math.Max(0, (int)Math.Floor(top / Pitch)) * per;
+        var last = Math.Min(DisplayTotal, (int)Math.Ceiling((top + ListScroll.Viewport.Height) / Pitch) * per);
+        var shown = _pool.Where(v => v.Root.IsVisible).Select(v => v.Index).ToHashSet();
+        var blank = 0;
+        for (var i = first; i < last; i++)
+            if (!shown.Contains(i)) blank++;
+        return blank;
+    }
 
     // ── Раскладка ─────────────────────────────────────────────────────────────
 
@@ -123,8 +232,12 @@ public partial class ConstructorListView : UserControl
     private int VisibleLines => Math.Max(1, (int)Math.Ceiling(ListScroll.Viewport.Height / Pitch) + 1);
     private int BufferLines => Cards ? CardBufferLines : ListBufferLines;
     private int WindowLines => Math.Max(Cards ? 4 : 64, VisibleLines + 2 * BufferLines);
-    // У карточек в конце сетки плитка «Новая запись»: она занимает место карточки.
-    private int TotalLines => Cards ? (_total + 1 + PerLine - 1) / PerLine : _total;
+    // Пока число записей неизвестно (первое окно еще читается), на экране — строки «Загрузка…».
+    private int DisplayTotal => _counted || _total > 0 ? _total : VisibleLines * PerLine;
+    // В конце строка или плитка «Новая запись»: она занимает место записи. Пока число записей не
+    // известно точно, ее нет — иначе она стояла бы посреди строк «Загрузка…».
+    private bool AddShown => _counted && _plan is { Provisional: false };
+    private int TotalLines => (DisplayTotal + (AddShown ? 1 : 0) + PerLine - 1) / PerLine;
     private int FirstVisibleLine =>
         Math.Clamp((int)((ListScroll.Offset.Y - TopPad) / Pitch), 0, Math.Max(0, TotalLines - 1));
 
@@ -146,17 +259,35 @@ public partial class ConstructorListView : UserControl
     }
 
     // Ширина сетки поменялась (окно, страница записи): в ряду другое число карточек. Окно читается
-    // заново от первой видимой записи, и она остается на месте.
+    // заново, и на месте остается запись, с которой работает человек (открытая или выделенная), а
+    // если ее не видно — первая видимая.
     private void Relayout()
     {
         if (_plan is null || _repository is null) return;
         var columns = ColumnsNow(_plan.Options.Card);
         if (columns == _columns) return;
-        var first = FirstVisibleLine * PerLine;
+        var anchor = AnchorIndex();
+        var shift = anchor / PerLine * Pitch - (ListScroll.Offset.Y - TopPad);
         _columns = columns;
-        Reread(first);
+        Reread(anchor, shift);
     }
 
+    // Запись, которая должна остаться на месте при смене раскладки.
+    private int AnchorIndex()
+    {
+        var first = FirstVisibleLine * PerLine;
+        var last = Math.Min(DisplayTotal, first + VisibleLines * PerLine);
+        foreach (var id in _current is { } open ? new[] { open }.Concat(_selection) : _selection)
+            if (IndexOf(id) is { } index && index >= first && index < last) return index;
+        return first;
+    }
+
+    private int? IndexOf(int id)
+    {
+        for (var i = 0; i < _rows.Count; i++)
+            if (_rows[i].Id == id) return _start + i;
+        return null;
+    }
 
     // Окно записей [start, end) закрывает то, что видно на экране.
     private bool Covers(int start, int end)
@@ -176,14 +307,14 @@ public partial class ConstructorListView : UserControl
         _ = ReadWindowAsync(Math.Min(startLine * PerLine, _total), WindowLines * PerLine);
     }
 
-    // Перечитать окно вокруг записи с номером first и оставить ее первой видимой: смена настроек,
-    // выбора свойств или числа карточек в ряду. Остальные записи не читаются.
-    private void Reread(int first)
+    // Перечитать окно вокруг записи с номером first и оставить ее на месте (shift — где она была
+    // от верха экрана): смена настроек, выбора свойств или числа карточек в ряду.
+    private void Reread(int first, double shift = 0)
     {
         if (_repository is null) return;
         var startLine = Math.Max(0, first / PerLine - BufferLines);
         if (_total > 0) startLine = Math.Min(startLine, Math.Max(0, TotalLines - WindowLines));
-        _ = ReadWindowAsync(startLine * PerLine, WindowLines * PerLine, restoreRecord: first);
+        _ = ReadWindowAsync(startLine * PerLine, WindowLines * PerLine, restoreRecord: (first, shift));
     }
 
     private void OnSettingsChanged()
@@ -196,10 +327,62 @@ public partial class ConstructorListView : UserControl
         Reread(first);
     }
 
+    // ── Нижняя панель: диапазон и листание ────────────────────────────────────
+
+    private void UpdateRange()
+    {
+        if (_plan is null || ListScroll.Viewport.Height <= 0) return;
+        var per = PerLine;
+        var top = ListScroll.Offset.Y - TopPad;
+        var first = Math.Max(0, (int)Math.Floor(top / Pitch + 0.01)) * per;
+        var last = Math.Min(_total, (int)Math.Floor((top + ListScroll.Viewport.Height) / Pitch - 0.01 + 1) * per);
+        SetRange(_total == 0 ? TableViewportRange.Empty : TableViewportRange.Of(first + 1, last, _total));
+    }
+
+    /// <summary>Видимые записи сейчас — для нижней панели при смене вида.</summary>
+    public TableViewportRange Range => _range;
+
+    private void SetRange(TableViewportRange range)
+    {
+        if (range == _range) return;
+        _range = range;
+        VisibleRangeChanged?.Invoke(this, range);
+    }
+
+    /// <summary>«‹‹» нижней панели: к первой записи.</summary>
+    public void ScrollToStart() => ListScroll.Offset = default;
+
+    /// <summary>«‹» нижней панели: на экран вверх.</summary>
+    public void ScrollPageBack() =>
+        ListScroll.Offset = new Vector(0, Math.Max(0, ListScroll.Offset.Y - PageStep()));
+
+    /// <summary>«›» нижней панели: на экран вниз.</summary>
+    public void ScrollPageForward() =>
+        ListScroll.Offset = new Vector(0, Math.Min(MaxOffset(), ListScroll.Offset.Y + PageStep()));
+
+    /// <summary>«››» нижней панели: к последней записи.</summary>
+    public void ScrollToEnd() => ListScroll.Offset = new Vector(0, MaxOffset());
+
+    // Экран целыми рядами: после листания верхний ряд стоит ровно у края.
+    private double PageStep() => Math.Max(1, Math.Floor(ListScroll.Viewport.Height / Pitch)) * Pitch;
+    private double MaxOffset() => Math.Max(0, ListScroll.Extent.Height - ListScroll.Viewport.Height);
+
+    // Запись с номером index на экране: прокрутить к ней, если она за краем.
+    private void Reveal(int index)
+    {
+        var top = index / PerLine * Pitch + TopPad;
+        var bottom = top + Pitch + (Cards ? 0 : 0);
+        var view = ListScroll.Offset.Y;
+        if (top < view) ListScroll.Offset = new Vector(0, Math.Max(0, top - TopPad));
+        else if (bottom > view + ListScroll.Viewport.Height)
+            ListScroll.Offset = new Vector(0, bottom - ListScroll.Viewport.Height + (Cards ? TopPad : 0));
+    }
+
     // ── Чтение окна ───────────────────────────────────────────────────────────
 
-    private async Task ReadWindowAsync(int start, int take, List<DbField>? fields = null, Vector? restoreOffset = null,
-                                       int? restoreRecord = null, bool fresh = false, int attempt = 0)
+    private async Task ReadWindowAsync(int start, int take, List<DbField>? fields = null, (int Index, double Shift)? restoreRecord = null,
+                                       bool fresh = false, bool inPlace = false, int? total = null, int? reveal = null,
+                                       int attempt = 0)
     {
         if (_repository is not { } source) return;
         _retry = null;
@@ -210,8 +393,10 @@ public partial class ConstructorListView : UserControl
         var token = request.Token;
         var structure = fresh ? null : _structure;
         var options = ViewOptions.Current(_mode);
-        var count = _total;
-        var hasCursor = _cursors.TryGetValue(start, out var cursor);
+        var count = total ?? (_counted ? _total : 0);
+        var recount = inPlace && total is null;
+        (int Position, int Id) cursor = default;
+        var hasCursor = !fresh && _cursors.TryGetValue(start, out cursor);
         bool Current() => _request == request && !token.IsCancellationRequested &&
             ReferenceEquals(_repository, source) && collection == _collectionId && source.CanReadRelationCollection(collection);
         try
@@ -222,50 +407,66 @@ public partial class ConstructorListView : UserControl
                 var known = structure ?? ViewStructure.Read(reader, collection, fields);
                 var plan = ViewPlan.For(known, options);
                 var rows = hasCursor
-                    ? reader.GetRecordsPageAfter(collection, cursor.Position, cursor.Id, take)
-                    : reader.GetRecordsPage(collection, start, take, total: count > 0 ? count : null);
+                    ? reader.GetRecordsPageAfter(collection, cursor.Position, cursor.Id, take, known.AnyHidden)
+                    : reader.GetRecordsPage(collection, start, take, known.AnyHidden, total: count > 0 ? count : null);
                 token.ThrowIfCancellationRequested();
                 return (Structure: known, Plan: plan, Rows: rows, Prepared: PreparedRow.Read(reader, rows, known, plan));
             }, token);
             if (!Current()) return;
+            if (fresh) _cursors.Clear();
             if (_cursors.Count > 512) _cursors.Clear();
             for (var i = 0; i < page.Rows.Count; i++)
                 _cursors[start + i + 1] = (page.Rows[i].Position, page.Rows[i].Id!.Value);
             // Быстрая прокрутка: пока окно читалось, человек ушел дальше. Раскладывать его незачем —
-            // сразу читаем то, что на экране сейчас; старые строки остаются на своем месте.
-            if (!fresh && restoreOffset is null && restoreRecord is null && count > 0 && _plan is not null
+            // сразу читаем то, что на экране сейчас; там стоят строки «Загрузка…».
+            if (!fresh && restoreRecord is null && count > 0 && _plan is { Provisional: false }
                 && page.Rows.Count == take && !Covers(start, start + take))
             {
                 _request = null;
                 UpdateWindow();
                 return;
             }
+            var firstRead = _plan is null or { Provisional: true };
             _structure = page.Structure;
             _plan = page.Plan;
             _start = start;
             _end = start + page.Rows.Count;
-            if (page.Rows.Count < take || count == 0) _total = _end;
+            if (page.Rows.Count < take)
+            {
+                _total = _end;
+                _counted = true;
+            }
+            else if (count > 0)
+            {
+                _total = Math.Max(count, _end);
+                _counted = total is not null || _counted;
+            }
+            else if (_total < _end) _total = _end;
             _rows = page.Prepared;
             Render();
-            // Первая порция видна до дорогого точного COUNT.
-            if (count == 0 && page.Rows.Count == take)
+            if (restoreRecord is { } anchor)
             {
-                var total = await source.RelationWorkAsync(r => r.CountRecords(collection), token);
+                ListScroll.UpdateLayout();
+                ListScroll.Offset = new Vector(ListScroll.Offset.X,
+                    Math.Max(0, anchor.Index / PerLine * Pitch + TopPad - anchor.Shift - (anchor.Index > 0 || anchor.Shift != 0 ? 0 : TopPad)));
+            }
+            else if (reveal is { } shown)
+            {
+                ListScroll.UpdateLayout();
+                Reveal(shown);
+            }
+            // Первая порция и правки видны до дорогого точного COUNT.
+            if ((!_counted && page.Rows.Count == take) || recount)
+            {
+                var exact = await CountAsync(source, collection, page.Structure.AnyHidden, again: recount).WaitAsync(token);
                 if (!Current()) return;
-                _total = total;
+                _total = exact;
+                _counted = true;
+                if (_end > _total) _end = _total;
                 Render();
             }
-            if (restoreOffset is { } saved)
-            {
-                ListScroll.UpdateLayout();
-                ListScroll.Offset = saved;
-            }
-            else if (restoreRecord is { } first)
-            {
-                ListScroll.UpdateLayout();
-                ListScroll.Offset = new Vector(ListScroll.Offset.X, first / PerLine * Pitch + (first > 0 ? TopPad : 0));
-            }
             _request = null;
+            if (firstRead) Restyle();
             UpdateWindow();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -273,21 +474,38 @@ public partial class ConstructorListView : UserControl
         {
             if (!Current()) return;
             DbErrors.HandleRead(ex, source.DbPath);
+            // Доступ к коллекции закрыт: об этом скажет раздел, открывая ее, — список молчит.
+            if (ex is PermissionDeniedException) return;
             // Короткий отказ (база занята чужой записью) не должен оставить список пустым:
             // повторяем сами, как страницы таблицы, и только потом зовем человека.
-            if (attempt < 3 && ex is not PermissionDeniedException)
+            if (attempt < 3)
             {
                 var ticket = _retry = new object();
                 DispatcherTimer.RunOnce(() =>
                 {
                     if (ReferenceEquals(_retry, ticket))
-                        _ = ReadWindowAsync(start, take, fields, restoreOffset, restoreRecord, fresh, attempt + 1);
+                        _ = ReadWindowAsync(start, take, fields, restoreRecord, fresh, inPlace, total, reveal, attempt + 1);
                 }, TimeSpan.FromMilliseconds(500 << attempt));
             }
             else if (Logging.Diag.Throttle("list-retry:" + source.DbPath, TimeSpan.FromMinutes(1)))
                 DbErrors.Notify?.Invoke("Не удалось прочитать список записей. Откройте коллекцию еще раз.");
         }
         finally { if (_request == request) _request = null; }
+    }
+
+    // Точное число записей — на своем подключении, как у таблицы (COUNT на 10 млн — около
+    // секунды): окна записей не ждут его в очереди чтения. Начатый подсчет той же коллекции
+    // переживает смену «Списка» и «Карточек»; again — после правок посчитать заново.
+    private (ConstructorRepository Source, int Collection, bool Hidden, Task<int> Count)? _counting;
+
+    private Task<int> CountAsync(ConstructorRepository source, int collection, bool hidden, bool again)
+    {
+        if (!again && _counting is { } running && ReferenceEquals(running.Source, source) && running.Collection == collection
+            && running.Hidden == hidden && !running.Count.IsCompleted)
+            return running.Count;
+        var count = source.CountRecordsAsync(collection, hidden);
+        _counting = (source, collection, hidden, count);
+        return count;
     }
 
     // ── Построение строк и карточек ──────────────────────────────────────────
@@ -301,54 +519,44 @@ public partial class ConstructorListView : UserControl
     private IReadOnlyList<ViewLook> _looks = [];
     private readonly List<RecordView> _pool = [];
     private int _stamp;
-    private Button? _listAdd, _cardAdd;
+    private Border? _addTile;
 
     private void Render()
     {
         if (_plan is not { } plan) return;
-        var key = (plan.Options, string.Join("|", plan.Shown.Select(f => $"{f.Key}:{f.Field.Name}:{f.Field.FieldType}:{f.Field.IsDescription}")));
+        var key = (plan.Options, plan.Provisional,
+                   string.Join("|", plan.Shown.Select(f => $"{f.Key}:{f.Field.Name}:{f.Field.FieldType}:{f.Field.IsDescription}")));
         if (!Equals(key, _layoutKey))
         {
             _layoutKey = key;
             _pool.Clear();
-            RecordsPanel.Children.Clear();
-            ListFooter.Children.Clear();
-            _listAdd = _cardAdd = null;
+            RecordsPanel.ClearRecords();
+            _addTile = null;
             _looks = plan.Shown.Select(f => ViewLook.For(f, plan.Options.Names)).ToList();
         }
         ViewHost.Margin = Cards ? new Thickness(TopPad) : default;
-        RecordsPanel.Set(plan.Pitch, PerLine, Cards ? TotalLines : _total);
-        if (Cards)
+        RecordsPanel.Outline = Cards ? Resource("RadiusMedium", new CornerRadius(8)) : null;
+        RecordsPanel.Set(plan.Pitch, PerLine, TotalLines);
+        if (_addTile is null)
         {
-            ListFooter.IsVisible = false;
-            if (_cardAdd is null)
-            {
-                _cardAdd = AddButton("viewCard", plan.CardHeight);
-                RecordsPanel.Children.Add(_cardAdd);
-            }
-            ViewWindowPanel.SetIndex(_cardAdd, _total);
-            _cardAdd.IsVisible = _end >= _total;
+            _addTile = AddButton(Cards ? "viewCard" : "viewRow", Cards ? plan.CardHeight : plan.Pitch);
+            RecordsPanel.Children.Add(_addTile);
         }
-        else
-        {
-            if (_listAdd is null)
-            {
-                _listAdd = AddButton("viewRow", plan.Pitch);
-                ListFooter.Children.Add(_listAdd);
-            }
-            ListFooter.IsVisible = true;
-        }
+        ViewWindowPanel.SetIndex(_addTile, _total);
+        _addTile.IsVisible = AddShown;
         ShowVisible();
     }
 
-    // Показать записи окна, попавшие на экран (и ряд над и под ним).
+    // Показать записи, попавшие на экран (и ряд над и под ним): прочитанные — с данными,
+    // остальные — строкой «Загрузка…» на своем месте.
     private void ShowVisible()
     {
-        if (_plan is not { } plan || _rows.Count == 0 && _pool.Count == 0) return;
+        if (_plan is not { } plan) return;
         var per = PerLine;
-        var lines = VisibleLines + 2;
-        var from = Math.Max(_start, Math.Max(0, FirstVisibleLine - 1) * per);
-        var to = Math.Min(_end, from / per * per + lines * per);
+        var total = DisplayTotal;
+        var firstLine = Math.Max(0, FirstVisibleLine - 1);
+        var from = Math.Min(total, firstLine * per);
+        var to = Math.Min(total, (firstLine + VisibleLines + 2) * per);
         // Элементов не меньше, чем записей на экране: тогда номера по кругу не совпадают.
         var needed = to - from;
         if (_pool.Count < needed)
@@ -363,66 +571,99 @@ public partial class ConstructorListView : UserControl
             RecordsPanel.Children.InsertRange(0, added);
         }
         var stamp = ++_stamp;
-        var current = _panelOpen ? _current : null;
         for (var i = from; i < to; i++)
         {
             var view = _pool[i % _pool.Count];
-            view.Show(_rows[i - _start], i, current);
+            if (i >= _start && i < _end && i - _start < _rows.Count) view.Show(_rows[i - _start], i, this);
+            else view.ShowLoading(i, this);
             view.Stamp = stamp;
         }
         foreach (var view in _pool)
             if (view.Stamp != stamp) view.Hide();
+        UpdateRange();
     }
 
-    // Кнопка записи: щелчок открывает, правый щелчок — меню. Номер записи меняется при прокрутке.
-    private Button RecordButton(string kind, double height, Func<int> id)
+    // Выделение, открытая запись или цвет записей поменялись: перекрасить видимые.
+    private void Restyle()
     {
-        var button = new Button { Height = height, IsVisible = false };
-        button.Classes.Add(kind);
-        button.Click += (_, _) => RecordClicked?.Invoke(this, id());
-        button.ContextRequested += (_, e) =>
-        {
-            e.Handled = true;
-            RecordMenu(id()).Open(button);
-        };
-        return button;
+        foreach (var view in _pool)
+            if (view.Root.IsVisible) view.Mark(this);
     }
+
+    private bool IsSelected(int id) => _selected.Contains(id);
+    private bool IsOpen(int id) => _panelOpen && _current == id;
+    private RowStyle StyleOf(int id) => _structure?.Styles.GetValueOrDefault(id) ?? default;
 
     // Строка или карточка. Помнит, какую запись показывает: повторный показ той же ничего не меняет.
     private abstract class RecordView
     {
-        public Button Root { get; protected init; } = null!;
+        public Border Root { get; protected init; } = null!;
         public int Stamp;
-        protected int Id;
+        public int Index = -1;
+        public int Id;   // 0 — строка «Загрузка…»
         private PreparedRow? _row;
-        private int _index = -1;
+        private bool _loading;
 
-        public void Show(PreparedRow row, int index, int? current)
+        public void Show(PreparedRow row, int index, ConstructorListView owner)
         {
-            if (!ReferenceEquals(row, _row) || index != _index)
+            if (_loading || !ReferenceEquals(row, _row) || index != Index)
             {
+                _loading = false;
                 _row = row;
-                _index = index;
+                Index = index;
                 Id = row.Id;
                 Root.Tag = row.Id;
                 ViewWindowPanel.SetIndex(Root, index);
                 Fill(row, index);
             }
-            MarkCurrent(current);
+            Mark(owner);
             Root.IsVisible = true;
         }
 
-        public void MarkCurrent(int? current) => Root.Classes.Set("current", _row is not null && _row.Id == current);
+        public void ShowLoading(int index, ConstructorListView owner)
+        {
+            if (!_loading || index != Index)
+            {
+                _loading = true;
+                _row = null;
+                Index = index;
+                Id = 0;
+                Root.Tag = null;
+                ViewWindowPanel.SetIndex(Root, index);
+                FillLoading(index);
+            }
+            Mark(owner);
+            Root.IsVisible = true;
+        }
+
+        // Выделение, открытая запись и цвет записи («Изменить цвет», общий с таблицей).
+        public void Mark(ConstructorListView owner)
+        {
+            var selected = Id > 0 && owner.IsSelected(Id);
+            var open = Id > 0 && owner.IsOpen(Id);
+            Root.Classes.Set("selected", selected);
+            Root.Classes.Set("current", open);
+            var style = Id > 0 ? owner.StyleOf(Id) : default;
+            // У выделенной записи заливку дает выделение, как у строки таблицы.
+            if (style.Bg is not null && !selected && !open && ColorTools.Fill(style.Bg) is { } fill) Root.Background = fill;
+            else Root.ClearValue(Border.BackgroundProperty);
+            Paint(style.Fg is not null ? ColorTools.Text(style.Fg) : null);
+        }
 
         public void Hide()
         {
             _row = null;
-            _index = -1;
+            _loading = false;
+            Index = -1;
+            Id = 0;
             Root.Tag = null;
             Root.IsVisible = false;
         }
 
         protected abstract void Fill(PreparedRow row, int index);
+        protected abstract void FillLoading(int index);
+        // Цвет текста записи; null — обычный.
+        protected abstract void Paint(IBrush? text);
     }
 
     private sealed class RowView : RecordView
@@ -431,10 +672,11 @@ public partial class ConstructorListView : UserControl
         private readonly ViewText? _description;
         private readonly CellView[] _cells;
         private readonly bool _stripes;
+        private bool _loading;
 
         public RowView(ConstructorListView owner, ViewPlan plan, IReadOnlyList<ViewLook> looks)
         {
-            Root = owner.RecordButton("viewRow", plan.Pitch, () => Id);
+            Root = owner.RecordBox("viewRow", plan.Pitch, this);
             _stripes = plan.Options.Stripes;
             var panel = new ViewRowPanel { Widths = looks.Select(l => l.ListWidth).ToArray() };
             _title = Text("");
@@ -452,15 +694,31 @@ public partial class ConstructorListView : UserControl
             else panel.Children.Add(_title);
             _cells = looks.Select(l => new CellView(l, null)).ToArray();
             foreach (var cell in _cells) panel.Children.Add(cell.Root);
-            Root.Content = panel;
+            Root.Child = panel;
         }
 
         protected override void Fill(PreparedRow row, int index)
         {
+            _loading = false;
             Root.Classes.Set("stripe", index % 2 == 1 && _stripes);
             _title.Text = row.Title;
             if (_description is not null) _description.Text = row.Description;
-            for (var i = 0; i < _cells.Length; i++) _cells[i].Show(row.Values[i], "");
+            for (var i = 0; i < _cells.Length; i++) _cells[i].Show(row.Values[i], "", null);
+        }
+
+        protected override void FillLoading(int index)
+        {
+            _loading = true;
+            Root.Classes.Set("stripe", index % 2 == 1 && _stripes);
+            _title.Text = LoadingText;
+            if (_description is not null) _description.Text = "";
+            foreach (var cell in _cells) cell.Show("", "", null);
+        }
+
+        protected override void Paint(IBrush? text)
+        {
+            _title.Foreground = _loading ? AppTheme.Brush("BrushSecondaryText") : text ?? AppTheme.Brush("BrushPrimaryText");
+            foreach (var cell in _cells) cell.Paint(text);
         }
     }
 
@@ -470,14 +728,13 @@ public partial class ConstructorListView : UserControl
         private readonly ViewCardBody _body;
         private readonly CellView[] _cells;
         private readonly string _empty;
-        private readonly bool _stripe;
+        private bool _loading;
 
         public CardView(ConstructorListView owner, ViewPlan plan, IReadOnlyList<ViewLook> looks)
         {
             var card = plan.Options.Card;
-            Root = owner.RecordButton("viewCard", plan.CardHeight, () => Id);
+            Root = owner.RecordBox("viewCard", plan.CardHeight, this);
             _empty = plan.Options.EmptyDash ? "—" : "";
-            _stripe = plan.Options.Stripe;
             _title = new ViewText
             {
                 FontWeight = FontWeight.Bold,
@@ -491,16 +748,31 @@ public partial class ConstructorListView : UserControl
             _body = new ViewCardBody { Children = { _title } };
             _cells = looks.Select(l => new CellView(l, card)).ToArray();
             foreach (var cell in _cells) _body.Children.Add(cell.Root);
-            Root.Content = _body;
+            Root.Child = _body;
         }
 
         protected override void Fill(PreparedRow row, int index)
         {
+            _loading = false;
             _title.Text = row.Title;
-            _body.ShowStripe(_stripe && row.Status.Length > 0 ? AppTheme.Brush(StatusTone(row.Status).Stripe) : null);
-            for (var i = 0; i < _cells.Length; i++) _cells[i].Show(row.Values[i], _empty);
+            for (var i = 0; i < _cells.Length; i++) _cells[i].Show(row.Values[i], _empty, null);
+        }
+
+        protected override void FillLoading(int index)
+        {
+            _loading = true;
+            _title.Text = LoadingText;
+            foreach (var cell in _cells) cell.Show("", "", null);
+        }
+
+        protected override void Paint(IBrush? text)
+        {
+            _title.Foreground = _loading ? AppTheme.Brush("BrushSecondaryText") : text ?? AppTheme.Brush("BrushHeading");
+            foreach (var cell in _cells) cell.Paint(text);
         }
     }
+
+    private const string LoadingText = "Загрузка…";
 
     // Значение свойства: подпись (значок или название) и текст; статус и список — плашкой. Пустое
     // значение без прочерка скрыто: в строке списка ячейка пуста, на карточке свойства ниже
@@ -509,6 +781,8 @@ public partial class ConstructorListView : UserControl
     {
         public readonly ViewCell Root;
         private readonly bool _pill, _status;
+        private bool _plain, _filled;
+        private IBrush? _text;
 
         public CellView(ViewLook look, CardLayout? card)
         {
@@ -534,7 +808,7 @@ public partial class ConstructorListView : UserControl
             };
         }
 
-        public void Show(string text, string empty)
+        public void Show(string text, string empty, IBrush? color)
         {
             if (text.Length == 0 && empty.Length == 0)
             {
@@ -542,18 +816,27 @@ public partial class ConstructorListView : UserControl
                 return;
             }
             Root.IsVisible = true;
-            if (_pill && text.Length > 0)
+            _filled = text.Length > 0;
+            _plain = !(_pill && _filled);
+            if (!_plain)
             {
-                var (bg, fg) = StatusTone(_status ? text : "").Pill;
+                var (bg, fg) = StatusTone(_status ? text : "");
                 Root.Pill = AppTheme.Brush(bg);
                 Root.Foreground = AppTheme.Brush(fg);
             }
             else
             {
                 Root.Pill = null;
-                Root.Foreground = AppTheme.Brush(text.Length > 0 ? "BrushPrimaryText" : "BrushSecondaryText");
+                Paint(color ?? _text);
             }
-            Root.Text = text.Length > 0 ? text : empty;
+            Root.Text = _filled ? text : empty;
+        }
+
+        // Цвет текста записи красит значение, но не плашку статуса и не прочерк.
+        public void Paint(IBrush? text)
+        {
+            _text = text;
+            if (_plain) Root.Foreground = _filled ? text ?? AppTheme.Brush("BrushPrimaryText") : AppTheme.Brush("BrushSecondaryText");
         }
     }
 
@@ -564,47 +847,360 @@ public partial class ConstructorListView : UserControl
         VerticalAlignment = VerticalAlignment.Center,
     };
 
-    private Button AddButton(string kind, double height)
+    // Рамка записи: нажатие выделяет и открывает запись, правое — меню.
+    private Border RecordBox(string kind, double height, RecordView view)
     {
-        var button = new Button { Height = height };
-        button.Classes.Add(kind);
-        button.Classes.Add("add");
-        var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var box = new Border { Height = height, IsVisible = false };
+        box.Classes.Add(kind);
+        box.PointerPressed += (_, e) => OnRecordPressed(view, e);
+        WatchLine(box);
+        return box;
+    }
+
+    // Линии записей рисует поле (ViewWindowPanel): цвет рамки сменился (выделение, указатель) —
+    // перерисовать их.
+    private void WatchLine(Border box) => box.PropertyChanged += (_, e) =>
+    {
+        if (e.Property == Border.BorderBrushProperty) RecordsPanel.InvalidateLines();
+    };
+
+    // «Новая запись»: в конце списка строкой, в сетке карточек — плиткой на месте следующей.
+    private Border AddButton(string kind, double height)
+    {
+        var box = new Border { Height = height };
+        box.Classes.Add(kind);
+        box.Classes.Add("add");
+        WatchLine(box);
+        var label = new StackPanel
+        {
+            Orientation         = Orientation.Horizontal,
+            Spacing             = 8,
+            VerticalAlignment   = VerticalAlignment.Center,
+            HorizontalAlignment = kind == "viewCard" ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+        };
         if (Application.Current?.TryFindResource("IconPlus", out var plus) == true && plus is Geometry geometry)
         {
             var icon = MenuIcons.StrokeIcon(geometry, Brushes.Transparent);
             icon.Width = icon.Height = 16;
             if (icon.Child is Canvas { Children: [Avalonia.Controls.Shapes.Path path] })
-                path.Bind(Avalonia.Controls.Shapes.Shape.StrokeProperty, button.GetObservable(ForegroundProperty));
+                path.Bind(Avalonia.Controls.Shapes.Shape.StrokeProperty, box.GetObservable(TextElement.ForegroundProperty));
             label.Children.Add(icon);
         }
         label.Children.Add(new TextBlock { Text = "Новая запись", VerticalAlignment = VerticalAlignment.Center });
-        button.Content = label;
-        button.Click += (_, _) => RecordCreateRequested?.Invoke(this, EventArgs.Empty);
-        return button;
+        box.Child = label;
+        box.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(box).Properties.IsLeftButtonPressed) return;
+            e.Handled = true;
+            Focus();
+            PermissionNotice.Run(this, Can(PermAction.CreateRecord), PermAction.CreateRecord,
+                () => RecordCreateRequested?.Invoke(this, (ConstructorSettings.OpenNewRecord, null)));
+        };
+        return box;
     }
 
-    private ContextMenu RecordMenu(int id)
+    // Плашка статуса — тех же цветов, что стадия задачи.
+    private static (string Bg, string Fg) StatusTone(string status) => status switch
     {
-        var open = new MenuItem { Header = "Открыть" };
-        open.Click += (_, _) => RecordClicked?.Invoke(this, id);
-        var create = new MenuItem { Header = MenuIcons.CreateRecordHeader() };
-        create.Click += (_, _) => RecordCreateRequested?.Invoke(this, EventArgs.Empty);
-        var delete = new MenuItem { Header = MenuIcons.DeleteHeader() };
-        delete.Click += (_, _) => RecordDeleteRequested?.Invoke(this, id);
-        return new ContextMenu { Items = { open, create, new Separator(), delete } };
-    }
-
-    // Плашка статуса — тех же цветов, что стадия задачи; полоса карточки — цвета ее текста.
-    private static ((string Bg, string Fg) Pill, string Stripe) StatusTone(string status) => status switch
-    {
-        ConstructorRepository.TaskStatusActive => (("BrushAccentLight", "BrushLink"), "BrushAccent"),
-        ConstructorRepository.TaskStatusDone   => (("BrushGreenLight", "BrushGreen"), "BrushGreen"),
-        _                                      => (("BrushSecondaryBg", "BrushSecondaryText"), "BrushLineStrong"),
+        ConstructorRepository.TaskStatusActive => ("BrushAccentLight", "BrushLink"),
+        ConstructorRepository.TaskStatusDone   => ("BrushGreenLight", "BrushGreen"),
+        _                                      => ("BrushSecondaryBg", "BrushSecondaryText"),
     };
 
     private static T Resource<T>(string key, T fallback) =>
         Application.Current?.TryFindResource(key, out var value) == true && value is T typed ? typed : fallback;
+
+    // ── Выделение и щелчки ────────────────────────────────────────────────────
+    //
+    // Как у столбца «№» таблицы: обычный щелчок выделяет одну запись и открывает ее (при настройке
+    // «двойным щелчком» — на втором), Ctrl или Shift добавляют или убирают запись, Ctrl+Shift —
+    // все записи от последней выделенной щелчком, правый щелчок вне выделения выделяет одну, а
+    // внутри — оставляет выделение, и меню работает по всему набору.
+
+    private void OnRecordPressed(RecordView view, PointerPressedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(view.Root).Properties;
+        var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
+        e.Handled = true;
+        Focus();
+        if (view.Id <= 0) return;   // «Загрузка…» — записи еще нет
+        var (id, index) = (view.Id, view.Index);
+        if (point.IsLeftButtonPressed)
+        {
+            if (shift && ctrl && _anchorIndex >= 0) { SelectRange(_anchorIndex, index); return; }
+            if (shift || ctrl)
+            {
+                Toggle(id);
+                if (_selected.Contains(id)) _anchorIndex = _focusIndex = index;
+                return;
+            }
+            Select([id]);
+            _anchorIndex = _focusIndex = index;
+            if (!ConstructorSettings.OpenByDoubleClick || e.ClickCount >= 2) RecordClicked?.Invoke(this, id);
+        }
+        else if (point.IsRightButtonPressed)
+        {
+            if (!_selected.Contains(id))
+            {
+                Select([id]);
+                _anchorIndex = _focusIndex = index;
+            }
+            LastMenu = RecordMenu(id, index);
+            LastMenu.Open(view.Root);
+        }
+    }
+
+    /// <summary>Выделить ровно эти записи.</summary>
+    public void Select(IEnumerable<int> ids)
+    {
+        _selection.Clear();
+        _selected.Clear();
+        foreach (var id in ids)
+            if (id > 0 && _selected.Add(id)) _selection.Add(id);
+        Restyle();
+    }
+
+    public void ClearSelection() => Select([]);
+
+    private void Toggle(int id)
+    {
+        if (_selected.Remove(id)) _selection.Remove(id);
+        else if (_selected.Add(id)) _selection.Add(id);
+        Restyle();
+    }
+
+    // Ctrl+Shift: добавить записи между якорем и щелчком. Непрочитанные (прокрутили далеко)
+    // дочитываются в фоне, как выделение диапазона в таблице.
+    private async void SelectRange(int from, int to)
+    {
+        if (_repository is not { } source || _structure is not { } structure) return;
+        var (first, last) = (Math.Min(from, to), Math.Max(from, to));
+        var collection = _collectionId;
+        List<int> ids;
+        if (first >= _start && last < _end) ids = [.. _rows.Skip(first - _start).Take(last - first + 1).Select(r => r.Id)];
+        else
+        {
+            try
+            {
+                ids = await source.RelationWorkAsync(r => r.GetRecordsPage(collection, first, last - first + 1, structure.AnyHidden)
+                                                            .Select(x => x.Id!.Value).ToList());
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                DbErrors.HandleRead(ex, source.DbPath);
+                return;
+            }
+            if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
+        }
+        // Список собирается до Select: тот сначала очищает выделение.
+        Select([.. _selection, .. ids]);
+        _focusIndex = to;
+    }
+
+    // Записи, к которым применяется команда: все выделение, если запись в нем, иначе только она.
+    private List<int> Targets(int id) => _selected.Contains(id) && _selection.Count > 1 ? [.. _selection] : [id];
+
+    // Записи для команды с клавиатуры: выделение, иначе запись, от которой ходят стрелки.
+    private List<int> KeyTargets()
+    {
+        if (_selection.Count > 0) return [.. _selection];
+        return _focusIndex >= _start && _focusIndex < _end ? [_rows[_focusIndex - _start].Id] : [];
+    }
+
+    private bool Can(PermAction action) => _repository?.Permissions?.Can(action, _collectionId) ?? true;
+
+    // Запрещенное действие не гасим, а объясняем по клику, как в меню таблицы.
+    private void Guarded(MenuItem item, PermAction action, Action run) =>
+        item.Click += (_, _) => PermissionNotice.Run(this, Can(action), action, run);
+
+    // ── Меню записи ───────────────────────────────────────────────────────────
+
+    /// <summary>Для стендов: последнее открытое меню записи.</summary>
+    internal ContextMenu? LastMenu { get; private set; }
+
+    private ContextMenu RecordMenu(int id, int index)
+    {
+        var menu = new ContextMenu();
+
+        var create = new MenuItem { Header = MenuIcons.CreateRecordHeader() }.WithGesture("table.createRecord", this);
+        Guarded(create, PermAction.CreateRecord,
+            () => RecordCreateRequested?.Invoke(this, (ConstructorSettings.OpenNewRecord, id)));
+        menu.Items.Add(create);
+        menu.Items.Add(new Separator());
+
+        var edit = new MenuItem { Header = MenuIcons.EditHeader() }.WithGesture("table.openRecord", this);
+        edit.Click += (_, _) => RecordClicked?.Invoke(this, id);
+        menu.Items.Add(edit);
+
+        var duplicate = new MenuItem { Header = MenuIcons.DuplicateHeader() }.WithGesture("table.duplicateRecord", this);
+        Guarded(duplicate, PermAction.DuplicateRecord, () => RecordDuplicateRequested?.Invoke(this, Targets(id)));
+        menu.Items.Add(duplicate);
+
+        // Перенос = изъятие записи из коллекции: право как у удаления.
+        var relocate = new MenuItem { Header = MenuIcons.LocationHeader() }.WithGesture("table.relocateRecords", this);
+        Guarded(relocate, PermAction.DeleteRecord, () => RecordRelocateRequested?.Invoke(this, Targets(id)));
+        menu.Items.Add(relocate);
+
+        var display = new MenuItem { Header = MenuIcons.DisplayHeader() }.WithGesture("table.recordDisplay", this);
+        display.Click += (_, _) => RecordDisplayRequested?.Invoke(this, EventArgs.Empty);
+        menu.Items.Add(display);
+
+        // Цвет записи — тот же, что у строки таблицы: задан в одном виде — виден во всех.
+        var color = new MenuItem { Header = MenuIcons.ColorHeader(), IsEnabled = Can(PermAction.EditRecord) };
+        MenuIcons.FixSubmenuGap(color);
+        var style = StyleOf(id);
+        var what = Cards ? "карточки" : "строки";
+        color.Items.Add(ColorMenu.Build($"Фон {what}", style.Bg, hex => ApplyRowStyle(Targets(id), StyleAspect.Background, hex)));
+        color.Items.Add(ColorMenu.Build($"Цвет текста {what}", style.Fg, hex => ApplyRowStyle(Targets(id), StyleAspect.Text, hex)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(color);
+
+        var canUp = index > 0;
+        var canDown = !_counted || index < _total - 1;
+        if (canUp || canDown)
+        {
+            menu.Items.Add(new Separator());
+            if (canUp)
+            {
+                var up = new MenuItem { Header = MenuIcons.MoveUpHeader() }.WithGesture("table.moveRecordUp", this);
+                Guarded(up, PermAction.EditRecord, () => MoveRecord(id, up: true));
+                menu.Items.Add(up);
+            }
+            if (canDown)
+            {
+                var down = new MenuItem { Header = MenuIcons.MoveDownHeader() }.WithGesture("table.moveRecordDown", this);
+                Guarded(down, PermAction.EditRecord, () => MoveRecord(id, up: false));
+                menu.Items.Add(down);
+            }
+        }
+
+        menu.Items.Add(new Separator());
+        var delete = new MenuItem { Header = MenuIcons.DeleteHeader() }.WithGesture("table.deleteRecords", this);
+        Guarded(delete, PermAction.DeleteRecord, () => RecordsDeleteRequested?.Invoke(this, Targets(id)));
+        menu.Items.Add(delete);
+        return menu;
+    }
+
+    // Цвет записей пишется в базу в фоне; на экране — сразу после записи.
+    private async void ApplyRowStyle(List<int> ids, StyleAspect aspect, string? hex)
+    {
+        if (_repository is not { } source || ids.Count == 0) return;
+        var collection = _collectionId;
+        try { await source.StructureWriteAsync(r => r.SetRowStyle(collection, ids, aspect, hex)); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DbErrors.HandleAction(ex, source.DbPath);
+            return;
+        }
+        if (!ReferenceEquals(source, _repository) || collection != _collectionId || _structure is not { } structure) return;
+        var styles = new Dictionary<int, RowStyle>(structure.Styles);
+        foreach (var id in ids)
+        {
+            var style = styles.GetValueOrDefault(id);
+            style = aspect == StyleAspect.Background ? style with { Bg = hex } : style with { Fg = hex };
+            if (style.Bg is null && style.Fg is null && style.HAlign is null && style.VAlign is null) styles.Remove(id);
+            else styles[id] = style;
+        }
+        _structure = structure with { Styles = styles };
+        Restyle();
+    }
+
+    // Сдвиг записи на место соседа: окно перечитывается на месте, выделение идет за записью.
+    private async void MoveRecord(int id, bool up)
+    {
+        if (_repository is not { } source) return;
+        var collection = _collectionId;
+        try { await source.StructureWriteAsync(r => r.MoveRecord(collection, id, up)); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DbErrors.HandleAction(ex, source.DbPath);
+            return;
+        }
+        if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
+        var index = IndexOf(id);
+        Select([id]);
+        if (index is { } at) _focusIndex = _anchorIndex = Math.Max(0, at + (up ? -1 : 1));
+        Refresh(0, reveal: _focusIndex >= 0 ? _focusIndex : null);
+    }
+
+    // ── Клавиши ───────────────────────────────────────────────────────────────
+    //
+    // Те же сочетания, что у записей таблицы (настраиваются в «Сочетаниях клавиш»): цель — выделенные
+    // записи. Стрелки двигают выделение, Enter открывает запись, Escape снимает выделение.
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (_repository is not null && HandleKey(e)) e.Handled = true;
+        else base.OnKeyDown(e);
+    }
+
+    private bool HandleKey(KeyEventArgs e)
+    {
+        if (ShortcutSettings.Matches("table.createRecord", e))
+        {
+            var after = KeyTargets() is [var one] ? one : (int?)null;
+            PermissionNotice.Run(this, Can(PermAction.CreateRecord), PermAction.CreateRecord,
+                () => RecordCreateRequested?.Invoke(this, (ConstructorSettings.OpenNewRecord, after)));
+            return true;
+        }
+        if (ShortcutSettings.Matches("table.openRecord", e) || e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
+        {
+            if (KeyTargets() is not [var id, ..]) return false;
+            RecordClicked?.Invoke(this, id);
+            return true;
+        }
+        if (ShortcutSettings.Matches("table.duplicateRecord", e)) return Command(PermAction.DuplicateRecord, RecordDuplicateRequested);
+        if (ShortcutSettings.Matches("table.relocateRecords", e)) return Command(PermAction.DeleteRecord, RecordRelocateRequested);
+        if (ShortcutSettings.Matches("table.deleteRecords", e)) return Command(PermAction.DeleteRecord, RecordsDeleteRequested);
+        if (ShortcutSettings.Matches("table.recordDisplay", e))
+        {
+            RecordDisplayRequested?.Invoke(this, EventArgs.Empty);
+            return true;
+        }
+        if (ShortcutSettings.Matches("table.moveRecordUp", e) || ShortcutSettings.Matches("table.moveRecordDown", e))
+        {
+            if (KeyTargets() is not [var id]) return false;
+            var up = ShortcutSettings.Matches("table.moveRecordUp", e);
+            PermissionNotice.Run(this, Can(PermAction.EditRecord), PermAction.EditRecord, () => MoveRecord(id, up));
+            return true;
+        }
+        if (e.KeyModifiers != KeyModifiers.None) return false;
+        switch (e.Key)
+        {
+            case Key.Escape when _selection.Count > 0:
+                ClearSelection();
+                return true;
+            case Key.Up:    return Step(-PerLine);
+            case Key.Down:  return Step(PerLine);
+            case Key.Left when Cards:  return Step(-1);
+            case Key.Right when Cards: return Step(1);
+            case Key.PageUp:   ScrollPageBack();    return true;
+            case Key.PageDown: ScrollPageForward(); return true;
+            case Key.Home:     ScrollToStart();     return true;
+            case Key.End:      ScrollToEnd();       return true;
+        }
+        return false;
+
+        bool Command(PermAction action, EventHandler<IReadOnlyList<int>>? handler)
+        {
+            if (KeyTargets() is not { Count: > 0 } ids) return false;
+            PermissionNotice.Run(this, Can(action), action, () => handler?.Invoke(this, ids));
+            return true;
+        }
+    }
+
+    // Стрелка: выделить соседнюю запись и показать ее.
+    private bool Step(int delta)
+    {
+        var from = _focusIndex >= 0 ? _focusIndex : FirstVisibleLine * PerLine - delta;
+        var to = Math.Clamp(from + delta, 0, Math.Max(0, _total - 1));
+        if (_total == 0 || to == _focusIndex) return _total > 0;
+        _focusIndex = _anchorIndex = to;
+        Reveal(to);
+        if (to >= _start && to < _end) Select([_rows[to - _start].Id]);
+        return true;
+    }
 
     // ── Выбор свойств ─────────────────────────────────────────────────────────
 
@@ -618,7 +1214,7 @@ public partial class ConstructorListView : UserControl
     // Состояние окна: все свойства в порядке столбцов, показанные и предел.
     internal (IReadOnlyList<DbField> Options, IReadOnlyList<string> Shown, int Limit, string Title, string TitleLabel)? PickerState()
     {
-        if (_structure is not { } structure || _plan is not { } plan) return null;
+        if (_structure is not { } structure || _plan is not { Provisional: false } plan) return null;
         var options = ViewPlan.Available(structure, plan.Options).Select(f => f.Field).ToList();
         return (options, plan.Shown.Select(f => f.Field.Id!.Value.ToString()).ToList(), plan.Options.Limit,
                 Cards ? "Свойства на карточке" : "Свойства в списке", structure.TitleLabel);
@@ -677,7 +1273,7 @@ public partial class ConstructorListView : UserControl
                     DbErrors.HandleAction(ex, next.Source.DbPath);
                     // Выбор не записан: показываем то, что в базе.
                     if (ReferenceEquals(next.Source, _repository) && next.Collection == _collectionId && next.View == _mode)
-                        Load(next.Source, next.Collection, mode: _mode);
+                        Refresh();
                 }
             }
         }
@@ -686,14 +1282,16 @@ public partial class ConstructorListView : UserControl
 
     // ── Данные вида ───────────────────────────────────────────────────────────
 
-    /// <summary>Свойства коллекции, их порядок как у столбцов таблицы и выбор видов.</summary>
+    /// <summary>Свойства коллекции, их порядок как у столбцов таблицы, выбор видов, оформление записей
+    /// (цвет, общий с таблицей) и есть ли скрытые окном «Отображение записей».</summary>
     private sealed record ViewStructure(
         IReadOnlyList<ViewField> Fields,
         IReadOnlyList<string> Defaults,
         ConstructorRepository.ViewPropertyMarks Marks,
         string TitleLabel,
         int? DescriptionId,
-        int? StatusId)
+        IReadOnlyDictionary<int, RowStyle> Styles,
+        bool AnyHidden)
     {
         public static ViewStructure Read(ConstructorRepository reader, int collection, List<DbField>? fields)
         {
@@ -707,7 +1305,8 @@ public partial class ConstructorListView : UserControl
             return new ViewStructure(ordered, CollectionViewProperties.Defaults(own), reader.GetViewProperties(collection),
                 names.GetValueOrDefault(TableRowVm.TitleKey, "Название"),
                 own.FirstOrDefault(f => f.IsDescription)?.Id,
-                own.OrderBy(f => f.Position).ThenBy(f => f.Id).FirstOrDefault(f => f.FieldType == "status")?.Id);
+                reader.GetRowStyles(collection),
+                reader.GetRecordDisplay(collection).Values.Any(d => !d.Visible));
         }
     }
 
@@ -722,7 +1321,7 @@ public partial class ConstructorListView : UserControl
     /// <summary>Настройки раздела, с которыми построен вид. Сравниваются целиком: изменилось хоть
     /// что-то — окно перечитывается.</summary>
     private sealed record ViewOptions(string Mode, int Limit, int ListHeight, bool DescriptionUnder, bool Stripes,
-                                      CardLayout Card, bool EmptyDash, bool Stripe, bool Names)
+                                      CardLayout Card, bool EmptyDash, bool Names)
     {
         public static ViewOptions Current(string mode)
         {
@@ -730,13 +1329,15 @@ public partial class ConstructorListView : UserControl
             var cards = mode == CollectionViewLayout.Cards;
             return new(mode, cards ? card.Limit : ConstructorSettings.ListProperties, ConstructorSettings.ListRowHeight,
                 !cards && ConstructorSettings.ListDescription, ConstructorSettings.ListStripes, card,
-                ConstructorSettings.CardEmptyDash, cards && ConstructorSettings.CardStatusStripe, ConstructorSettings.PropertyNames);
+                ConstructorSettings.CardEmptyDash, ConstructorSettings.PropertyNames);
         }
     }
 
-    /// <summary>Что показано: свойства по выбору и пределу, высота строки или карточки.</summary>
+    /// <summary>Что показано: свойства по выбору и пределу, высота строки или карточки.
+    /// <see cref="Provisional"/> — свойства еще не прочитаны: на экране строки «Загрузка…» высотой
+    /// карточки со статусом и датой.</summary>
     private sealed record ViewPlan(ViewOptions Options, IReadOnlyList<ViewField> Shown, double CardHeight, double Pitch,
-                                   int? DescriptionUnderId, int? StatusId)
+                                   int? DescriptionUnderId, bool Provisional = false)
     {
         public bool DescriptionUnder => Options.DescriptionUnder;
 
@@ -754,14 +1355,22 @@ public partial class ConstructorListView : UserControl
             var cardHeight = CollectionViewLayout.CardHeight(options.Card, shown.Select(f => f.Field.IsDescription).ToList());
             var pitch = cards ? cardHeight + CollectionViewLayout.CardGap
                 : CollectionViewLayout.ListRowHeight(options.ListHeight, options.DescriptionUnder);
-            return new(options, shown, cardHeight, pitch,
-                options.DescriptionUnder ? structure.DescriptionId : null, options.Stripe ? structure.StatusId : null);
+            return new(options, shown, cardHeight, pitch, options.DescriptionUnder ? structure.DescriptionId : null);
+        }
+
+        public static ViewPlan Placeholder(ViewOptions options)
+        {
+            var cards = options.Mode == CollectionViewLayout.Cards;
+            var cardHeight = CollectionViewLayout.CardHeight(options.Card, [false, false]);
+            var pitch = cards ? cardHeight + CollectionViewLayout.CardGap
+                : CollectionViewLayout.ListRowHeight(options.ListHeight, options.DescriptionUnder);
+            return new(options, [], cardHeight, pitch, null, Provisional: true);
         }
     }
 
-    /// <summary>Запись окна готовым текстом: название, значения показанных свойств по порядку,
-    /// описание под названием и статус для полосы карточки.</summary>
-    private sealed record PreparedRow(int Id, string Title, IReadOnlyList<string> Values, string Description, string Status)
+    /// <summary>Запись окна готовым текстом: название, значения показанных свойств по порядку и
+    /// описание под названием.</summary>
+    private sealed record PreparedRow(int Id, string Title, IReadOnlyList<string> Values, string Description)
     {
         // Длинное описание размечать целиком незачем: видна одна-три строки.
         private const int DescriptionChars = 2000;
@@ -774,7 +1383,7 @@ public partial class ConstructorListView : UserControl
             var valueIds = plan.Shown.Where(f => !FieldTypeInfo.IsRelation(f.Field.FieldType)
                                                  && !FieldTypeInfo.IsAuditComputed(f.Field.FieldType))
                 .Select(f => f.Field.Id!.Value)
-                .Concat(new[] { plan.DescriptionUnderId, plan.StatusId }.OfType<int>())
+                .Concat(new[] { plan.DescriptionUnderId }.OfType<int>())
                 .Distinct().ToList();
             var values = valueIds.Count > 0 ? reader.GetFieldValuesBatch(ids, valueIds) : [];
             var links = plan.Shown.Where(f => FieldTypeInfo.IsRelation(f.Field.FieldType))
@@ -799,8 +1408,7 @@ public partial class ConstructorListView : UserControl
                         : CollectionViewText.Value(type, Raw(f.Field.Id!.Value), f.Format, f.Separator);
                 }
                 result.Add(new PreparedRow(id, row.DisplayTitle, texts,
-                    plan.DescriptionUnderId is { } d ? Plain(Raw(d)) : "",
-                    plan.StatusId is { } s ? Raw(s) : ""));
+                    plan.DescriptionUnderId is { } d ? Plain(Raw(d)) : ""));
             }
             return result;
         }
@@ -824,18 +1432,8 @@ public partial class ConstructorListView : UserControl
             var iconKey = names || person || pill ? null : FieldTypeIcons.KeyForType(f.FieldType);
             var icon = iconKey is null ? null : FieldTypeIcons.ForType(f.FieldType);
             var name = names ? f.Name + ":" : person ? f.Name : null;
-            var width = (f.IsDescription ? 240 : f.FieldType switch
-            {
-                "status" or "select"         => 116,
-                "number" or "rollup"         => 72,
-                "date" or "created_at" or "updated_at" => 136,
-                "file"                       => 88,
-                "checkbox"                   => 56,
-                "date_period"                => 120,
-                _ when person                => 176,
-                _                            => 160,
-            }) + (names && !person ? f.Name.Length * 7 + 12 : 0);
-            return new(f, icon, icon is null ? null : AppTheme.Brush(FieldTypeIcons.BrushKey(iconKey)), name, pill, width);
+            return new(f, icon, icon is null ? null : AppTheme.Brush(FieldTypeIcons.BrushKey(iconKey)), name, pill,
+                CollectionViewLayout.ListColumnWidth(f.FieldType, f.IsDescription, person, names ? f.Name.Length : 0));
         }
     }
 }

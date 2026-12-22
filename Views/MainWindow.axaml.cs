@@ -330,7 +330,7 @@ public partial class MainWindow : Window
             // Отложенный выбор исчезнувшей базы не должен открыть совпавший номер в основной.
             if (_workspace.Get(sel.DbId) is not { } db) return;
             _currentConstructorDbId = db.DbId;
-            ConstructorModule.OpenFrom(db.Constructor, sel.Id);
+            ConstructorModule.OpenFrom(db.Constructor, sel.Id, ConstructorSidebar.CollectionName(sel));
             if (!_collectionOpen)
                 ApplyConstructorContentVisibility(true);
         };

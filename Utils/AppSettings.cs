@@ -487,7 +487,6 @@ public static class AppSettings
     public const bool   ConstructorListStripesDefault        = false;
     public const string ConstructorCardSizeDefault           = "medium";
     public const bool   ConstructorCardEmptyDashDefault      = false;     // пустое свойство не показывается
-    public const bool   ConstructorCardStatusStripeDefault   = false;
     public const bool   ConstructorPropertyNamesDefault      = false;     // перед значением значок типа
 
     // Допустимые значения плотности строк и периода опроса: список закрыт, потому что
@@ -717,10 +716,6 @@ public static class AppSettings
     public static void SaveConstructorCardEmptyDash(bool on) =>
         SaveConstructorFlag(KeyConstructorCardEmptyDash, on, ConstructorCardEmptyDashDefault);
 
-    public static bool LoadConstructorCardStatusStripe() =>
-        LoadConstructorFlag(KeyConstructorCardStatusStripe, ConstructorCardStatusStripeDefault);
-    public static void SaveConstructorCardStatusStripe(bool on) =>
-        SaveConstructorFlag(KeyConstructorCardStatusStripe, on, ConstructorCardStatusStripeDefault);
 
     public static bool LoadConstructorPropertyNames() =>
         LoadConstructorFlag(KeyConstructorPropertyNames, ConstructorPropertyNamesDefault);
@@ -1404,7 +1399,6 @@ public static class AppSettings
     private const string KeyConstructorListStripes        = "constructorListStripes";
     private const string KeyConstructorCardSize           = "constructorCardSize";
     private const string KeyConstructorCardEmptyDash      = "constructorCardEmptyDash";
-    private const string KeyConstructorCardStatusStripe   = "constructorCardStatusStripe";
     private const string KeyConstructorPropertyNames      = "constructorPropertyNames";
     private const string KeyConstructorPropsHeight        = "constructorPropsHeight";
     private const string KeyConstructorNameColWidth       = "constructorNameColWidth";

@@ -2,77 +2,67 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="using:SmartBase.Views.ConstructorDb"
              x:Class="SmartBase.Views.ConstructorDb.ConstructorListView"
+             Focusable="True"
              Background="{StaticResource BrushBg}">
 
     <!-- Виды «Список» и «Карточки». Строки и карточки собирает код (ConstructorListView.axaml.cs):
          набор свойств у каждой коллекции свой. Высота строки и карточки одна на весь вид, поэтому
          поле записей (ViewWindowPanel) сразу высотой во всю коллекцию, а созданы и разложены только
-         видимые записи. -->
+         видимые записи.
+
+         Запись — рамка (Border), а не кнопка: щелчок выделяет запись без анимации нажатия, а
+         Ctrl и Shift при щелчке работают как у столбца «№» таблицы. Линии (разделитель строки,
+         рамка карточки) рисует поле записей по сетке пикселей экрана, как таблица: на любом
+         масштабе и мониторе они в один экранный пиксель. Рамка здесь задает только их цвет. -->
     <UserControl.Styles>
-        <Style Selector="Button.viewRow">
-            <Setter Property="Background"                 Value="Transparent" />
-            <Setter Property="BorderBrush"                Value="{StaticResource BrushSeparator}" />
-            <Setter Property="BorderThickness"            Value="0,0,0,1" />
-            <Setter Property="CornerRadius"               Value="0" />
-            <Setter Property="Padding"                    Value="12,0" />
-            <Setter Property="HorizontalAlignment"        Value="Stretch" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="VerticalContentAlignment"   Value="Center" />
+        <Style Selector="Border.viewRow">
+            <Setter Property="Background"        Value="Transparent" />
+            <Setter Property="BorderBrush"       Value="{StaticResource BrushSeparator}" />
+            <Setter Property="Padding"           Value="12,0" />
         </Style>
-        <!-- Чередование ниже наведения и открытой записи: оно задано самой кнопке, а те — шаблону. -->
-        <Style Selector="Button.viewRow.stripe">
+        <!-- Чередование ниже наведения и выделения: они идут следом и перекрывают его. -->
+        <Style Selector="Border.viewRow.stripe">
             <Setter Property="Background" Value="{StaticResource BrushSecondaryBg}" />
         </Style>
-        <Style Selector="Button.viewRow:pointerover /template/ ContentPresenter,
-                         Button.viewRow:pressed /template/ ContentPresenter">
-            <Setter Property="Background"  Value="{StaticResource BrushHover}" />
-            <Setter Property="BorderBrush" Value="{StaticResource BrushSeparator}" />
+        <Style Selector="Border.viewRow:pointerover">
+            <Setter Property="Background" Value="{StaticResource BrushHover}" />
         </Style>
-        <Style Selector="Button.viewRow.add">
-            <Setter Property="Foreground" Value="{StaticResource BrushSecondaryText}" />
+        <Style Selector="Border.viewRow.add">
+            <Setter Property="TextElement.Foreground" Value="{StaticResource BrushSecondaryText}" />
         </Style>
-        <Style Selector="Button.viewRow.add:pointerover">
-            <Setter Property="Foreground" Value="{StaticResource BrushAccent}" />
+        <Style Selector="Border.viewRow.add:pointerover">
+            <Setter Property="TextElement.Foreground" Value="{StaticResource BrushAccent}" />
         </Style>
 
-        <Style Selector="Button.viewCard">
-            <Setter Property="Background"                 Value="{StaticResource BrushBg}" />
-            <Setter Property="BorderBrush"                Value="{StaticResource BrushSeparator}" />
-            <Setter Property="BorderThickness"            Value="1" />
-            <Setter Property="CornerRadius"               Value="{StaticResource RadiusMedium}" />
-            <Setter Property="Padding"                    Value="0" />
-            <Setter Property="Margin"                     Value="6" />
-            <Setter Property="HorizontalAlignment"        Value="Stretch" />
-            <Setter Property="VerticalAlignment"          Value="Stretch" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="VerticalContentAlignment"   Value="Top" />
-            <Setter Property="ClipToBounds"               Value="True" />
+        <Style Selector="Border.viewCard">
+            <Setter Property="Background"        Value="{StaticResource BrushBg}" />
+            <Setter Property="BorderBrush"       Value="{StaticResource BrushSeparator}" />
+            <Setter Property="CornerRadius"      Value="{StaticResource RadiusMedium}" />
+            <Setter Property="Margin"            Value="6" />
+            <Setter Property="ClipToBounds"      Value="True" />
         </Style>
-        <Style Selector="Button.viewCard:pointerover /template/ ContentPresenter,
-                         Button.viewCard:pressed /template/ ContentPresenter">
-            <Setter Property="Background"  Value="{StaticResource BrushHover}" />
-            <Setter Property="BorderBrush" Value="{StaticResource BrushSeparator}" />
+        <Style Selector="Border.viewCard:pointerover">
+            <Setter Property="Background" Value="{StaticResource BrushHover}" />
         </Style>
-        <Style Selector="Button.viewCard.add">
-            <Setter Property="Background"                 Value="Transparent" />
-            <Setter Property="BorderBrush"                Value="{StaticResource BrushLineStrong}" />
-            <Setter Property="Foreground"                 Value="{StaticResource BrushSecondaryText}" />
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
-            <Setter Property="VerticalContentAlignment"   Value="Center" />
+        <Style Selector="Border.viewCard.add">
+            <Setter Property="Background"             Value="Transparent" />
+            <Setter Property="BorderBrush"            Value="{StaticResource BrushLineStrong}" />
+            <Setter Property="TextElement.Foreground" Value="{StaticResource BrushSecondaryText}" />
         </Style>
-        <Style Selector="Button.viewCard.add:pointerover">
-            <Setter Property="Foreground" Value="{StaticResource BrushAccent}" />
+        <Style Selector="Border.viewCard.add:pointerover">
+            <Setter Property="Background"             Value="Transparent" />
+            <Setter Property="BorderBrush"            Value="{StaticResource BrushAccent}" />
+            <Setter Property="TextElement.Foreground" Value="{StaticResource BrushAccent}" />
         </Style>
-        <Style Selector="Button.viewCard.add:pointerover /template/ ContentPresenter,
-                         Button.viewCard.add:pressed /template/ ContentPresenter">
-            <Setter Property="Background"  Value="Transparent" />
-            <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
-        </Style>
-        <!-- Запись, открытая на странице справа, — последним: наведение ее не перекрашивает. -->
-        <Style Selector="Button.viewRow.current /template/ ContentPresenter">
+
+        <!-- Выделенные записи и запись, открытая на странице справа, — последними: наведение их
+             не перекрашивает. Цвет записи (меню «Изменить цвет») у выделенной не показывается,
+             как у выделенной строки таблицы. -->
+        <Style Selector="Border.viewRow.selected, Border.viewRow.current">
             <Setter Property="Background" Value="{StaticResource BrushAccentLight}" />
         </Style>
-        <Style Selector="Button.viewCard.current /template/ ContentPresenter">
+        <Style Selector="Border.viewCard.selected, Border.viewCard.current">
+            <Setter Property="Background"  Value="{StaticResource BrushAccentLight}" />
             <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
         </Style>
     </UserControl.Styles>
@@ -80,10 +70,9 @@
     <ScrollViewer x:Name="ListScroll"
                   VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
-        <StackPanel x:Name="ViewHost">
+        <Panel x:Name="ViewHost">
             <local:ViewWindowPanel x:Name="RecordsPanel" />
-            <Panel x:Name="ListFooter" />
-        </StackPanel>
+        </Panel>
     </ScrollViewer>
 
 </UserControl>

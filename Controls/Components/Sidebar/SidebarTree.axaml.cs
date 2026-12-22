@@ -748,6 +748,11 @@ public partial class SidebarTree : UserControl
         return false;
     }
 
+    /// <summary>Название коллекции из уже построенного дерева, без чтения базы: раздел ставит его в
+    /// заголовок сразу при выборе, пока коллекция читается в фоне.</summary>
+    public string? CollectionName(EntityRef collection) =>
+        FindNode(_roots, "collection", collection.DbId, collection.Id)?.Name;
+
     private static SidebarNode? FindNode(IEnumerable<SidebarNode> nodes, string type, int dbId, int id)
     {
         foreach (var node in nodes)

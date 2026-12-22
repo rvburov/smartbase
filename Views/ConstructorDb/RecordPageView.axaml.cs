@@ -202,6 +202,10 @@ public partial class RecordPageView : UserControl
     {
         InitializeComponent();
 
+        // Окно стало ниже: высота свойств, выбранная ручкой, ужимается, чтобы описание не ушло
+        // за край; окно снова выросло — свойства возвращаются к выбранной высоте.
+        PageGrid.SizeChanged += (_, e) => { if (e.HeightChanged && !_propsGripDragging) ApplyPropsHeight(); };
+
         // Список свойств рисованный (PropertyList): карточки — описания из модели, редакторы —
         // прежние контролы значений (MakeInputForField), которые ставятся над карточкой под
         // указателем и снимаются, когда он ушел и фокуса нет; выделение — из модели (IsCardSelected).
@@ -524,15 +528,24 @@ public partial class RecordPageView : UserControl
 
     private const double PropsHeightMin = 48;
 
+    // Сколько высоты страницы оставить под шапку, футер и описание, когда свойства тянут ручкой.
+    private const double DescriptionReserve = 260;
+
+    // Наибольшая высота свойств в нынешней высоте страницы.
+    private double PropsHeightMax => Math.Max(PropsHeightMin, PageGrid.Bounds.Height - DescriptionReserve);
+
     // Строка свойств в PageGrid (Auto,Auto,Auto,*,Auto): индекс 1.
     private RowDefinition PropsRow => PageGrid.RowDefinitions[1];
 
     // По умолчанию (ручку не двигали) свойства и описание делят высоту поровну: строка
     // свойств = 1*, описание тоже 1* → 50/50. Свойств больше, чем влезает → ScrollViewer
-    // прокручивает. После перетаскивания ручки — фиксированная пиксельная высота свойств.
+    // прокручивает. После перетаскивания ручки — пиксельная высота свойств, но не больше, чем
+    // оставляет место описанию в нынешней высоте страницы: ручку тянули в большом окне, а окно
+    // потом уменьшили — иначе описание уходило за край вместе с ручкой и до него было не добраться.
+    // Выбранная высота (_propsHeight) при этом помнится: окно вырастет — свойства станут прежними.
     private void ApplyPropsHeight() =>
         PropsRow.Height = _propsHeight is double h
-            ? new GridLength(h, GridUnitType.Pixel)
+            ? new GridLength(PageGrid.Bounds.Height > 0 ? Math.Min(h, PropsHeightMax) : h, GridUnitType.Pixel)
             : new GridLength(1, GridUnitType.Star);
 
     private void OnPropsGripPressed(object? sender, PointerPressedEventArgs e)
@@ -550,8 +563,7 @@ public partial class RecordPageView : UserControl
 
         var dy = e.GetPosition(this).Y - _propsGripStartY;
         // Не даем свойствам съесть все описание: оставляем ему запас (шапка+футер+минимум описания).
-        var max = Math.Max(PropsHeightMin, PageGrid.Bounds.Height - 260);
-        var newHeight = Math.Clamp(_propsGripStartHeight + dy, PropsHeightMin, max);
+        var newHeight = Math.Clamp(_propsGripStartHeight + dy, PropsHeightMin, PropsHeightMax);
 
         PropsRow.Height = new GridLength(newHeight, GridUnitType.Pixel);
         _propsHeight = newHeight;

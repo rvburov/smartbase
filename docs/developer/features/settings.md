@@ -105,8 +105,7 @@
   названием (`constructorListDescription`), чередование фона (`constructorListStripes`), размер
   карточки (`constructorCardSize`: `small`/`medium`/`large`, стандарт `medium`; ширина, строки
   названия, предел свойств и строки описания — `CollectionViewLayout.Card`), прочерк у пустых
-  (`constructorCardEmptyDash`), полоса статуса (`constructorCardStatusStripe`) и подписи
-  названием вместо значка (`constructorPropertyNames`). Тумблеры стандартно выключены; значения
+  (`constructorCardEmptyDash`) и подписи названием вместо значка (`constructorPropertyNames`). Тумблеры стандартно выключены; значения
   вне списка читаются как стандарт. Вид подписан на `ConstructorSettings.Changed` и перечитывает
   только видимое окно, оставаясь на той же записи. Сами выбранные свойства — не настройка
   программы, а UI-настройка коллекции в базе (`column_meta.InList`/`OnCard`, см.

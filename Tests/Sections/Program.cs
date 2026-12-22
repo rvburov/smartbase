@@ -69,7 +69,8 @@ var repeat   = int.Parse(Arg("--repeat") ?? "1");
 var detailMs = double.Parse(Arg("--detail") ?? "1000");   // пауза не короче — разбор по методам и всем кадрам
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
-if (only == "views") return CollectionViewChecks.Run(stallMs, opsMs, trace);
+if (only == "views") return CollectionViewChecks.Run(stallMs, opsMs, trace,
+    int.Parse(Arg("--records") ?? "100000"), Arg("--big"));
 
 if (only == "sidebarfilter") return SidebarFilterChecks.Run();
 if (only == "dbload") return DatabaseLoadChecks.Run(args.Contains("--test-pg"));

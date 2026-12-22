@@ -193,6 +193,40 @@ internal static class EmptyPropertiesChecks
             Click(toggle);
             Expect(!footer.HideEmptyProperties && Names().SequenceEqual(originalOrder),
                    "после перехода повторное нажатие по глазу возвращает все свойства");
+
+            // Ручка между свойствами и описанием: в высоком окне свойства растянули вниз, окно
+            // потом уменьшили — описание остается на странице, а не уходит за край.
+            var grip = page.FindControl<Border>("PropsResizeGrip")!;
+            var props = page.FindControl<ScrollViewer>("PropertiesScroll")!;
+            host.Height = 1300;
+            Pump();
+            var from = grip.TranslatePoint(new Point(grip.Bounds.Width / 2, grip.Bounds.Height / 2), host)!.Value;
+            host.MouseMove(from);
+            host.MouseDown(from, MouseButton.Left);
+            host.MouseMove(from + new Point(0, 600));
+            host.MouseUp(from + new Point(0, 600), MouseButton.Left);
+            Pump();
+            var stretched = props.Bounds.Height;
+            Expect(stretched > 800, $"свойства растянуты ручкой ({stretched:0})");
+            Bottom("в высоком окне");
+            host.Height = 600;
+            Pump();
+            Pump();
+            Bottom("окно уменьшили");
+            host.Height = 1300;
+            Pump();
+            Pump();
+            Expect(Math.Abs(props.Bounds.Height - stretched) < 1, $"окно снова выросло — свойства прежней высоты ({props.Bounds.Height:0})");
+            host.Height = 900;
+            Pump();
+
+            void Bottom(string when)
+            {
+                var top = editor.TranslatePoint(default, host)!.Value.Y;
+                var footerTop = footer.TranslatePoint(default, host)!.Value.Y;
+                Expect(editor.IsEffectivelyVisible && editor.Bounds.Height >= 40 && top >= 0 && footerTop + footer.Bounds.Height <= host.Height + 0.5,
+                       $"{when}: описание и футер на странице (описание {editor.Bounds.Height:0} от {top:0}, футер до {footerTop + footer.Bounds.Height:0} из {host.Height:0})");
+            }
             Console.WriteLine($"Пустые свойства: проверок {checkedCount}, провалов {failed}.");
             return failed == 0 ? 0 : 2;
 

@@ -104,7 +104,7 @@ const viewScreen = view => collectionViews.find(item => item[1] === view)?.[0] |
 // Список и карточки: название показано всегда, остальные свойства отмечаются окном в навбаре.
 // Остальное задают «Настройки → Конструктор базы данных»: сколько свойств можно отметить («Свойств
 // в строке списка», «Размер карточки»), плотность и чередование строк, описание под названием,
-// пустые значения и полоса статуса на карточке, подписи свойств.
+// пустые значения на карточке, подписи свойств.
 const defaultViewProperties = ['status', 'date'];
 const listDensity = { 'Компактная': 30, 'Стандартная': 38, 'Просторная': 48 };
 const cardSizes = {
@@ -122,7 +122,7 @@ const viewOptions = () => tableColumns.filter(([key]) => key !== 'title' && !(ke
 const shownProperties = () => viewOptions().filter(([key]) => (state.viewProperties[state.collectionView] || []).includes(key)).slice(0, propertyLimit());
 const chosenProperties = () => shownProperties().map(([key]) => key);
 const labelled = () => settingValue('ConstructorPropertyLabelsCombo') === 'Название свойства';
-const listWidths = { code: 96, status: 116, count: 72, date: 136, files: 88, executor: 176, assigner: 176, description: 240 };
+const listWidths = { code: 96, status: 160, count: 72, date: 176, files: 88, executor: 176, assigner: 176, description: 240 };
 const statusTone = value => value === 'Выполнено' ? 'done' : value === 'В работе' ? 'active' : 'planned';
 const shortName = value => { const [last, ...rest] = String(value || '').trim().split(/\s+/).filter(Boolean); return last ? [last, ...rest.map(part => part[0] + '.')].join(' ') : ''; };
 const plural = (count, one, few, many) => { const tens = count % 100, units = count % 10; return tens > 10 && tens < 20 ? many : units === 1 ? one : units > 1 && units < 5 ? few : many; };
@@ -159,11 +159,11 @@ function renderList() {
 // N × 18 + 4. По ней программа считает, какие карточки на экране, и создает только их, как строки списка.
 const cardHeight = (size, keys) => 26 + size.titleLines * 18 + (keys.length ? 10 + keys.reduce((sum, key) => sum + (key === 'description' ? size.descriptionLines * 18 + 4 : 22), 0) + (keys.length - 1) * 6 : 0);
 function renderCards() {
-  const size = cardSize(), keys = chosenProperties(), stripe = settingValue('ConstructorCardStatusStripeToggle');
+  const size = cardSize(), keys = chosenProperties();
   const empty = settingValue('ConstructorCardEmptyCombo') === 'Показывать прочерк' ? '—' : '';
   const properties = row => keys.map(key => { const value = viewValue(row, key, empty); return value ? `<span class="sb-view-cell" data-view-property="${key}">${value}</span>` : ''; }).join('');
   const style = `--card-height:${cardHeight(size, keys)}px;--card-width:${size.width}px;--card-title-lines:${size.titleLines};--card-description-lines:${size.descriptionLines}`;
-  return `<div class="sb-constructor-cards ${stripe ? 'sb-cards-stripe' : ''}" style="${style}" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" ${stripe && row.status ? `data-tone="${statusTone(row.status)}"` : ''} ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
+  return `<div class="sb-constructor-cards" style="${style}" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
 }
 // Кнопка в навбаре списка и карточек: какие свойства показывать. Правка видна сразу.
 function renderPropertyPicker() {

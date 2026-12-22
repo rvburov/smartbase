@@ -69,14 +69,13 @@ public sealed class ConstructorSettingsTests
         Assert.Equal(3, ConstructorSettings.PollSeconds);
         Assert.Equal(15, ConstructorSettings.BackgroundPollSeconds);
         // «Список» и «Карточки» — какими они были до настроек: строка 38, до трех свойств, средняя
-        // карточка, пустые скрыты, без полосы, перед значением значок.
+        // карточка, пустые скрыты, перед значением значок.
         Assert.Equal(38, ConstructorSettings.ListRowHeight);
         Assert.Equal(3, ConstructorSettings.ListProperties);
         Assert.False(ConstructorSettings.ListDescription);
         Assert.False(ConstructorSettings.ListStripes);
         Assert.Equal(CardSize.Medium, ConstructorSettings.CardSize);
         Assert.False(ConstructorSettings.CardEmptyDash);
-        Assert.False(ConstructorSettings.CardStatusStripe);
         Assert.False(ConstructorSettings.PropertyNames);
     }
 
@@ -201,7 +200,6 @@ public sealed class ConstructorSettingsTests
     [InlineData("constructorListDescription")]
     [InlineData("constructorListStripes")]
     [InlineData("constructorCardEmptyDash")]
-    [InlineData("constructorCardStatusStripe")]
     [InlineData("constructorPropertyNames")]
     public void Every_toggle_stores_only_the_delta(string key)
     {
@@ -251,8 +249,6 @@ public sealed class ConstructorSettingsTests
             () => ConstructorSettings.ListStripes, AppSettings.ConstructorListStripesDefault),
         "constructorCardEmptyDash" => (ConstructorSettings.SetCardEmptyDash,
             () => ConstructorSettings.CardEmptyDash, AppSettings.ConstructorCardEmptyDashDefault),
-        "constructorCardStatusStripe" => (ConstructorSettings.SetCardStatusStripe,
-            () => ConstructorSettings.CardStatusStripe, AppSettings.ConstructorCardStatusStripeDefault),
         "constructorPropertyNames" => (ConstructorSettings.SetPropertyNames,
             () => ConstructorSettings.PropertyNames, AppSettings.ConstructorPropertyNamesDefault),
         _ => throw new ArgumentOutOfRangeException(nameof(key), key, "нет такой настройки раздела"),

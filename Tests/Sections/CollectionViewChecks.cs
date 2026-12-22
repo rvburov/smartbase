@@ -3,11 +3,16 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Threading;
+using Avalonia.LogicalTree;
+using Avalonia.Media;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using Microsoft.EntityFrameworkCore;
+using SmartBase.Controls.Behaviors;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
+using SmartBase.Settings;
 using SmartBase.Utils;
 using SmartBase.Views.ConstructorDb;
 
@@ -26,9 +31,10 @@ namespace SmartBase.Tests.Sections;
 /// </summary>
 internal static class CollectionViewChecks
 {
-    private const int Records = 100_000;
-
-    public static int Run(double stallMs, double opsMs, bool trace)
+    /// <param name="records">Записей в большой коллекции (--records, по умолчанию 100 000).</param>
+    /// <param name="keep">Папка, где база стенда остается между запусками (--big): 10 млн записей
+    /// заполняются минутами, второй запуск берет готовую.</param>
+    public static int Run(double stallMs, double opsMs, bool trace, int records = 100_000, string? keep = null)
     {
         AppBuilder.Configure<SmartBase.App>()
             .UseSkia()
@@ -44,7 +50,7 @@ internal static class CollectionViewChecks
         CalendarSettings.Init();
         TaskSettings.Init();
 
-        var directory = Path.Combine(Path.GetTempPath(), "sb-collection-views-" + Guid.NewGuid().ToString("N"));
+        var directory = keep ?? Path.Combine(Path.GetTempPath(), "sb-collection-views-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var checks = 0;
         var failures = 0;
@@ -59,28 +65,50 @@ internal static class CollectionViewChecks
             DatabaseManager? db = null;
             try
             {
-                db = DatabaseManager.Open(7301, "Виды", Path.Combine(directory, "views.db"));
+                Directory.CreateDirectory(directory);
+                var file = Path.Combine(directory, $"views-{records}.db");
+                var ready = keep is not null && File.Exists(file);
+                db = DatabaseManager.Open(7301, "Виды", file);
                 var repo = db.Constructor;
-                var collection = repo.AddCollection(new DbCollection { Name = "Сто тысяч" }).Id!.Value;
+                var name = $"Записи ({records:N0})";
+                var collection = ready
+                    ? db.Context.DbCollections.Single(c => c.Name == name).Id
+                    : repo.AddCollection(new DbCollection { Name = name }).Id!.Value;
                 int Field(string name, string type, int position) =>
                     repo.AddField(new DbField { CollectionId = collection, Name = name, FieldType = type, Position = position }).Id!.Value;
+                int Existing(int owner, string name) => repo.GetFields(owner).Single(f => f.Name == name).Id!.Value;
                 // Выбор свойств в базе стенд читает в фоне, как программа: на UI-потоке — только вид.
                 Task<ConstructorRepository.ViewPropertyMarks> Marks() => repo.StructureReadAsync(r => r.GetViewProperties(collection));
-                var status = Field("Статус", "status", 1000);
-                var date = Field("Дата", "date", 2000);
-                var amount = Field("Количество", "number", 3000);
-                var executor = Field("Исполнитель", "user", 4000);
-                var description = repo.EnsureDescriptionField(collection);
-                var seed = Stopwatch.StartNew();
-                Seed(db.Context, collection, status, date, amount, executor, description, Records);
-                Console.WriteLine($"База: {Records} записей за {seed.ElapsedMilliseconds} мс");
-                var small = repo.AddCollection(new DbCollection { Name = "Прогрев" }).Id!.Value;
-                Seed(db.Context, small,
-                     repo.AddField(new DbField { CollectionId = small, Name = "Статус", FieldType = "status", Position = 1000 }).Id!.Value,
-                     repo.AddField(new DbField { CollectionId = small, Name = "Дата", FieldType = "date", Position = 2000 }).Id!.Value,
-                     repo.AddField(new DbField { CollectionId = small, Name = "Количество", FieldType = "number", Position = 3000 }).Id!.Value,
-                     repo.AddField(new DbField { CollectionId = small, Name = "Исполнитель", FieldType = "user", Position = 4000 }).Id!.Value,
-                     repo.EnsureDescriptionField(small), 200);
+                int status, date, amount, executor, description, small;
+                if (ready)
+                {
+                    (status, date, amount, executor) = (Existing(collection, "Статус"), Existing(collection, "Дата"),
+                        Existing(collection, "Количество"), Existing(collection, "Исполнитель"));
+                    description = repo.EnsureDescriptionField(collection);
+                    small = db.Context.DbCollections.Single(c => c.Name == "Прогрев").Id;
+                    // Прошлый запуск мог оставить выбор свойств: сценарий начинается без него.
+                    foreach (var kind in new[] { CollectionViewLayout.List, CollectionViewLayout.Cards })
+                        await repo.StructureWriteAsync(r => r.ResetViewProperties(collection, kind));
+                    Console.WriteLine($"База: {records:N0} записей, готовая — {file}");
+                }
+                else
+                {
+                    status = Field("Статус", "status", 1000);
+                    date = Field("Дата", "date", 2000);
+                    amount = Field("Количество", "number", 3000);
+                    executor = Field("Исполнитель", "user", 4000);
+                    description = repo.EnsureDescriptionField(collection);
+                    var seed = Stopwatch.StartNew();
+                    Seed(db.Context, collection, status, date, amount, executor, description, records);
+                    Console.WriteLine($"База: {records:N0} записей за {seed.ElapsedMilliseconds} мс");
+                    small = repo.AddCollection(new DbCollection { Name = "Прогрев" }).Id!.Value;
+                    Seed(db.Context, small,
+                         repo.AddField(new DbField { CollectionId = small, Name = "Статус", FieldType = "status", Position = 1000 }).Id!.Value,
+                         repo.AddField(new DbField { CollectionId = small, Name = "Дата", FieldType = "date", Position = 2000 }).Id!.Value,
+                         repo.AddField(new DbField { CollectionId = small, Name = "Количество", FieldType = "number", Position = 3000 }).Id!.Value,
+                         repo.AddField(new DbField { CollectionId = small, Name = "Исполнитель", FieldType = "user", Position = 4000 }).Id!.Value,
+                         repo.EnsureDescriptionField(small), 200);
+                }
 
                 var view = new ConstructorListView();
                 window = new Window { Width = 1200, Height = 800, Content = view };
@@ -107,15 +135,19 @@ internal static class CollectionViewChecks
                 probe.Step = "список: открытие";
                 var open = Stopwatch.StartNew();
                 view.Load(repo, collection, mode: CollectionViewLayout.List);
-                Expect(await WaitAsync(() => view.Probe is { Busy: false, Total: Records, End: > 0 }, 30_000),
+                Expect(view.Probe is { Visible: > 0, Blank: 0 }, "строки «Загрузка…» на экране в том же кадре, что и открытие");
+                await WaitAsync(() => view.Probe is { Visible: > 0, Loading: 0, Blank: 0 }, 30_000);
+                Console.WriteLine($"  данные на экране за {open.ElapsedMilliseconds} мс");
+                Expect(await WaitAsync(() => view.Probe is { Busy: false, End: > 0 } p && p.Total == records, 30_000),
                     $"первое окно и точное число записей за {open.ElapsedMilliseconds} мс");
                 Expect(view.Probe.Shown.SequenceEqual(["Статус", "Дата"]), $"без выбора — статус и дата: {string.Join(", ", view.Probe.Shown)}");
                 ExpectWindow(view, scroll, "после открытия");
                 ExpectFixedHeights(view, "viewRow");
 
                 probe.Step = "список: прокрутка";
-                await ScrollAsync(scroll, view);
-                Expect(view.Probe.End == Records && view.Probe.Visible > 0, "дошли до последней записи");
+                var (blank, loading) = await ScrollAsync(scroll, view);
+                Expect(blank == 0, $"быстрая прокрутка: пустых мест на экране нет (было {blank}, «Загрузка…» — до {loading})");
+                Expect(view.Probe.End == records && view.Probe.Visible > 0, "дошли до последней записи");
                 ExpectWindow(view, scroll, "в конце списка");
 
                 // Смена предела и описания под названием: перечитывается окно, место в списке то же.
@@ -154,15 +186,17 @@ internal static class CollectionViewChecks
                 probe.Step = "карточки: открытие";
                 open.Restart();
                 view.Load(repo, collection, mode: CollectionViewLayout.Cards);
-                Expect(await WaitAsync(() => view.Probe is { Busy: false, Total: Records, End: > 0 }, 30_000), $"первое окно за {open.ElapsedMilliseconds} мс");
+                Expect(view.Probe is { Visible: > 0, Blank: 0 }, "карточки «Загрузка…» на экране в том же кадре");
+                Expect(await WaitAsync(() => view.Probe is { Busy: false, End: > 0 } p && p.Total == records, 30_000), $"первое окно за {open.ElapsedMilliseconds} мс");
                 Expect(view.Probe.Columns == 5, $"средние карточки при 1200 — пять в ряду (сейчас {view.Probe.Columns})");
                 Expect(view.Probe.Pitch == 122 + 12, $"высота ряда 134 (сейчас {view.Probe.Pitch})");
                 ExpectWindow(view, scroll, "после открытия");
                 ExpectFixedHeights(view, "viewCard");
 
                 probe.Step = "карточки: прокрутка";
-                await ScrollAsync(scroll, view);
-                Expect(view.Probe.End == Records && view.Probe.Visible > 0, "дошли до последней карточки");
+                (blank, loading) = await ScrollAsync(scroll, view);
+                Expect(blank == 0, $"быстрая прокрутка карточек: пустых мест нет (было {blank}, «Загрузка…» — до {loading})");
+                Expect(view.Probe.End == records && view.Probe.Visible > 0, "дошли до последней карточки");
 
                 probe.Step = "карточки: настройки, свойства, ширина";
                 await JumpAsync(scroll, view, 0.3);
@@ -183,6 +217,11 @@ internal static class CollectionViewChecks
                 Expect(view.Probe.Visible <= ((int)Math.Ceiling(scroll.Viewport.Height / view.Probe.Pitch) + 3) * 2,
                     $"после смены ширины видно {view.Probe.Visible}");
                 probe.Step = "";
+                window.Close();
+                window = null;
+
+                await SectionAsync(repo, collection, small, name);
+                probe.Step = "";
             }
             catch (Exception ex)
             {
@@ -200,7 +239,7 @@ internal static class CollectionViewChecks
         probe.Stop();
         sampler?.Stop();
         Report(probe, sampler, uiThread, stallMs, opsMs, ref checks, ref failures);
-        try { Directory.Delete(directory, recursive: true); } catch (IOException) { }
+        if (keep is null) try { Directory.Delete(directory, recursive: true); } catch (IOException) { }
         Console.WriteLine($"Проверок: {checks}, расхождений: {failures}");
         return failures == 0 ? 0 : 1;
 
@@ -209,6 +248,242 @@ internal static class CollectionViewChecks
             checks++;
             if (!condition) failures++;
             Console.WriteLine($"  {(condition ? "OK" : "РАСХОЖДЕНИЕ")}: {text}");
+        }
+
+        // ── Раздел конструктора: открытие коллекции и смена видов ─────────────────
+        // Настоящий ConstructorControllerView, как в окне программы. Время — от действия до того,
+        // как вид на экране, и до того, как в нем данные; заголовок «Открываю…» — расхождение:
+        // название известно из дерева, а вместо надписи сверху пишется «Загрузка…» в самих строках.
+        async Task SectionAsync(ConstructorRepository repo, int collection, int small, string name)
+        {
+            Console.WriteLine("Раздел конструктора:");
+            // Как в окне программы: раздел сначала в окне (кисти темы ищутся по дереву), потом база.
+            var section = new ConstructorControllerView();
+            var zoom = new LayoutTransformControl { Child = section };
+            var host = new Window { Width = 1400, Height = 900, Content = zoom };
+            LineMetrics.SetIsManaged(host, true);
+            host.Show();
+            section.Initialize(repo);
+            try
+            {
+                var navbar = section.FindControl<SmartBase.Controls.Components.NavbarConstructor>("NavbarConstructor")!;
+                var title = navbar.FindControl<TextBlock>("TitleDisplay")!;
+                var selector = navbar.FindControl<ComboBox>("ViewSelector")!;
+                var table = section.FindControl<TableView>("TableViewCtrl")!;
+                var list = section.FindControl<ConstructorListView>("ListViewCtrl")!;
+                var grid = table.FindControl<SmartBase.Views.ConstructorDb.DrawnGrid.GridPanel>("RecordsGrid")!;
+                bool TableShown() => table.IsVisible && grid.Surface.RowCount > 0;
+                bool TableReady() => TableShown() && grid.Surface.VisibleRowsLoaded();
+                bool ListShown() => list.IsVisible && list.Probe is { Visible: > 0, Blank: 0 };
+                bool ListReady() => ListShown() && list.Probe.Loading == 0;
+
+                async Task<(long Title, long Shown, long Data, bool Opening)> Track(Action act, string expected,
+                                                                                   Func<bool> shown, Func<bool> data)
+                {
+                    var clock = Stopwatch.StartNew();
+                    long at = -1, seen = -1, filled = -1;
+                    var opening = false;
+                    act();
+                    while (clock.ElapsedMilliseconds < 60_000 && (at < 0 || seen < 0 || filled < 0))
+                    {
+                        if (title.Text == "Открываю…") opening = true;
+                        if (at < 0 && title.Text == expected) at = clock.ElapsedMilliseconds;
+                        if (seen < 0 && shown()) seen = clock.ElapsedMilliseconds;
+                        if (filled < 0 && data()) filled = clock.ElapsedMilliseconds;
+                        await Task.Delay(2);
+                    }
+                    return (at, seen, filled, opening);
+                }
+
+                void Choose(string mode) => selector.SelectedIndex = ViewCatalog.Visible(ViewCatalog.ScopeConstructor)
+                    .Select(v => v.Key).ToList().IndexOf(mode);
+
+                // Прогрев кода таблицы и раздела на малой коллекции — до замера.
+                var warm = await Track(() => section.OpenFrom(repo, small, "Прогрев"), "Прогрев", TableReady, TableReady);
+                Console.WriteLine($"  прогрев (до замера): таблица {warm.Data} мс");
+
+                probe.Step = "раздел: открытие коллекции";
+                var open = await Track(() => section.OpenFrom(repo, collection, name), name, TableShown, TableReady);
+                Console.WriteLine($"  открытие: название {open.Title} мс, строки таблицы на экране {open.Shown} мс, данные {open.Data} мс");
+                Expect(!open.Opening, "при открытии в заголовке нет «Открываю…»");
+                Expect(open.Title is >= 0 and <= 30, $"название коллекции в заголовке сразу ({open.Title} мс)");
+
+                foreach (var (mode, label, shown, ready) in new (string, string, Func<bool>, Func<bool>)[]
+                {
+                    (CollectionViewLayout.List, "список", ListShown, ListReady),
+                    (CollectionViewLayout.Cards, "карточки", ListShown, ListReady),
+                    ("table", "таблица", TableShown, TableReady),
+                })
+                {
+                    probe.Step = $"раздел: переключение на {label}";
+                    Func<bool> visible = mode == "table" ? () => table.IsVisible && !list.IsVisible && shown()
+                        : () => list.IsVisible && !table.IsVisible && list.Mode == mode && shown();
+                    var step = await Track(() => Choose(mode), name, visible, () => visible() && ready());
+                    Console.WriteLine($"  на {label}: вид на экране {step.Shown} мс, данные {step.Data} мс");
+                    Expect(step.Shown is >= 0 and <= 150, $"{label}: вид сменился сразу ({step.Shown} мс)");
+                }
+                probe.Step = "";
+                await RecordsAsync(section, host, zoom, repo, small, Choose);
+            }
+            finally
+            {
+                probe.Step = "";
+                host.Close();
+            }
+        }
+
+        // ── Записи в «Списке» и «Карточках»: как в таблице ─────────────────────────
+        // Малая коллекция («Прогрев», 200 записей): щелчки с Ctrl и Shift, меню, цвет и скрытые
+        // записи (общие с таблицей), нижняя панель, «Новая запись» без прыжков, линии в пикселях.
+        async Task RecordsAsync(ConstructorControllerView section, Window host, LayoutTransformControl zoom,
+                                ConstructorRepository repo, int small, Action<string> choose)
+        {
+            Console.WriteLine("Записи в списке и карточках:");
+            var list = section.FindControl<ConstructorListView>("ListViewCtrl")!;
+            var footer = section.FindControl<SmartBase.Controls.Components.FooterConstructor>("FooterConstructor")!;
+            var label = footer.FindControl<TextBlock>("PageLabel")!;
+            var scroll = list.FindControl<ScrollViewer>("ListScroll")!;
+            section.OpenFrom(repo, small, "Прогрев");
+            await Task.Delay(100);
+            choose(CollectionViewLayout.List);
+            Expect(await WaitAsync(() => list.IsVisible && list.Probe is { Busy: false, Total: 200, Loading: 0 }), "список «Прогрева» открыт");
+            await Task.Delay(50);
+
+            List<Border> Items(string kind) => list.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.IsVisible && b.Classes.Contains(kind) && !b.Classes.Contains("add") && b.Tag is int)
+                .OrderBy(b => b.Bounds.Y).ThenBy(b => b.Bounds.X).ToList();
+            Point Center(Control c) => c.TranslatePoint(new Point(c.Bounds.Width / 2, c.Bounds.Height / 2), host)!.Value;
+            async Task Click(Control c, RawInputModifiers keys = RawInputModifiers.None, MouseButton button = MouseButton.Left)
+            {
+                var at = Center(c);
+                host.MouseMove(at, keys);
+                host.MouseDown(at, button, keys);
+                Expect(c.RenderTransform is null, "нажатие не сужает запись");
+                host.MouseUp(at, button, keys);
+                await Task.Delay(30);
+            }
+            int Id(Border b) => (int)b.Tag!;
+
+            Expect(!list.GetVisualDescendants().OfType<Button>().Any(b => b.Classes.Contains("viewRow") || b.Classes.Contains("viewCard")),
+                "записи — рамки, а не кнопки: у нажатия нет анимации сужения");
+            var rows = Items("viewRow");
+            await Click(rows[0]);
+            Expect(list.SelectedRecordIds.SequenceEqual([Id(rows[0])]) && rows[0].Classes.Contains("selected"), "щелчок выделяет запись");
+            await Click(rows[2], RawInputModifiers.Control);
+            Expect(list.SelectedRecordIds.SequenceEqual([Id(rows[0]), Id(rows[2])]), "Ctrl добавляет запись в выделение");
+            await Click(rows[5], RawInputModifiers.Control | RawInputModifiers.Shift);
+            Expect(await WaitAsync(() => list.SelectedRecordIds.Count == 5), $"Ctrl+Shift — диапазон от последней выделенной ({list.SelectedRecordIds.Count})");
+            await Click(rows[2], RawInputModifiers.Shift);
+            Expect(list.SelectedRecordIds.Count == 4 && !list.SelectedRecordIds.Contains(Id(rows[2])), "Shift снимает запись из выделения");
+            await Click(rows[3], button: MouseButton.Right);
+            Expect(list.SelectedRecordIds.Count == 4, "правый щелчок внутри выделения его не сбрасывает");
+            var menu = list.LastMenu;
+            var texts = menu?.Items.OfType<MenuItem>().Select(i => string.Join(" ",
+                (i.Header as Control)?.GetLogicalDescendants().OfType<TextBlock>().Select(x => x.Text) ?? [])).ToList() ?? [];
+            foreach (var item in new[] { "Создать запись", "Изменить", "Дублировать", "Расположение", "Отображение",
+                                         "Изменить цвет", "Сдвинуть вверх", "Сдвинуть вниз", "Удалить" })
+                Expect(texts.Any(x => x.Contains(item)), $"в меню записи есть «{item}»");
+            menu?.Close();
+            list.ClearSelection();
+
+            // Цвет записи — тот же, что у строки таблицы.
+            var colored = Id(rows[1]);
+            await repo.StructureWriteAsync(r => r.SetRowStyle(small, [colored], StyleAspect.Background, "#FFD6D6"));
+            list.Refresh();
+            var expected = (ColorTools.Fill("#FFD6D6") as ISolidColorBrush)!.Color;
+            Expect(await WaitAsync(() => !list.Probe.Busy && Items("viewRow").FirstOrDefault(b => Id(b) == colored)?.Background
+                is ISolidColorBrush { } bg && bg.Color == expected), "цвет строки из таблицы виден в списке");
+            await repo.StructureWriteAsync(r => r.SetRowStyle(small, [colored], StyleAspect.Background, null));
+
+            // Скрытая окном «Отображение записей» запись не видна и в списке.
+            var hidden = Id(rows[4]);
+            await repo.StructureWriteAsync(r => r.SaveRecordDisplay(small, [(hidden, false, 1)]));
+            list.Refresh(null);
+            Expect(await WaitAsync(() => list.Probe is { Busy: false, Total: 199 } && Items("viewRow").All(b => Id(b) != hidden)),
+                $"скрытая запись не видна в списке ({list.Probe.Total})");
+            await repo.StructureWriteAsync(r => r.SaveRecordDisplay(small, [(hidden, true, 1)]));
+            list.Refresh(null);
+            await WaitAsync(() => list.Probe is { Busy: false, Total: 200 });
+
+            // Нижняя панель: диапазон и листание, как у таблицы.
+            Expect(await WaitAsync(() => label.Text?.StartsWith("1 –") == true && label.Text.Contains("из 200")),
+                $"нижняя панель: «{label.Text}»");
+            var first = label.Text;
+            footer.FindControl<Button>("NextPageBtn")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Expect(await WaitAsync(() => label.Text != first && label.Text?.StartsWith("1 –") == false), $"«›» листает: «{label.Text}»");
+            footer.FindControl<Button>("LastRowBtn")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Expect(await WaitAsync(() => label.Text?.Contains("– 200 из 200") == true), $"«››» — к последней: «{label.Text}»");
+
+            // «Новая запись»: встает на место плитки, ничего не мелькает и не прыгает.
+            foreach (var mode in new[] { CollectionViewLayout.List, CollectionViewLayout.Cards })
+            {
+                if (mode == CollectionViewLayout.Cards)
+                {
+                    choose(mode);
+                    await WaitAsync(() => list.Mode == mode && list.Probe is { Busy: false, Loading: 0 });
+                    footer.FindControl<Button>("LastRowBtn")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    await WaitAsync(() => !list.Probe.Busy && list.Probe.End == list.Probe.Total);
+                }
+                await Task.Delay(50);
+                var add = list.GetVisualDescendants().OfType<Border>().Single(b => b.IsVisible && b.Classes.Contains("add"));
+                var before = (Offset: scroll.Offset.Y, Total: list.Probe.Total);
+                var addAt = add.TranslatePoint(default, list)!.Value;
+                var (fewest, blank) = (int.MaxValue, 0);
+                // Нажатие без пауз: что на экране, смотрим с первого же кадра после него.
+                var press = Center(add);
+                host.MouseMove(press);
+                host.MouseDown(press, MouseButton.Left);
+                host.MouseUp(press, MouseButton.Left);
+                var watch = Stopwatch.StartNew();
+                while (watch.ElapsedMilliseconds < 10_000 && !(list.Probe is { Busy: false } p && p.Total == before.Total + 1))
+                {
+                    scroll.UpdateLayout();
+                    fewest = Math.Min(fewest, list.Probe.Visible);
+                    blank = Math.Max(blank, list.Probe.Blank);
+                    await Task.Delay(2);
+                }
+                fewest = Math.Min(fewest, list.Probe.Visible);
+                await Task.Delay(50);
+                var what = mode == CollectionViewLayout.List ? "список" : "карточки";
+                Expect(list.Probe.Total == before.Total + 1, $"{what}: запись создана ({list.Probe.Total})");
+                Expect(fewest > 0 && blank == 0, $"{what}: записи не пропадали с экрана (видно не меньше {fewest}, пусто {blank})");
+                Expect(Math.Abs(scroll.Offset.Y - before.Offset) < 1, $"{what}: прокрутка на месте ({before.Offset:0} → {scroll.Offset.Y:0})");
+                var created = Items(mode == CollectionViewLayout.List ? "viewRow" : "viewCard").Last();
+                var createdAt = created.TranslatePoint(default, list)!.Value;
+                Expect(Math.Abs(createdAt.Y - addAt.Y) < 1 && Math.Abs(createdAt.X - addAt.X) < 1,
+                    $"{what}: новая запись на месте «Новой записи»");
+                Expect(list.SelectedRecordIds.SequenceEqual([Id(created)]), $"{what}: новая запись выделена");
+                var made = Id(created);
+                await Task.Run(() => repo.DeleteRecordsIsolated([made], new Progress<int>()));
+                list.Refresh(-1);
+                await WaitAsync(() => list.Probe is { Busy: false, Total: 200 });
+            }
+
+            // Линии: в один экранный пиксель на любом масштабе приложения, как у таблицы.
+            host.MouseMove(new Point(2, 2));
+            list.ClearSelection();
+            var line = (AppTheme.Brush("BrushSeparator") as ISolidColorBrush)!.Color;
+            foreach (var mode in new[] { CollectionViewLayout.List, CollectionViewLayout.Cards })
+            {
+                choose(mode);
+                await WaitAsync(() => list.Mode == mode && list.Probe is { Busy: false, Loading: 0 });
+                scroll.Offset = new Vector(0, 37.3);
+                foreach (var scale in new[] { 0.8, 0.9, 1.0, 1.1, 1.25 })
+                {
+                    Scaling.SetScale(scale);
+                    zoom.LayoutTransform = new ScaleTransform(scale, scale);
+                    await Task.Delay(150);
+                    host.UpdateLayout();
+                    await Task.Delay(100);
+                    var widths = LineWidths(host, list, mode, line);
+                    if (scale == 1.0)
+                        using (var shot = host.CaptureRenderedFrame()) shot?.Save(Path.Combine(directory, $"view-{mode}.png"));
+                    Expect(widths.Count > 4 && widths.All(w => w == 1),
+                        $"{(mode == CollectionViewLayout.List ? "список" : "карточки")} при {scale:P0}: линии в пиксель ({widths.Count} шт., толщины {string.Join(",", widths.Distinct())})");
+                }
+            }
+            Scaling.SetScale(1.0);
+            zoom.LayoutTransform = null;
         }
 
         // Созданы только строки или ряды экрана и по ряду над и под ним, видны — не больше.
@@ -222,7 +497,7 @@ internal static class CollectionViewChecks
 
         void ExpectFixedHeights(ConstructorListView view, string kind)
         {
-            var heights = view.GetVisualDescendants().OfType<Button>()
+            var heights = view.GetVisualDescendants().OfType<Border>()
                 .Where(b => b.IsVisible && b.Classes.Contains(kind) && !b.Classes.Contains("add"))
                 .Select(b => b.Bounds.Height).Distinct().ToList();
             var expected = kind == "viewCard" ? view.Probe.Pitch - 12 : view.Probe.Pitch;
@@ -268,26 +543,35 @@ internal static class CollectionViewChecks
             INSERT INTO db_records (CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, StartDt, EndDt, AllDay, Title)
             SELECT {collection}, '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z', 'Стенд', 'Стенд', i * 10, NULL, NULL, 0, 'Запись ' || i FROM n
             """);
-        void Values(int field, string expression) => context.Database.ExecuteSqlRaw(
-            $"INSERT INTO db_field_values (RecordId, FieldId, Value) SELECT Id, {field}, {expression} FROM db_records WHERE CollectionId = {collection}");
+        // На миллионах записей число, исполнитель и описание — у каждой десятой: база меньше в разы.
+        var some = records > 1_000_000 ? " AND Id % 10 = 0" : "";
+        void Values(int field, string expression, string where = "") => context.Database.ExecuteSqlRaw(
+            $"INSERT INTO db_field_values (RecordId, FieldId, Value) SELECT Id, {field}, {expression} FROM db_records WHERE CollectionId = {collection}{where}");
         Values(status, "CASE Id % 3 WHEN 0 THEN 'Запланировано' WHEN 1 THEN 'В работе' ELSE 'Выполнено' END");
         Values(date, "printf('2026-%02d-%02d', Id % 12 + 1, Id % 28 + 1)");
-        Values(amount, "CAST(Id % 500 AS TEXT)");
-        Values(executor, "CASE Id % 2 WHEN 0 THEN 'Иванов Алексей Сергеевич' ELSE 'Петрова Мария Андреевна' END");
-        Values(description, "'## Описание ' || Id || char(10) || 'Текст записи **номер** ' || Id || ' — достаточно длинный, чтобы занять несколько строк карточки и обрезаться многоточием.'");
+        Values(amount, "CAST(Id % 500 AS TEXT)", some);
+        Values(executor, "CASE Id % 2 WHEN 0 THEN 'Иванов Алексей Сергеевич' ELSE 'Петрова Мария Андреевна' END", some);
+        Values(description, "'## Описание ' || Id || char(10) || 'Текст записи **номер** ' || Id || ' — достаточно длинный, чтобы занять несколько строк карточки и обрезаться многоточием.'", some);
         tx.Commit();
     }
 
     // Быстрая прокрутка ползунком: вся длина за 120 шагов по кадру (около двух секунд), затем
     // ожидание последнего окна.
-    private static async Task ScrollAsync(ScrollViewer scroll, ConstructorListView view, int steps = 120)
+    // На каждом шаге — сколько мест экрана пусто (ни записи, ни «Загрузка…») после раскладки,
+    // то есть в кадре, который видит человек.
+    private static async Task<(int Blank, int Loading)> ScrollAsync(ScrollViewer scroll, ConstructorListView view, int steps = 120)
     {
+        var (blank, loading) = (0, 0);
         for (var i = 1; i <= steps; i++)
         {
             scroll.Offset = new Vector(0, (scroll.Extent.Height - scroll.Viewport.Height) * i / steps);
             await Task.Delay(16);
+            scroll.UpdateLayout();
+            blank = Math.Max(blank, view.Probe.Blank);
+            loading = Math.Max(loading, view.Probe.Loading);
         }
         await WaitAsync(() => !view.Probe.Busy && view.Probe.End == view.Probe.Total);
+        return (blank, loading);
     }
 
     private static async Task JumpAsync(ScrollViewer scroll, ConstructorListView view, double share)
@@ -295,6 +579,69 @@ internal static class CollectionViewChecks
         scroll.Offset = new Vector(0, (scroll.Extent.Height - scroll.Viewport.Height) * share);
         await Task.Delay(50);
         await WaitAsync(() => !view.Probe.Busy);
+    }
+
+    // Толщины линий записей в пикселях кадра: у строки списка — разделитель снизу (столбец пикселей
+    // у правого края строки, где нет текста), у карточки — верх и низ рамки (столбец у правого
+    // края) и левый край (ряд пикселей посередине). Пиксель линии — заметно темнее фона; толщина —
+    // число таких пикселей подряд, а линия, размытая на два пикселя, дала бы 2.
+    private static List<int> LineWidths(Window host, ConstructorListView list, string mode, Color line)
+    {
+        using var frame = host.CaptureRenderedFrame() ?? throw new InvalidOperationException("Кадр не снят.");
+        using var buffer = frame.Lock();
+        var (width, height, stride) = (buffer.Size.Width, buffer.Size.Height, buffer.RowBytes);
+        var pixels = new byte[stride * height];
+        System.Runtime.InteropServices.Marshal.Copy(buffer.Address, pixels, 0, pixels.Length);
+        var scale = host.RenderScaling;
+        Color At(int x, int y)
+        {
+            var i = y * stride + x * 4;
+            return Color.FromRgb(pixels[i + 2], pixels[i + 1], pixels[i]);
+        }
+        static int Diff(Color a, Color b) => Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+        var widths = new List<int>();
+        // Пиксели вдоль отрезка: подряд идущие «линейные» дают одну линию.
+        void Scan(IEnumerable<(int X, int Y)> path, Color background)
+        {
+            var threshold = Math.Max(6, Diff(line, background) / 3);
+            var run = 0;
+            foreach (var (x, y) in path)
+            {
+                if (x < 0 || y < 0 || x >= width || y >= height) continue;
+                if (Diff(At(x, y), background) >= threshold) run++;
+                else if (run > 0) { widths.Add(run); run = 0; }
+            }
+            if (run > 0) widths.Add(run);
+        }
+        PixelPoint Px(Control c, Point p) => c.TranslatePoint(p, host) is { } q
+            ? new PixelPoint((int)Math.Floor(q.X * scale), (int)Math.Floor(q.Y * scale)) : default;
+        var kind = mode == CollectionViewLayout.List ? "viewRow" : "viewCard";
+        var items = list.GetVisualDescendants().OfType<Border>()
+            .Where(b => b.IsVisible && b.Classes.Contains(kind) && !b.Classes.Contains("add") && b.Tag is int)
+            .Where(b => b.TranslatePoint(default, list) is { } at && at.Y >= 0 && at.Y + b.Bounds.Height <= list.Bounds.Height)
+            .OrderBy(b => b.Bounds.Y).ThenBy(b => b.Bounds.X)
+            .ToList();
+        if (items.Count == 0) return widths;
+        var background = (AppTheme.Brush("BrushBg") as ISolidColorBrush)!.Color;
+        if (mode == CollectionViewLayout.List)
+        {
+            var top = Px(items.First(), default);
+            var bottom = Px(items.Last(), new Point(0, items.Last().Bounds.Height));
+            var x = Px(items.First(), new Point(items.First().Bounds.Width - 6, 0)).X;
+            Scan(Enumerable.Range(top.Y + 2, Math.Max(0, bottom.Y - top.Y)).Select(y => (x, y)), background);
+            return widths;
+        }
+        foreach (var card in items.Take(6))
+        {
+            var (w, h) = (card.Bounds.Width, card.Bounds.Height);
+            var x = Px(card, new Point(w - 14, 0)).X;
+            var (y0, y1) = (Px(card, new Point(0, -3)).Y, Px(card, new Point(0, h + 3)).Y);
+            Scan(Enumerable.Range(y0, Math.Max(0, y1 - y0)).Select(y => (x, y)), background);
+            var y = Px(card, new Point(0, h / 2)).Y;
+            var (x0, x1) = (Px(card, new Point(-3, 0)).X, Px(card, new Point(4, 0)).X);
+            Scan(Enumerable.Range(x0, Math.Max(0, x1 - x0)).Select(xx => (xx, y)), background);
+        }
+        return widths;
     }
 
     private static int FirstVisible(ScrollViewer scroll, ConstructorListView view) =>

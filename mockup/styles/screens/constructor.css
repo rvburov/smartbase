@@ -416,10 +416,6 @@
 .sb-stage .sb-view-empty { color:var(--muted); }
 
 /* «Полоса статуса на карточке»: цвет — как у плашки статуса. */
-.sb-stage .sb-cards-stripe .sb-constructor-card[data-tone] { box-shadow:inset 3px 0 var(--card-tone); }
-.sb-stage .sb-constructor-card[data-tone="planned"] { --card-tone:var(--border-strong); }
-.sb-stage .sb-constructor-card[data-tone="active"] { --card-tone:var(--accent); }
-.sb-stage .sb-constructor-card[data-tone="done"] { --card-tone:var(--green); }
 
 .sb-stage .sb-constructor-card-add {
   display:flex;

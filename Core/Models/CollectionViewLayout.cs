@@ -42,6 +42,25 @@ public static class CollectionViewLayout
         _              => new(220, 2, 3, 1),
     };
 
+    /// <summary>
+    /// Ширина столбца свойства в строке «Списка». Плашка самого длинного статуса («Запланировано»)
+    /// и дата со временем со значком помещаются целиком. С подписями свойств (<paramref name="nameChars"/>
+    /// — длина названия) прибавляется место под название; у пользователя название стоит и без
+    /// подписей, поэтому оно уже в ширине.
+    /// </summary>
+    public static double ListColumnWidth(string fieldType, bool description, bool person, int nameChars) =>
+        (description ? 240 : fieldType switch
+        {
+            "status" or "select"                    => 160,
+            "number" or "rollup"                    => 72,
+            "date" or "created_at" or "updated_at"  => 176,
+            "file"                                  => 88,
+            "checkbox"                              => 56,
+            "date_period"                           => 120,
+            _ when person                           => 176,
+            _                                       => 160,
+        }) + (nameChars > 0 && !person ? nameChars * 7 + 12 : 0);
+
     /// <summary>Высота строки списка: плотность из настроек, описание под названием прибавляет 14.</summary>
     public static double ListRowHeight(int density, bool descriptionUnder) =>
         density + (descriptionUnder ? ListDescriptionExtra : 0);

@@ -110,7 +110,6 @@ public partial class SettingsView
         ConstructorCardEmptyCombo.ItemsSource   = ConstructorCardEmptyLabels;
         ConstructorCardEmptyCombo.SelectedIndex =
             Math.Max(0, Array.IndexOf(ConstructorCardEmptyOptions, ConstructorSettings.CardEmptyDash));
-        ConstructorCardStatusStripeToggle.IsChecked = ConstructorSettings.CardStatusStripe;
         ConstructorPropertyLabelsCombo.ItemsSource   = ConstructorPropertyLabelsLabels;
         ConstructorPropertyLabelsCombo.SelectedIndex =
             Math.Max(0, Array.IndexOf(ConstructorPropertyLabelsOptions, ConstructorSettings.PropertyNames));
@@ -288,12 +287,6 @@ public partial class SettingsView
         var i = ConstructorCardEmptyCombo.SelectedIndex;
         if (i >= 0 && i < ConstructorCardEmptyOptions.Length)
             ConstructorSettings.SetCardEmptyDash(ConstructorCardEmptyOptions[i]);
-    }
-
-    private void OnConstructorCardStatusStripeToggled(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        if (_constructorBuilding) return;
-        ConstructorSettings.SetCardStatusStripe(ConstructorCardStatusStripeToggle.IsChecked == true);
     }
 
     private void OnConstructorPropertyLabelsChanged(object? sender, SelectionChangedEventArgs e)

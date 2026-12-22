@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
+using SmartBase.Controls.Behaviors;
 using SmartBase.Core.Models;
 
 namespace SmartBase.Views.ConstructorDb;
@@ -12,6 +13,13 @@ namespace SmartBase.Views.ConstructorDb;
 /// (<see cref="IndexProperty"/>) — ряд <c>номер / Columns</c> высотой <see cref="Pitch"/>, ячейка
 /// <c>номер % Columns</c>. Высота поля — все ряды коллекции, а дочерних элементов только видимые.
 /// Прокрутка меняет номер у вышедших за экран элементов, остальные не перекладываются заново.
+///
+/// Линии — разделитель под строкой списка и рамку карточки — рисует само поле поверх записей, как
+/// таблица свои: в один экранный пиксель (<see cref="LineMetrics.PhysTarget"/>) по сетке пикселей
+/// экрана при любом масштабе приложения и мониторе. Рамка (Border) записи задает только цвет
+/// (BorderBrush из стилей: обычный, выделенный, под указателем), своей толщины у нее нет: при
+/// масштабе 90 % или 125 % граница записи попадает между пикселями, и линия Border расплывалась бы
+/// на два пикселя.
 /// </summary>
 internal sealed class ViewWindowPanel : Panel
 {
@@ -23,9 +31,20 @@ internal sealed class ViewWindowPanel : Panel
     public static void SetIndex(Control control, int index) => control.SetValue(IndexProperty, index);
     public static int GetIndex(Control control) => control.GetValue(IndexProperty);
 
+    private readonly LinesLayer _lines;
+
+    public ViewWindowPanel()
+    {
+        _lines = new LinesLayer(this) { IsHitTestVisible = false, ZIndex = int.MaxValue };
+        Children.Add(_lines);
+    }
+
     public double Pitch { get; private set; } = 38;
     public int Columns { get; private set; } = 1;
     public int Lines { get; private set; }
+
+    /// <summary>Рамка вокруг каждой записи с этим радиусом (карточки); null — линия под строкой (список).</summary>
+    public CornerRadius? Outline { get; set; }
 
     public void Set(double pitch, int columns, int lines)
     {
@@ -36,13 +55,24 @@ internal sealed class ViewWindowPanel : Panel
         InvalidateMeasure();
     }
 
+    /// <summary>Убрать все записи; слой линий остается.</summary>
+    public void ClearRecords()
+    {
+        Children.Clear();
+        Children.Add(_lines);
+    }
+
+    /// <summary>Перерисовать линии: прокрутка сдвинула поле относительно пикселей экрана или у
+    /// записи сменился цвет рамки.</summary>
+    public void InvalidateLines() => _lines.InvalidateVisual();
+
     private double Slot(double width) => double.IsInfinity(width) ? 0 : width / Columns;
 
     protected override Size MeasureOverride(Size availableSize)
     {
         var slot = new Size(Slot(availableSize.Width), Pitch);
         foreach (var child in Children)
-            if (child.IsVisible) child.Measure(slot);
+            if (child.IsVisible && !ReferenceEquals(child, _lines)) child.Measure(slot);
         return new Size(double.IsInfinity(availableSize.Width) ? 0 : availableSize.Width, Lines * Pitch);
     }
 
@@ -52,10 +82,61 @@ internal sealed class ViewWindowPanel : Panel
         foreach (var child in Children)
         {
             if (!child.IsVisible) continue;
+            if (ReferenceEquals(child, _lines))
+            {
+                child.Arrange(new Rect(finalSize));
+                continue;
+            }
             var index = GetIndex(child);
             child.Arrange(new Rect(index % Columns * width, index / Columns * Pitch, width, Pitch));
         }
+        _lines.InvalidateVisual();
         return finalSize;
+    }
+
+    /// <summary>Слой поверх записей: линии по сетке пикселей экрана.</summary>
+    private sealed class LinesLayer : Control
+    {
+        private readonly ViewWindowPanel owner;
+
+        public LinesLayer(ViewWindowPanel owner)
+        {
+            this.owner = owner;
+            // Кисти темы меняют цвет на месте: нарисованное раньше осталось бы прежнего цвета.
+            ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+        }
+
+        public override void Render(DrawingContext context)
+        {
+            if (TopLevel.GetTopLevel(this) is not { } top || this.TransformToVisual(top) is not { } m) return;
+            var rs = top.RenderScaling;
+            // Сколько пикселей экрана в единице поля (масштаб приложения и монитора) и где начало поля.
+            var (sx, sy) = (m.M11 * rs, m.M22 * rs);
+            var (ox, oy) = (m.M31 * rs, m.M32 * rs);
+            if (sx <= 0 || sy <= 0) return;
+            double SnapX(double x) => (Math.Round(ox + x * sx) - ox) / sx;
+            double SnapY(double y) => (Math.Round(oy + y * sy) - oy) / sy;
+            var physical = LineMetrics.PhysTarget(rs);
+            var (tx, ty) = (physical / sx, physical / sy);
+            var outline = owner.Outline;
+            foreach (var child in owner.Children)
+            {
+                if (!child.IsVisible || child is not Border { BorderBrush: { } brush } box) continue;
+                var r = box.Bounds;
+                if (outline is not { } radius)
+                {
+                    var bottom = SnapY(r.Bottom);
+                    context.FillRectangle(brush, new Rect(r.X, bottom - ty, r.Width, ty));
+                    continue;
+                }
+                // Рамка внутри границ карточки (Margin задает промежуток): середина линии — на
+                // середине пикселя, тогда линия ровно в пиксель.
+                var (left, right) = (SnapX(r.X), SnapX(r.Right));
+                var (upper, lower) = (SnapY(r.Y), SnapY(r.Bottom));
+                var rect = new Rect(left + tx / 2, upper + ty / 2, Math.Max(0, right - left - tx), Math.Max(0, lower - upper - ty));
+                context.DrawRectangle(null, new Pen(brush, tx), rect, radius.TopLeft, radius.TopLeft);
+            }
+        }
     }
 }
 
@@ -368,30 +449,11 @@ internal sealed class ViewCell : Control
 /// <summary>
 /// Тело карточки: название, под ним свойства столбиком (между названием и свойствами 10, между
 /// свойствами 6). Скрытое пустое свойство не занимает места: нижние поднимаются, а высота карточки
-/// задана снаружи и не меняется. Полоса статуса (<see cref="ShowStripe"/>) — у левого края во всю
-/// высоту, вне столбика.
+/// задана снаружи и не меняется.
 /// </summary>
 internal sealed class ViewCardBody : Panel
 {
     private static readonly Thickness Inner = new(14, 12);
-    private Border? _stripe;
-
-    /// <summary>Показать полосу цвета <paramref name="brush"/> или убрать ее (null).</summary>
-    public void ShowStripe(IBrush? brush)
-    {
-        if (brush is null)
-        {
-            if (_stripe is not null) _stripe.IsVisible = false;
-            return;
-        }
-        if (_stripe is null)
-        {
-            _stripe = new Border { Width = 3, CornerRadius = new CornerRadius(7, 0, 0, 7) };
-            Children.Add(_stripe);
-        }
-        _stripe.Background = brush;
-        _stripe.IsVisible = true;
-    }
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -400,12 +462,11 @@ internal sealed class ViewCardBody : Panel
         var after = -1d;
         foreach (var child in Children)
         {
-            if (!child.IsVisible || ReferenceEquals(child, _stripe)) continue;
+            if (!child.IsVisible) continue;
             child.Measure(inner);
             height += Math.Max(0, after) + child.DesiredSize.Height;
             after = after < 0 ? CollectionViewLayout.CardBodyGap : CollectionViewLayout.CardPropertyGap;
         }
-        _stripe?.Measure(availableSize);
         var width = double.IsInfinity(availableSize.Width) ? inner.Width : availableSize.Width;
         return new Size(width, height + Inner.Top + Inner.Bottom);
     }
@@ -417,13 +478,12 @@ internal sealed class ViewCardBody : Panel
         var after = -1d;
         foreach (var child in Children)
         {
-            if (!child.IsVisible || ReferenceEquals(child, _stripe)) continue;
+            if (!child.IsVisible) continue;
             y += Math.Max(0, after);
             child.Arrange(new Rect(Inner.Left, y, width, child.DesiredSize.Height));
             y += child.DesiredSize.Height;
             after = after < 0 ? CollectionViewLayout.CardBodyGap : CollectionViewLayout.CardPropertyGap;
         }
-        _stripe?.Arrange(new Rect(0, 0, 3, finalSize.Height));
         return finalSize;
     }
 }

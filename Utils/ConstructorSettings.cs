@@ -85,9 +85,6 @@ public static class ConstructorSettings
     /// <summary>Пустое свойство на карточке показывается прочерком (false — не показывается).</summary>
     public static bool CardEmptyDash { get; private set; } = AppSettings.ConstructorCardEmptyDashDefault;
 
-    /// <summary>У левого края карточки полоса цвета ее статуса.</summary>
-    public static bool CardStatusStripe { get; private set; } = AppSettings.ConstructorCardStatusStripeDefault;
-
     /// <summary>Перед значением в «Списке» и на «Карточке» — название свойства (false — значок типа).</summary>
     public static bool PropertyNames { get; private set; } = AppSettings.ConstructorPropertyNamesDefault;
 
@@ -122,7 +119,6 @@ public static class ConstructorSettings
         ListStripes        = AppSettings.LoadConstructorListStripes();
         CardSize           = ParseCardSize(AppSettings.LoadConstructorCardSize());
         CardEmptyDash      = AppSettings.LoadConstructorCardEmptyDash();
-        CardStatusStripe   = AppSettings.LoadConstructorCardStatusStripe();
         PropertyNames      = AppSettings.LoadConstructorPropertyNames();
 
         PublishRowHeight();
@@ -334,14 +330,6 @@ public static class ConstructorSettings
         if (on == CardEmptyDash) return;
         CardEmptyDash = on;
         AppSettings.SaveConstructorCardEmptyDash(on);
-        Publish();
-    }
-
-    public static void SetCardStatusStripe(bool on)
-    {
-        if (on == CardStatusStripe) return;
-        CardStatusStripe = on;
-        AppSettings.SaveConstructorCardStatusStripe(on);
         Publish();
     }
 

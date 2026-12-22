@@ -1296,22 +1296,6 @@
                         <Grid ColumnDefinitions="*,Auto">
                             <StackPanel Grid.Column="0" Spacing="4"
                                         VerticalAlignment="Center" Margin="0,0,32,0">
-                                <TextBlock Classes="title" Text="Полоса статуса на карточке" />
-                                <TextBlock Classes="desc"
-                                           Text="Включено — у левого края карточки полоса цвета ее статуса: запланировано, в работе, выполнено." />
-                            </StackPanel>
-                            <ToggleSwitch Grid.Column="1" x:Name="ConstructorCardStatusStripeToggle"
-                                          OnContent="" OffContent=""
-                                          VerticalAlignment="Center"
-                                          IsCheckedChanged="OnConstructorCardStatusStripeToggled" />
-                        </Grid>
-                    </Border>
-                    <Border Classes="separator h" />
-
-                    <Border Classes="settingRow">
-                        <Grid ColumnDefinitions="*,Auto">
-                            <StackPanel Grid.Column="0" Spacing="4"
-                                        VerticalAlignment="Center" Margin="0,0,32,0">
                                 <TextBlock Classes="title" Text="Подписи свойств в списке и на карточках" />
                                 <TextBlock Classes="desc"
                                            Text="Что стоит перед значением свойства: значок его типа или название свойства, например «Статус: В работе»." />

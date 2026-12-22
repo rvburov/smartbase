@@ -581,7 +581,7 @@ test('карточки одной высоты, и она известна за�
   await expect.poll(heights).toEqual([62]);
 });
 
-test('пункты карточек в «Настройках → Конструктор базы данных» меняют размер, подписи, пустые значения и полосу', async ({ page }) => {
+test('пункты карточек в «Настройках → Конструктор базы данных» меняют размер, подписи и пустые значения', async ({ page }) => {
   await go(page, 'screen/settings-constructor');
   const setting = id => stage(page).locator(`[data-setting="${id}"]`);
   await expect(setting('ConstructorViewCombo').locator('option')).toHaveText(['Таблица', 'Список', 'Карточки']);
@@ -589,7 +589,7 @@ test('пункты карточек в «Настройках → Констру
   await expect(setting('ConstructorCardSizeCombo')).toHaveValue('Средняя');
   await setting('ConstructorCardSizeCombo').selectOption('Большая');
   await setting('ConstructorCardEmptyCombo').selectOption('Показывать прочерк');
-  await setting('ConstructorCardStatusStripeToggle').check();
+  await expect(setting('ConstructorCardStatusStripeToggle')).toHaveCount(0);
   await setting('ConstructorPropertyLabelsCombo').selectOption('Название свойства');
   await choose(page, 'screen/constructor-cards');
   const cards = stage(page).locator('.sb-constructor-card');
@@ -613,20 +613,15 @@ test('пункты карточек в «Настройках → Констру
   const whole = item => item.evaluate(element => element.scrollWidth <= element.clientWidth);
   expect(await whole(cards.first().locator('[data-view-property="description"] .sb-view-key'))).toBe(true);
   expect(await shown(cards.nth(1))).toEqual(['code', 'status', 'date', 'files', 'executor', 'description']);
-  // Полоса — цвет статуса: у «В работе» и «Выполнено» разная.
-  const stripe = card => card.evaluate(item => getComputedStyle(item).boxShadow);
-  expect(await stripe(cards.first())).toContain('inset');
-  expect(await stripe(cards.nth(5))).toContain('inset');
-  expect(await stripe(cards.first())).not.toBe(await stripe(cards.nth(5)));
+  // Полосы цвета статуса у края карточки нет.
+  expect(await cards.first().evaluate(item => getComputedStyle(item).boxShadow)).toBe('none');
   // Маленькая: до двух свойств — видны первые по порядку столбцов, название в одну строку.
   await choose(page, 'screen/settings-constructor');
   await setting('ConstructorCardSizeCombo').selectOption('Маленькая');
-  await setting('ConstructorCardStatusStripeToggle').uncheck();
   await choose(page, 'screen/constructor-cards');
   expect(await shown(cards.first())).toEqual(['code', 'status']);
   await expect.poll(heights).toEqual([26 + 18 + 10 + 2 * 22 + 6]);
   expect(await cards.nth(1).locator('.sb-card-title').evaluate(title => title.offsetHeight)).toBe(18);
-  expect(await stripe(cards.first())).toBe('none');
   // Выбор хранится целиком: вернули большую — вернулись все шесть.
   await choose(page, 'screen/settings-constructor');
   await setting('ConstructorCardSizeCombo').selectOption('Большая');
