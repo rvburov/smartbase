@@ -3,7 +3,13 @@
              xmlns:local="using:SmartBase.Views.ConstructorDb"
              x:Class="SmartBase.Views.ConstructorDb.ConstructorListView"
              Focusable="True"
+             FontFamily="{StaticResource FontFamilyBase}"
+             FontSize="{DynamicResource FontSizeBase}"
              Background="{StaticResource BrushBg}">
+
+    <!-- Шрифт — как у таблицы и всего текста программы (Typography.axaml). Названия и значения
+         рисуют свои элементы (ViewText, ViewCell), а не TextBlock: общий стиль TextBlock на них
+         не действует, и без этих двух строк они наследовали бы шрифт окна из темы (Inter, 14). -->
 
     <!-- Виды «Список» и «Карточки». Строки и карточки собирает код (ConstructorListView.axaml.cs):
          набор свойств у каждой коллекции свой. Высота строки и карточки одна на весь вид, поэтому

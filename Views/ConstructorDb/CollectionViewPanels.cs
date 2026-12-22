@@ -223,6 +223,8 @@ internal sealed class ViewText : Control
 
     // Плашка: поля 10 и 3, строка 16 — высота 22, как у свойства на карточке; скругление в половину высоты.
     private const double PillX = 10, PillY = 3, PillLine = 16;
+    // Плашка статуса — полужирная, как FontWeightBold в Typography.axaml и плашка в макете.
+    internal static readonly FontWeight PillWeight = FontWeight.SemiBold;
 
     public string? Text { get => GetValue(TextProperty); set => SetValue(TextProperty, value); }
     public IBrush? Foreground { get => GetValue(ForegroundProperty); set => SetValue(ForegroundProperty, value); }
@@ -270,7 +272,7 @@ internal sealed class ViewText : Control
     private TextLayout Layout(double width)
     {
         var pill = Pill is not null;
-        return ViewTextCache.Get(Text ?? "", width, FontFamily(), GetValue(FontSizeProperty), pill ? FontWeight.Bold : FontWeight,
+        return ViewTextCache.Get(Text ?? "", width, FontFamily(), GetValue(FontSizeProperty), pill ? PillWeight : FontWeight,
                                  Foreground, MaxLines, Wrap, pill ? PillLine : LineHeight);
     }
 
@@ -393,7 +395,7 @@ internal sealed class ViewCell : Control
         var pill = Pill is not null;
         var inset = pill ? 2 * PillX : 0;
         var line = pill ? PillLine : LineHeight;
-        var weight = pill ? FontWeight.Bold : FontWeight.Normal;
+        var weight = pill ? ViewText.PillWeight : FontWeight.Normal;
         var text = Text ?? "";
         _name = Name is null ? null : ViewTextCache.Get(Name, double.PositiveInfinity, family, size, FontWeight.Normal, NameBrush, 1, false, LineHeight);
         var lead = Icon is not null ? IconSize : _name is not null ? Math.Ceiling(_name.WidthIncludingTrailingWhitespace) : 0;

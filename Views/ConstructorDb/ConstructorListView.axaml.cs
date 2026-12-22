@@ -737,7 +737,7 @@ public partial class ConstructorListView : UserControl
             _empty = plan.Options.EmptyDash ? "—" : "";
             _title = new ViewText
             {
-                FontWeight = FontWeight.Bold,
+                FontWeight = FontWeight.SemiBold,   // FontWeightBold из Typography.axaml, как у заголовков
                 Foreground = AppTheme.Brush("BrushHeading"),
                 LineHeight = CollectionViewLayout.CardTitleLine,
                 MaxLines   = card.TitleLines,

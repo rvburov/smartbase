@@ -321,6 +321,7 @@ internal static class CollectionViewChecks
                     var step = await Track(() => Choose(mode), name, visible, () => visible() && ready());
                     Console.WriteLine($"  на {label}: вид на экране {step.Shown} мс, данные {step.Data} мс");
                     Expect(step.Shown is >= 0 and <= 150, $"{label}: вид сменился сразу ({step.Shown} мс)");
+                    if (mode != "table") ExpectFonts(list, label);
                 }
                 probe.Step = "";
                 await RecordsAsync(section, host, zoom, repo, small, Choose);
@@ -330,6 +331,29 @@ internal static class CollectionViewChecks
                 probe.Step = "";
                 host.Close();
             }
+        }
+
+        // Шрифт списка и карточек — тот же, что у таблицы и всего текста программы (FontFamilyBase,
+        // FontSizeBase), заголовок карточки и плашка — полужирные (FontWeightBold). Названия и
+        // значения рисуют свои элементы, а не TextBlock: без шрифта у вида они брали шрифт окна.
+        void ExpectFonts(ConstructorListView list, string label)
+        {
+            var family = (FontFamily)list.FindResource("FontFamilyBase")!;
+            var size = (double)list.FindResource("FontSizeBase")!;
+            var bold = (FontWeight)list.FindResource("FontWeightBold")!;
+            var shown = list.GetVisualDescendants().Where(c => c.IsEffectivelyVisible).ToList();
+            var cells = shown.OfType<ViewCell>().ToList();
+            var texts = shown.OfType<ViewText>().ToList();
+            Expect(cells.Count > 0 && cells.All(c => Equals(c.GetValue(ViewCell.FontFamilyProperty), family)
+                                                     && c.GetValue(ViewCell.FontSizeProperty) == size)
+                   && texts.Count > 0 && texts.All(c => Equals(c.GetValue(ViewText.FontFamilyProperty), family)),
+                   $"{label}: шрифт названий и значений как у таблицы ({family}, {size})");
+            if (list.Mode == CollectionViewLayout.Cards)
+                Expect(texts.All(c => c.GetValue(ViewText.FontWeightProperty) == bold),
+                       $"{label}: заголовок карточки полужирный, как в макете");
+            else
+                Expect(texts.All(c => c.GetValue(ViewText.FontSizeProperty) <= size),
+                       $"{label}: название строки не крупнее текста таблицы");
         }
 
         // ── Записи в «Списке» и «Карточках»: как в таблице ─────────────────────────
