@@ -176,7 +176,13 @@ namespace SmartBase.Database.Migrations
                     b.Property<long?>("HAlignAt")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool?>("InList")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int?>("Level")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool?>("OnCard")
                         .HasColumnType("INTEGER");
 
                     b.Property<int?>("Position")

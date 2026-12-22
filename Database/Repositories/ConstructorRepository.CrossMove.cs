@@ -394,6 +394,7 @@ public partial class ConstructorRepository
                         Visible = cm.Visible, Level = cm.Level, DisplayName = cm.DisplayName,
                         Bg = cm.Bg, Fg = cm.Fg, Width = cm.Width, HAlign = cm.HAlign, VAlign = cm.VAlign,
                         BgAt = cm.BgAt, FgAt = cm.FgAt, HAlignAt = cm.HAlignAt, VAlignAt = cm.VAlignAt,
+                        InList = cm.InList, OnCard = cm.OnCard,
                     });
                 tgtCtx.SaveChanges();
                 BeatPending(tgtCtx, pending);

@@ -99,6 +99,18 @@
   (`constructorLastRecord`, формат «база:запись») и запомненный отбор (`constructorFilters`,
   JSON — см. [ConstructorFilterMemory](../../../Utils/ConstructorFilterMemory.cs), 20 коллекций
   и не более 100 значений на столбец). Выключение «запоминать» стирает запомненное.
+  Восемь пунктов «Списка» и «Карточек» (там же, после «Досоздавать строки и столбцы»):
+  плотность строк списка (`constructorListRowHeight`: 30/38/48, стандарт 38), предел свойств
+  строки (`constructorListProperties`: 3/5 — `CollectionViewProperties.ListLimits`), описание под
+  названием (`constructorListDescription`), чередование фона (`constructorListStripes`), размер
+  карточки (`constructorCardSize`: `small`/`medium`/`large`, стандарт `medium`; ширина, строки
+  названия, предел свойств и строки описания — `CollectionViewLayout.Card`), прочерк у пустых
+  (`constructorCardEmptyDash`), полоса статуса (`constructorCardStatusStripe`) и подписи
+  названием вместо значка (`constructorPropertyNames`). Тумблеры стандартно выключены; значения
+  вне списка читаются как стандарт. Вид подписан на `ConstructorSettings.Changed` и перечитывает
+  только видимое окно, оставаясь на той же записи. Сами выбранные свойства — не настройка
+  программы, а UI-настройка коллекции в базе (`column_meta.InList`/`OnCard`, см.
+  [constructor/overview.md](constructor/overview.md#три-вида-коллекции)).
   Поведение — [constructor/overview.md](constructor/overview.md#настройки-раздела)
 - **Расширения** (`extensions`) — какие расширения показывать (`hiddenViews.extensions`,
   первая строка раздела) и настройки, которые расширения объявили сами

@@ -67,6 +67,30 @@ public static class ConstructorSettings
     /// <summary>Период проверки чужих правок при активном окне, секунды (3/10/30).</summary>
     public static int PollSeconds { get; private set; } = AppSettings.ConstructorPollSecondsDefault;
 
+    /// <summary>Высота строки «Списка» в логических пикселях (30/38/48).</summary>
+    public static int ListRowHeight { get; private set; } = AppSettings.ConstructorListRowHeightDefault;
+
+    /// <summary>Сколько свойств, кроме названия, можно отметить для строки «Списка» (3/5).</summary>
+    public static int ListProperties { get; private set; } = AppSettings.ConstructorListPropertiesDefault;
+
+    /// <summary>Под названием в «Списке» — начало описания записи; строка выше на 14.</summary>
+    public static bool ListDescription { get; private set; } = AppSettings.ConstructorListDescriptionDefault;
+
+    /// <summary>Каждая вторая строка «Списка» с другим фоном.</summary>
+    public static bool ListStripes { get; private set; } = AppSettings.ConstructorListStripesDefault;
+
+    /// <summary>Размер карточки: ширина, строки названия, предел свойств, строки описания.</summary>
+    public static Core.Models.CardSize CardSize { get; private set; } = ParseCardSize(AppSettings.ConstructorCardSizeDefault);
+
+    /// <summary>Пустое свойство на карточке показывается прочерком (false — не показывается).</summary>
+    public static bool CardEmptyDash { get; private set; } = AppSettings.ConstructorCardEmptyDashDefault;
+
+    /// <summary>У левого края карточки полоса цвета ее статуса.</summary>
+    public static bool CardStatusStripe { get; private set; } = AppSettings.ConstructorCardStatusStripeDefault;
+
+    /// <summary>Перед значением в «Списке» и на «Карточке» — название свойства (false — значок типа).</summary>
+    public static bool PropertyNames { get; private set; } = AppSettings.ConstructorPropertyNamesDefault;
+
     /// <summary>Настройки изменились — разделу пора перечитаться.</summary>
     public static event Action? Changed;
 
@@ -92,6 +116,14 @@ public static class ConstructorSettings
         ExpandCellEditor   = AppSettings.LoadConstructorExpandCellEditor();
         PasteGrowsTable    = AppSettings.LoadConstructorPasteGrowsTable();
         PollSeconds        = AppSettings.LoadConstructorPollSeconds();
+        ListRowHeight      = AppSettings.LoadConstructorListRowHeight();
+        ListProperties     = AppSettings.LoadConstructorListProperties();
+        ListDescription    = AppSettings.LoadConstructorListDescription();
+        ListStripes        = AppSettings.LoadConstructorListStripes();
+        CardSize           = ParseCardSize(AppSettings.LoadConstructorCardSize());
+        CardEmptyDash      = AppSettings.LoadConstructorCardEmptyDash();
+        CardStatusStripe   = AppSettings.LoadConstructorCardStatusStripe();
+        PropertyNames      = AppSettings.LoadConstructorPropertyNames();
 
         PublishRowHeight();
     }
@@ -256,6 +288,75 @@ public static class ConstructorSettings
         AppSettings.SaveConstructorPollSeconds(seconds);
         Publish();
     }
+
+    public static void SetListRowHeight(int height)
+    {
+        if (Array.IndexOf(AppSettings.ConstructorListRowHeights, height) < 0 || height == ListRowHeight) return;
+        ListRowHeight = height;
+        AppSettings.SaveConstructorListRowHeight(height);
+        Publish();
+    }
+
+    public static void SetListProperties(int limit)
+    {
+        if (Array.IndexOf(Core.Models.CollectionViewProperties.ListLimits, limit) < 0 || limit == ListProperties) return;
+        ListProperties = limit;
+        AppSettings.SaveConstructorListProperties(limit);
+        Publish();
+    }
+
+    public static void SetListDescription(bool on)
+    {
+        if (on == ListDescription) return;
+        ListDescription = on;
+        AppSettings.SaveConstructorListDescription(on);
+        Publish();
+    }
+
+    public static void SetListStripes(bool on)
+    {
+        if (on == ListStripes) return;
+        ListStripes = on;
+        AppSettings.SaveConstructorListStripes(on);
+        Publish();
+    }
+
+    public static void SetCardSize(Core.Models.CardSize size)
+    {
+        if (size == CardSize || !Enum.IsDefined(size)) return;
+        CardSize = size;
+        AppSettings.SaveConstructorCardSize(AppSettings.ConstructorCardSizes[(int)size]);
+        Publish();
+    }
+
+    public static void SetCardEmptyDash(bool on)
+    {
+        if (on == CardEmptyDash) return;
+        CardEmptyDash = on;
+        AppSettings.SaveConstructorCardEmptyDash(on);
+        Publish();
+    }
+
+    public static void SetCardStatusStripe(bool on)
+    {
+        if (on == CardStatusStripe) return;
+        CardStatusStripe = on;
+        AppSettings.SaveConstructorCardStatusStripe(on);
+        Publish();
+    }
+
+    public static void SetPropertyNames(bool on)
+    {
+        if (on == PropertyNames) return;
+        PropertyNames = on;
+        AppSettings.SaveConstructorPropertyNames(on);
+        Publish();
+    }
+
+    // Ключи хранения идут в порядке значений перечисления: small, medium, large.
+    private static Core.Models.CardSize ParseCardSize(string? key) =>
+        Array.IndexOf(AppSettings.ConstructorCardSizes, key) is var i and >= 0
+            ? (Core.Models.CardSize)i : Core.Models.CardSize.Medium;
 
     private static void Publish()
     {

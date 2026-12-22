@@ -75,8 +75,8 @@ public interface ITableStyleStamps : ITableStyleRow
     long? VAlignAt { get; set; }
 }
 
-// Метаданные колонки таблицы — порядок, видимость/уровень, подпись, оформление, ручная ширина —
-// одной строкой на (CollectionId, Key). Key = TableRowVm.TitleKey ("__title__") либо
+// Метаданные колонки таблицы — порядок, видимость/уровень, подпись, оформление, ручная ширина,
+// показ свойства в строке «Списка» и на «Карточке» — одной строкой на (CollectionId, Key). Key = TableRowVm.TitleKey ("__title__") либо
 // строковый id поля. Каждый аспект nullable: null = дефолт (порядок по Position полей,
 // видима/уровень 1, имя по умолчанию, ширина не задана). Строки только для измененных
 // колонок; строка живет, пока задан хоть один аспект (см.
@@ -100,6 +100,12 @@ public class ColumnMetaEntity : ITableStyleStamps
     public long?   FgAt         { get; set; }
     public long?   HAlignAt     { get; set; }
     public long?   VAlignAt     { get; set; }
+    // Показ свойства в виде «Список» и на «Карточке» (окно у кнопки навбара); true = отмечено,
+    // null = нет. Отметка у «__title__» значит «выбор задан»: без нее вид показывает стандарт —
+    // статус и дату (CollectionViewProperties), с ней — ровно отмеченное, и свойство, добавленное
+    // позже, в вид само не попадает (ConstructorRepository.GetViewProperties).
+    public bool?   InList       { get; set; }
+    public bool?   OnCard       { get; set; }
 }
 
 // Метаданные записи в таблице — аналог column_meta, но для строк. Visible=false — запись

@@ -53,6 +53,16 @@ public partial class SettingsView
     private static readonly string[] ConstructorPollLabels =
         ["Часто (3 секунды)", "Умеренно (10 секунд)", "Редко (30 секунд)"];
 
+    // «Список» и «Карточки». Значения — в AppSettings и CollectionViewProperties, здесь подписи.
+    private static readonly string[] ConstructorListDensityLabels = ["Компактная", "Стандартная", "Просторная"];
+    private static readonly string[] ConstructorListPropertiesLabels = ["До 3", "До 5"];
+    private static readonly CardSize[] ConstructorCardSizeOptions = [CardSize.Small, CardSize.Medium, CardSize.Large];
+    private static readonly string[] ConstructorCardSizeLabels = ["Маленькая", "Средняя", "Большая"];
+    private static readonly bool[]   ConstructorCardEmptyOptions = [false, true];
+    private static readonly string[] ConstructorCardEmptyLabels  = ["Скрывать", "Показывать прочерк"];
+    private static readonly bool[]   ConstructorPropertyLabelsOptions = [false, true];
+    private static readonly string[] ConstructorPropertyLabelsLabels  = ["Значок", "Название свойства"];
+
     // Гасит обработчики, пока контролы наполняются кодом (как _tasksBuilding у «Задач»).
     private bool _constructorBuilding;
 
@@ -85,6 +95,25 @@ public partial class SettingsView
         ConstructorRowResizeToggle.IsChecked = ConstructorSettings.RowResize;
         ConstructorExpandCellEditorToggle.IsChecked = ConstructorSettings.ExpandCellEditor;
         ConstructorPasteGrowsTableToggle.IsChecked  = ConstructorSettings.PasteGrowsTable;
+
+        ConstructorListDensityCombo.ItemsSource   = ConstructorListDensityLabels;
+        ConstructorListDensityCombo.SelectedIndex =
+            Math.Max(0, Array.IndexOf(AppSettings.ConstructorListRowHeights, ConstructorSettings.ListRowHeight));
+        ConstructorListPropertiesCombo.ItemsSource   = ConstructorListPropertiesLabels;
+        ConstructorListPropertiesCombo.SelectedIndex =
+            Math.Max(0, Array.IndexOf(CollectionViewProperties.ListLimits, ConstructorSettings.ListProperties));
+        ConstructorListDescriptionToggle.IsChecked = ConstructorSettings.ListDescription;
+        ConstructorListStripesToggle.IsChecked     = ConstructorSettings.ListStripes;
+        ConstructorCardSizeCombo.ItemsSource   = ConstructorCardSizeLabels;
+        ConstructorCardSizeCombo.SelectedIndex =
+            Math.Max(0, Array.IndexOf(ConstructorCardSizeOptions, ConstructorSettings.CardSize));
+        ConstructorCardEmptyCombo.ItemsSource   = ConstructorCardEmptyLabels;
+        ConstructorCardEmptyCombo.SelectedIndex =
+            Math.Max(0, Array.IndexOf(ConstructorCardEmptyOptions, ConstructorSettings.CardEmptyDash));
+        ConstructorCardStatusStripeToggle.IsChecked = ConstructorSettings.CardStatusStripe;
+        ConstructorPropertyLabelsCombo.ItemsSource   = ConstructorPropertyLabelsLabels;
+        ConstructorPropertyLabelsCombo.SelectedIndex =
+            Math.Max(0, Array.IndexOf(ConstructorPropertyLabelsOptions, ConstructorSettings.PropertyNames));
 
         ConstructorOpenClickCombo.ItemsSource   = ConstructorOpenClickLabels;
         ConstructorOpenClickCombo.SelectedIndex =
@@ -215,5 +244,63 @@ public partial class SettingsView
         var i = ConstructorPollCombo.SelectedIndex;
         if (i >= 0 && i < AppSettings.ConstructorPollSeconds.Length)
             ConstructorSettings.SetPollSeconds(AppSettings.ConstructorPollSeconds[i]);
+    }
+
+    private void OnConstructorListDensityChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_constructorBuilding) return;
+        var i = ConstructorListDensityCombo.SelectedIndex;
+        if (i >= 0 && i < AppSettings.ConstructorListRowHeights.Length)
+            ConstructorSettings.SetListRowHeight(AppSettings.ConstructorListRowHeights[i]);
+    }
+
+    private void OnConstructorListPropertiesChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_constructorBuilding) return;
+        var i = ConstructorListPropertiesCombo.SelectedIndex;
+        if (i >= 0 && i < CollectionViewProperties.ListLimits.Length)
+            ConstructorSettings.SetListProperties(CollectionViewProperties.ListLimits[i]);
+    }
+
+    private void OnConstructorListDescriptionToggled(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (_constructorBuilding) return;
+        ConstructorSettings.SetListDescription(ConstructorListDescriptionToggle.IsChecked == true);
+    }
+
+    private void OnConstructorListStripesToggled(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (_constructorBuilding) return;
+        ConstructorSettings.SetListStripes(ConstructorListStripesToggle.IsChecked == true);
+    }
+
+    private void OnConstructorCardSizeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_constructorBuilding) return;
+        var i = ConstructorCardSizeCombo.SelectedIndex;
+        if (i >= 0 && i < ConstructorCardSizeOptions.Length)
+            ConstructorSettings.SetCardSize(ConstructorCardSizeOptions[i]);
+    }
+
+    private void OnConstructorCardEmptyChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_constructorBuilding) return;
+        var i = ConstructorCardEmptyCombo.SelectedIndex;
+        if (i >= 0 && i < ConstructorCardEmptyOptions.Length)
+            ConstructorSettings.SetCardEmptyDash(ConstructorCardEmptyOptions[i]);
+    }
+
+    private void OnConstructorCardStatusStripeToggled(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (_constructorBuilding) return;
+        ConstructorSettings.SetCardStatusStripe(ConstructorCardStatusStripeToggle.IsChecked == true);
+    }
+
+    private void OnConstructorPropertyLabelsChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_constructorBuilding) return;
+        var i = ConstructorPropertyLabelsCombo.SelectedIndex;
+        if (i >= 0 && i < ConstructorPropertyLabelsOptions.Length)
+            ConstructorSettings.SetPropertyNames(ConstructorPropertyLabelsOptions[i]);
     }
 }

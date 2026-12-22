@@ -19,6 +19,8 @@ public partial class NavbarConstructor : UserControl
     public event EventHandler<string>? TitleEdited;
     /// <summary>Запрос изменить видимость правой панели записи (true — открыть, false — закрыть).</summary>
     public event EventHandler<bool>?   RecordPanelToggled;
+    /// <summary>Кнопка выбора свойств «Списка» и «Карточек»: окно открывается у нее (аргумент — кнопка).</summary>
+    public event EventHandler<Control>? ViewPropertiesRequested;
 
     private string _committedTitle = "";
 
@@ -43,6 +45,8 @@ public partial class NavbarConstructor : UserControl
             if (e.Key == Key.Escape) { TitleBox.Text = _committedTitle; ExitTitleEdit(); e.Handled = true; }
         };
 
+        ViewPropertiesBtn.Click += (_, _) => ViewPropertiesRequested?.Invoke(this, ViewPropertiesBtn);
+
         RecordPanelBtn.IsCheckedChanged += (_, _) =>
         {
             UpdateRecordPanelIcon();
@@ -56,6 +60,15 @@ public partial class NavbarConstructor : UserControl
     {
         ViewSelector.IsVisible   = show;
         RecordPanelBtn.IsVisible = show;
+        if (!show) ViewPropertiesBtn.IsVisible = false;
+    }
+
+    /// <summary>Кнопка выбора свойств: только у «Списка» и «Карточек»; подсказка — по виду.</summary>
+    public void ShowViewProperties(string? mode)
+    {
+        var cards = mode == CollectionViewLayout.Cards;
+        ViewPropertiesBtn.IsVisible = cards || mode == CollectionViewLayout.List;
+        ToolTip.SetTip(ViewPropertiesBtn, cards ? "Свойства на карточке" : "Свойства в списке");
     }
 
     /// <summary>Синхронизирует визуальное состояние кнопки с фактической видимостью панели записи.</summary>
@@ -107,7 +120,7 @@ public partial class NavbarConstructor : UserControl
     public string CurrentViewMode => _views.Current;
 
     /// <summary>
-    /// Выбрать вид (table/list) без ViewChanged: вид открывает сам раздел. Скрытый не
+    /// Выбрать вид (table/list/cards) без ViewChanged: вид открывает сам раздел. Скрытый не
     /// показывается — вместо него вид по умолчанию. Возвращает показанный.
     /// </summary>
     public string SetViewMode(string viewMode) => _views.Show(viewMode);

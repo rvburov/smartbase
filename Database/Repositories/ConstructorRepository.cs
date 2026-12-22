@@ -1827,11 +1827,11 @@ public partial class ConstructorRepository(AppDbContext db)
 
         db.Database.ExecuteSqlInterpolated($@"
             INSERT INTO column_meta (CollectionId, Key, Position, Visible, Level, DisplayName, Bg, Fg, Width, HAlign, VAlign,
-                                     BgAt, FgAt, HAlignAt, VAlignAt)
+                                     BgAt, FgAt, HAlignAt, VAlignAt, InList, OnCard)
             SELECT {newCol},
                    CASE WHEN fm.new_fid IS NOT NULL THEN CAST(fm.new_fid AS TEXT) ELSE cm.Key END,
                    cm.Position, cm.Visible, cm.Level, cm.DisplayName, cm.Bg, cm.Fg, cm.Width, cm.HAlign, cm.VAlign,
-                   cm.BgAt, cm.FgAt, cm.HAlignAt, cm.VAlignAt
+                   cm.BgAt, cm.FgAt, cm.HAlignAt, cm.VAlignAt, cm.InList, cm.OnCard
             FROM column_meta cm
             LEFT JOIN _dup_fmap fm ON cm.Key GLOB '[0-9]*' AND CAST(cm.Key AS INTEGER) = fm.old_fid
             WHERE cm.CollectionId = {srcCol}");
@@ -1958,11 +1958,11 @@ public partial class ConstructorRepository(AppDbContext db)
         // без GLOB (его в PG нет) и без CAST(Key AS INTEGER), падающего на '__title__'.
         db.Database.ExecuteSqlInterpolated($@"
             INSERT INTO column_meta (CollectionId, Key, Position, Visible, Level, DisplayName, Bg, Fg, Width, HAlign, VAlign,
-                                     BgAt, FgAt, HAlignAt, VAlignAt)
+                                     BgAt, FgAt, HAlignAt, VAlignAt, InList, OnCard)
             SELECT {newCollectionId},
                    CASE WHEN fm.new_fid IS NOT NULL THEN CAST(fm.new_fid AS TEXT) ELSE cm.Key END,
                    cm.Position, cm.Visible, cm.Level, cm.DisplayName, cm.Bg, cm.Fg, cm.Width, cm.HAlign, cm.VAlign,
-                   cm.BgAt, cm.FgAt, cm.HAlignAt, cm.VAlignAt
+                   cm.BgAt, cm.FgAt, cm.HAlignAt, cm.VAlignAt, cm.InList, cm.OnCard
             FROM column_meta cm
             LEFT JOIN _dup_fmap fm ON cm.Key = CAST(fm.old_fid AS TEXT)
             WHERE cm.CollectionId = {srcCollectionId}");
@@ -2296,7 +2296,7 @@ public partial class ConstructorRepository(AppDbContext db)
         List<(int RecordId, int Height)>                      RowHeights,
         (bool ColResize, bool RowResize, string ViewMode)?    Settings,
         List<(string Key, int? Position, bool? Visible, int? Level, string? DisplayName, string? Bg, string? Fg, int? Width,
-              string? HAlign, string? VAlign, StyleStamps At)> ColumnMeta,
+              string? HAlign, string? VAlign, StyleStamps At, bool? InList, bool? OnCard)> ColumnMeta,
         List<(int RecordId, bool Visible, int Level, string? Bg, string? Fg, string? HAlign, string? VAlign,
               StyleStamps At)> RecordDisplay,
         List<(int RecordId, string Key, string? Bg, string? Fg, string? HAlign, string? VAlign)> CellStyles);
@@ -2346,7 +2346,7 @@ public partial class ConstructorRepository(AppDbContext db)
             Settings:      settings is null ? null : (settings.ColResize, settings.RowResize, settings.ViewMode),
             ColumnMeta:    db.ColumnMeta.AsNoTracking().Where(m => m.CollectionId == collectionId).ToList()
                              .Select(m => (m.Key, m.Position, m.Visible, m.Level, m.DisplayName, m.Bg, m.Fg, m.Width,
-                                           m.HAlign, m.VAlign, StampsOf(m))).ToList(),
+                                           m.HAlign, m.VAlign, StampsOf(m), m.InList, m.OnCard)).ToList(),
             RecordDisplay: db.RecordDisplay.AsNoTracking().Where(d => d.CollectionId == collectionId).ToList()
                              .Select(d => (d.RecordId, d.Visible, d.Level, d.Bg, d.Fg, d.HAlign, d.VAlign, StampsOf(d))).ToList(),
             CellStyles:    db.CellStyles.AsNoTracking().Where(c => c.CollectionId == collectionId).ToList()
@@ -2457,13 +2457,13 @@ public partial class ConstructorRepository(AppDbContext db)
                 CollectionId = newCollectionId, ColResize = st.ColResize, RowResize = st.RowResize, ViewMode = st.ViewMode,
             });
 
-        foreach (var (key, pos, vis, lvl, name, bg, fg, width, hAlign, vAlign, at) in ui.ColumnMeta)
+        foreach (var (key, pos, vis, lvl, name, bg, fg, width, hAlign, vAlign, at, inList, onCard) in ui.ColumnMeta)
         {
             var meta = new ColumnMetaEntity
             {
                 CollectionId = newCollectionId, Key = RemapColKey(key, fieldMap),
                 Position = pos, Visible = vis, Level = lvl, DisplayName = name, Bg = bg, Fg = fg,
-                Width = width, HAlign = hAlign, VAlign = vAlign,
+                Width = width, HAlign = hAlign, VAlign = vAlign, InList = inList, OnCard = onCard,
             };
             SetStamps(meta, at);
             db.ColumnMeta.Add(meta);
@@ -3063,11 +3063,11 @@ public partial class ConstructorRepository(AppDbContext db)
 
         Exec(conn, tx, $@"
             INSERT INTO main.column_meta (CollectionId, Key, Position, Visible, Level, DisplayName, Bg, Fg, Width, HAlign, VAlign,
-                                     BgAt, FgAt, HAlignAt, VAlignAt)
+                                     BgAt, FgAt, HAlignAt, VAlignAt, InList, OnCard)
             SELECT {newCol},
                    CASE WHEN fm.new_fid IS NOT NULL THEN CAST(fm.new_fid AS TEXT) ELSE cm.Key END,
                    cm.Position, cm.Visible, cm.Level, cm.DisplayName, cm.Bg, cm.Fg, cm.Width, cm.HAlign, cm.VAlign,
-                   cm.BgAt, cm.FgAt, cm.HAlignAt, cm.VAlignAt
+                   cm.BgAt, cm.FgAt, cm.HAlignAt, cm.VAlignAt, cm.InList, cm.OnCard
             FROM src.column_meta cm
             LEFT JOIN _move_fmap fm ON cm.Key GLOB '[0-9]*' AND CAST(cm.Key AS INTEGER) = fm.old_fid
             WHERE cm.CollectionId = {srcCol}");
@@ -6740,7 +6740,7 @@ public partial class ConstructorRepository(AppDbContext db)
     private void RemoveColumnMetaIfEmpty(ColumnMetaEntity m)
     {
         if (m.Position is null && m.Visible is null && m.Level is null && m.DisplayName is null
-            && !HasTableStyle(m) && m.Width is null)
+            && !HasTableStyle(m) && m.Width is null && m.InList is null && m.OnCard is null)
             db.ColumnMeta.Remove(m);
     }
 
@@ -6978,6 +6978,60 @@ public partial class ConstructorRepository(AppDbContext db)
                 CollectionId = collectionId, Key = key, Visible = visible, Level = Math.Max(1, level),
             });
         }
+        foreach (var m in rows) RemoveColumnMetaIfEmpty(m);
+        db.SaveChanges();
+    }
+
+    // ── Свойства «Списка» и «Карточек» (окно у кнопки навбара) ───────────────────
+
+    /// <summary>Отмеченные свойства вида: List — строки «Списка», Cards — «Карточки». null — выбора
+    /// нет, вид показывает стандарт (статус и дату). Признак выбора — отметка у «Названия»: оно
+    /// видно всегда, поэтому отметка ничего другого не значит, а пустой выбор от стандарта
+    /// отличается.</summary>
+    public sealed record ViewPropertyMarks(IReadOnlySet<string>? List, IReadOnlySet<string>? Cards);
+
+    public ViewPropertyMarks GetViewProperties(int collectionId)
+    {
+        var rows = db.ColumnMeta.AsNoTracking()
+            .Where(m => m.CollectionId == collectionId && (m.InList == true || m.OnCard == true))
+            .Select(m => new { m.Key, m.InList, m.OnCard }).ToList();
+        IReadOnlySet<string>? Marks(Func<bool?, bool?, bool?> pick) =>
+            rows.Any(r => r.Key == TitleKey && pick(r.InList, r.OnCard) == true)
+                ? rows.Where(r => r.Key != TitleKey && pick(r.InList, r.OnCard) == true).Select(r => r.Key).ToHashSet()
+                : null;
+        return new(Marks((list, _) => list), Marks((_, card) => card));
+    }
+
+    /// <summary>Записать выбор вида целиком: отмечено ровно <paramref name="keys"/>. Остальные отметки
+    /// вида снимаются, прочие аспекты колонок не трогаем.</summary>
+    public void SaveViewProperties(int collectionId, string view, IReadOnlyCollection<string> keys) =>
+        WriteViewProperties(collectionId, view, keys);
+
+    /// <summary>«Сбросить» в окне: выбора нет — вид снова показывает стандарт.</summary>
+    public void ResetViewProperties(int collectionId, string view) =>
+        WriteViewProperties(collectionId, view, null);
+
+    private void WriteViewProperties(int collectionId, string view, IReadOnlyCollection<string>? keys)
+    {
+        var cards = view == CollectionViewLayout.Cards;
+        if (!cards && view != CollectionViewLayout.List) throw new ArgumentException($"Неизвестный вид «{view}».", nameof(view));
+        Permissions?.Demand(PermAction.ViewCollection, collectionId);
+        if (!db.DbCollections.Any(c => c.Id == collectionId))
+            throw new DbUpdateConcurrencyException("Коллекция удалена.");
+        var rows  = db.ColumnMeta.Where(m => m.CollectionId == collectionId).ToList();
+        var byKey = rows.ToDictionary(m => m.Key);
+        void Mark(ColumnMetaEntity m, bool? on) { if (cards) m.OnCard = on; else m.InList = on; }
+        foreach (var m in rows) Mark(m, null);
+        // Свойство могли удалить, пока окно было открыто: его отметку не храним.
+        var fields = keys is null ? [] : db.DbFields.Where(f => f.CollectionId == collectionId)
+            .Select(f => f.Id).ToList().Select(id => id.ToString()).ToHashSet();
+        if (keys is not null)
+            foreach (var key in keys.Where(fields.Contains).Append(TitleKey).Distinct())
+            {
+                if (!byKey.TryGetValue(key, out var m))
+                    db.ColumnMeta.Add(byKey[key] = m = new ColumnMetaEntity { CollectionId = collectionId, Key = key });
+                Mark(m, true);
+            }
         foreach (var m in rows) RemoveColumnMetaIfEmpty(m);
         db.SaveChanges();
     }

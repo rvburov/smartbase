@@ -1,4 +1,5 @@
 using SmartBase.Utils;
+using CardSize = SmartBase.Core.Models.CardSize;
 
 namespace SmartBase.Tests.Unit;
 
@@ -67,6 +68,77 @@ public sealed class ConstructorSettingsTests
         Assert.False(ConstructorSettings.PasteGrowsTable);
         Assert.Equal(3, ConstructorSettings.PollSeconds);
         Assert.Equal(15, ConstructorSettings.BackgroundPollSeconds);
+        // «Список» и «Карточки» — какими они были до настроек: строка 38, до трех свойств, средняя
+        // карточка, пустые скрыты, без полосы, перед значением значок.
+        Assert.Equal(38, ConstructorSettings.ListRowHeight);
+        Assert.Equal(3, ConstructorSettings.ListProperties);
+        Assert.False(ConstructorSettings.ListDescription);
+        Assert.False(ConstructorSettings.ListStripes);
+        Assert.Equal(CardSize.Medium, ConstructorSettings.CardSize);
+        Assert.False(ConstructorSettings.CardEmptyDash);
+        Assert.False(ConstructorSettings.CardStatusStripe);
+        Assert.False(ConstructorSettings.PropertyNames);
+    }
+
+    /// <summary>«Отображение по умолчанию» берет и «Карточки»; незнакомый вид — таблица.</summary>
+    [Fact]
+    public void Cards_can_be_the_default_view()
+    {
+        var store = Attach();
+
+        AppSettings.SaveConstructorView("cards");
+        Assert.Equal("cards", AppSettings.LoadConstructorView());
+        Assert.Equal("cards", store.Get("constructorView"));
+
+        AppSettings.SaveConstructorView("kanban");
+        Assert.Equal("table", AppSettings.LoadConstructorView());
+        AppSettings.SaveConstructorView("table");
+        Assert.False(store.Has("constructorView"));
+    }
+
+    /// <summary>Закрытые списки «Списка» и «Карточек»: значение не по стандарту заводит ключ,
+    /// стандарт его снимает, значение вне списка и мусор в хранилище читаются как стандарт.</summary>
+    [Fact]
+    public void List_and_card_choices_store_only_the_delta()
+    {
+        var store = Attach();
+
+        ConstructorSettings.SetListRowHeight(48);
+        ConstructorSettings.SetListProperties(5);
+        ConstructorSettings.SetCardSize(CardSize.Large);
+        Assert.Equal("48", store.Get("constructorListRowHeight"));
+        Assert.Equal("5", store.Get("constructorListProperties"));
+        Assert.Equal("large", store.Get("constructorCardSize"));
+        ConstructorSettings.Init();
+        Assert.Equal(48, ConstructorSettings.ListRowHeight);
+        Assert.Equal(5, ConstructorSettings.ListProperties);
+        Assert.Equal(CardSize.Large, ConstructorSettings.CardSize);
+
+        ConstructorSettings.SetListRowHeight(100);
+        ConstructorSettings.SetListProperties(4);
+        ConstructorSettings.SetCardSize((CardSize)7);
+        Assert.Equal(48, ConstructorSettings.ListRowHeight);
+        Assert.Equal(5, ConstructorSettings.ListProperties);
+        Assert.Equal(CardSize.Large, ConstructorSettings.CardSize);
+
+        ConstructorSettings.SetListRowHeight(38);
+        ConstructorSettings.SetListProperties(3);
+        ConstructorSettings.SetCardSize(CardSize.Medium);
+        Assert.False(store.Has("constructorListRowHeight"));
+        Assert.False(store.Has("constructorListProperties"));
+        Assert.False(store.Has("constructorCardSize"));
+
+        store.Set("constructorListRowHeight", "12");
+        store.Set("constructorListProperties", "много");
+        store.Set("constructorCardSize", "huge");
+        ConstructorSettings.Init();
+        Assert.Equal(38, ConstructorSettings.ListRowHeight);
+        Assert.Equal(3, ConstructorSettings.ListProperties);
+        Assert.Equal(CardSize.Medium, ConstructorSettings.CardSize);
+
+        ConstructorSettings.SetCardSize(CardSize.Small);
+        ConstructorSettings.Init();
+        Assert.Equal(CardSize.Small, ConstructorSettings.CardSize);
     }
 
     // ── Дельты ────────────────────────────────────────────────────────────────
@@ -126,6 +198,11 @@ public sealed class ConstructorSettingsTests
     [InlineData("constructorRememberFilters")]
     [InlineData("constructorExpandCellEditor")]
     [InlineData("constructorPasteGrowsTable")]
+    [InlineData("constructorListDescription")]
+    [InlineData("constructorListStripes")]
+    [InlineData("constructorCardEmptyDash")]
+    [InlineData("constructorCardStatusStripe")]
+    [InlineData("constructorPropertyNames")]
     public void Every_toggle_stores_only_the_delta(string key)
     {
         var store = Attach();
@@ -168,6 +245,16 @@ public sealed class ConstructorSettingsTests
             () => ConstructorSettings.ExpandCellEditor, AppSettings.ConstructorExpandCellEditorDefault),
         "constructorPasteGrowsTable" => (ConstructorSettings.SetPasteGrowsTable,
             () => ConstructorSettings.PasteGrowsTable, AppSettings.ConstructorPasteGrowsTableDefault),
+        "constructorListDescription" => (ConstructorSettings.SetListDescription,
+            () => ConstructorSettings.ListDescription, AppSettings.ConstructorListDescriptionDefault),
+        "constructorListStripes" => (ConstructorSettings.SetListStripes,
+            () => ConstructorSettings.ListStripes, AppSettings.ConstructorListStripesDefault),
+        "constructorCardEmptyDash" => (ConstructorSettings.SetCardEmptyDash,
+            () => ConstructorSettings.CardEmptyDash, AppSettings.ConstructorCardEmptyDashDefault),
+        "constructorCardStatusStripe" => (ConstructorSettings.SetCardStatusStripe,
+            () => ConstructorSettings.CardStatusStripe, AppSettings.ConstructorCardStatusStripeDefault),
+        "constructorPropertyNames" => (ConstructorSettings.SetPropertyNames,
+            () => ConstructorSettings.PropertyNames, AppSettings.ConstructorPropertyNamesDefault),
         _ => throw new ArgumentOutOfRangeException(nameof(key), key, "нет такой настройки раздела"),
     };
 

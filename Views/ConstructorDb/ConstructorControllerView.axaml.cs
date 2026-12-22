@@ -57,7 +57,21 @@ public partial class ConstructorControllerView : UserControl
     public int? CurrentCollectionId => _currentCollectionId;
 
     /// <summary>Синхронизирует визуальное состояние toggle-кнопки записи в навбаре.</summary>
-    public void SetRecordPanelOpen(bool isOpen) => NavbarConstructor.SetRecordPanelOpen(isOpen);
+    public void SetRecordPanelOpen(bool isOpen)
+    {
+        NavbarConstructor.SetRecordPanelOpen(isOpen);
+        ListViewCtrl.SetCurrentRecord(_openRecord, isOpen);
+    }
+
+    // Запись на странице справа: «Список» и «Карточки» подсвечивают ее, пока страница открыта.
+    private int? _openRecord;
+
+    /// <summary>На странице справа открыта запись этой базы (null — чужой базы или никакая).</summary>
+    public void MarkOpenRecord(ConstructorRepository? repository, int? recordId)
+    {
+        _openRecord = ReferenceEquals(repository, _repository) ? recordId : null;
+        ListViewCtrl.SetCurrentRecord(_openRecord, recordId is not null);
+    }
 
     public ConstructorControllerView() { InitializeComponent(); }
 
@@ -73,6 +87,7 @@ public partial class ConstructorControllerView : UserControl
 
         // Переключатель вида остается в верхнем навбаре.
         NavbarConstructor.ViewChanged += (_, mode) => SwitchView(mode);
+        NavbarConstructor.ViewPropertiesRequested += (_, anchor) => ListViewCtrl.ShowPropertyPicker(anchor);
 
         // Переименование коллекции прямо из заголовка навбара.
         NavbarConstructor.TitleEdited += (_, newName) => RenameCurrentCollection(newName);
@@ -144,6 +159,7 @@ public partial class ConstructorControllerView : UserControl
             TableViewCtrl.IsVisible = false;
             ListViewCtrl.IsVisible  = false;
         }
+        else NavbarConstructor.ShowViewProperties(NavbarConstructor.CurrentViewMode);
     }
 
     // Набор смонтированных БД для окна «Расположение» записи (выбор целевой БД/коллекции и
@@ -219,7 +235,7 @@ public partial class ConstructorControllerView : UserControl
             if (!reload || denied) ClearView();
             return;
         }
-        SelectCollection(collectionId, snapshot);
+        SelectCollection(collectionId, snapshot, reload);
     }
 
     public void SelectCollection(int collectionId)
@@ -227,7 +243,7 @@ public partial class ConstructorControllerView : UserControl
         if (_repository is { } source) _ = OpenAsync(source, collectionId);
     }
 
-    private void SelectCollection(int collectionId, CollectionOpenSnapshot snapshot)
+    private void SelectCollection(int collectionId, CollectionOpenSnapshot snapshot, bool reload = false)
     {
         var col = snapshot.Collection;
         if (col is null)
@@ -244,8 +260,11 @@ public partial class ConstructorControllerView : UserControl
 
         // Свой сохраненный вид коллекции скрыт в «Отображаемых видах» — открываем видом по
         // умолчанию; сохраненное не трогаем: вернут вид — коллекция снова откроется им.
+        // Перечитывание открытой коллекции (правка записи на странице, чужие правки) оставляет
+        // вид, выбранный человеком: иначе «Список» и «Карточки» после каждой правки уходили бы
+        // обратно на сохраненный вид.
         var (_, _, saved) = snapshot.UiSettings;
-        SwitchView(NavbarConstructor.SetViewMode(saved), snapshot);
+        SwitchView(NavbarConstructor.SetViewMode(reload ? NavbarConstructor.CurrentViewMode : saved), snapshot);
 
 
         // Нижняя панель: диапазон видимых строк приедет от таблицы, когда она разложится
@@ -357,13 +376,15 @@ public partial class ConstructorControllerView : UserControl
         // открытого у прошлой коллекции.
         if (_currentCollectionId is null) return;
 
-        TableViewCtrl.IsVisible = mode != "list";
-        ListViewCtrl.IsVisible  = mode == "list";
+        var records = mode is CollectionViewLayout.List or CollectionViewLayout.Cards;
+        TableViewCtrl.IsVisible = !records;
+        ListViewCtrl.IsVisible  = records;
+        NavbarConstructor.ShowViewProperties(mode);
 
-        // Навигация нижней панели двигает таблицу — в «Списке» ее гасим (индикатор от
-        // прошлой таблицы врал бы про видимые строки). В таблицу диапазон вернется
-        // первым же проходом разметки.
-        if (mode == "list")
+        // Навигация нижней панели двигает таблицу — в «Списке» и «Карточках» ее гасим (индикатор
+        // от прошлой таблицы врал бы про видимые строки). В таблицу диапазон вернется первым же
+        // проходом разметки.
+        if (records)
         {
             FooterConstructor.SetRange(TableViewportRange.Empty);
             FooterConstructor.SetSelection(null);   // выделение ячеек — у таблицы, в «Списке» его нет
@@ -371,8 +392,8 @@ public partial class ConstructorControllerView : UserControl
 
         if (_currentCollectionId.HasValue && _repository is not null)
         {
-            if (mode == "list")
-                ListViewCtrl.Load(_repository, _currentCollectionId.Value, snapshot);
+            if (records)
+                ListViewCtrl.Load(_repository, _currentCollectionId.Value, snapshot, mode);
             else
             {
                 ListViewCtrl.Clear();
@@ -814,7 +835,7 @@ public partial class ConstructorControllerView : UserControl
     {
         if (!StillOn(source, collection)) return Task.FromResult(false);
         if (TableViewCtrl.IsVisible) return TableViewCtrl.ReloadWrittenColumnsAsync(source, collection);
-        ListViewCtrl.Load(source, collection);
+        ListViewCtrl.Load(source, collection, mode: ListViewCtrl.Mode);
         return Task.FromResult(true);
     }
 

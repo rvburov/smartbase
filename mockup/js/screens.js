@@ -33,13 +33,13 @@ const selectedRecord = () => state.records.find(row => row.id === state.selected
 export const screenCatalog = [
   { id: 'constructor', title: 'Конструктор — таблица', source: 'Views/ConstructorDb/ConstructorControllerView.axaml', caller: 'Views/MainWindow.axaml.cs' },
   { id: 'constructor-record', title: 'Конструктор — страница записи', source: 'Views/ConstructorDb/RecordPageView.axaml', caller: 'Views/ConstructorDb/ConstructorControllerView.axaml.cs' },
-  { id: 'constructor-list', title: 'Конструктор — список', source: 'Views/ConstructorDb/ConstructorListView.axaml', caller: 'Views/ConstructorDb/ConstructorControllerView.axaml.cs', context: 'Выбор свойств строки есть только в макете: в программе список показывает название, статус и дату.' },
-  { id: 'constructor-cards', title: 'Конструктор — карточки', source: 'Views/ConstructorDb/ConstructorControllerView.axaml', caller: 'Views/ConstructorDb/ConstructorControllerView.axaml.cs', context: 'Вида «Карточки» в программе еще нет: макет задает его до переноса.' },
+  { id: 'constructor-list', title: 'Конструктор — список', source: 'Views/ConstructorDb/ConstructorListView.axaml', caller: 'Views/ConstructorDb/ConstructorControllerView.axaml.cs' },
+  { id: 'constructor-cards', title: 'Конструктор — карточки', source: 'Views/ConstructorDb/ConstructorListView.axaml', caller: 'Views/ConstructorDb/ConstructorControllerView.axaml.cs' },
   { id: 'calendar', title: 'Календарь — месяц', source: 'Views/ConstructorDb/Calendar/MonthView.axaml', caller: 'Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs' },
   { id: 'calendar-week', title: 'Календарь — неделя', source: 'Views/ConstructorDb/Calendar/WeekView.axaml', caller: 'Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs' },
   ...calendarViews.filter(item=>!['month','week'].includes(item[0])).map(([id,title,file])=>({id:`calendar-${id}`,title:`Календарь — ${title.toLowerCase()}`,source:`Views/ConstructorDb/Calendar/${file}`,caller:'Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs'})),
   { id: 'tasks', title: 'Задачи', source: 'Views/Tasks/TaskListView.axaml', caller: 'Views/Tasks/TasksControllerView.axaml.cs' },
-  ...settingsCategories.map(([id, title]) => ({ id: id === 'general' ? 'settings' : `settings-${id}`, title: `Настройки — ${title}`, source: 'Views/Settings/SettingsView.axaml', caller: 'Settings/SettingsRegistry.cs', ...(id === 'constructor' ? { context: 'Пункты списка и карточек — от «Плотность строк списка» до «Подписи свойств в списке и на карточках» — и вид «Карточки» в первых двух пунктах есть только в макете.' } : {}) })),
+  ...settingsCategories.map(([id, title]) => ({ id: id === 'general' ? 'settings' : `settings-${id}`, title: `Настройки — ${title}`, source: 'Views/Settings/SettingsView.axaml', caller: 'Settings/SettingsRegistry.cs' })),
   ...profileCategories.map(([id, title]) => ({ id: id === 'general' ? 'profile' : `profile-${id}`, title: `Профиль — ${title}`, source: 'Views/Profile/ProfileView.axaml', caller: 'Views/Profile/ProfileView.axaml.cs' })),
   ...extensions.map((item, index) => ({ id: index ? `extensions-${item.id}` : 'extensions', title: item.name, source: item.source, caller: 'Extensions/ExtensionRegistry.cs' })),
 ];

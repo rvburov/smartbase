@@ -1805,6 +1805,7 @@ public partial class MainWindow : Window
         // голый id, переоткрытие шло через перегрузку с dbId=0 — межбазовая запись искалась в ТЕКУЩЕЙ
         // базе, не находилась и панель перерисовывалась пустой поверх уже правильно открытой.
         _lastOpened             = (dbId, recordId);
+        ConstructorModule.MarkOpenRecord(repo, recordId);
         ConstructorModule.SetRecordPanelOpen(true);
         AppSettings.SaveRecordPanelOpen(true);
         // Пишем всегда, а не только при включенном восстановлении: настройку могут включить
@@ -1821,6 +1822,7 @@ public partial class MainWindow : Window
         _recordRequest++;
         RecordPanel.Clear();
         _recordPanelLogicalOpen = false;
+        ConstructorModule.MarkOpenRecord(null, null);
         // При закрытии записи коллекция всегда должна быть видна —
         // иначе можно остаться с пустым экраном (обе панели скрыты).
         _collectionOpen = true;

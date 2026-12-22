@@ -66,6 +66,7 @@ public static class ViewCatalog
     [
         new("table", "Таблица"),
         new("list",  "Список"),
+        new("cards", "Карточки"),
     ];
 
     /// <summary>

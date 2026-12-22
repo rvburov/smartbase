@@ -1192,6 +1192,144 @@
                         <Grid ColumnDefinitions="*,Auto">
                             <StackPanel Grid.Column="0" Spacing="4"
                                         VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Плотность строк списка" />
+                                <TextBlock Classes="desc"
+                                           Text="Высота строки в виде «Список»: компактная — 30 пикселей, стандартная — 38, просторная — 48. Высота одна на все строки, поэтому и большая коллекция листается быстро." />
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" x:Name="ConstructorListDensityCombo"
+                                      Width="240" Height="{StaticResource ControlHeightStandard}"
+                                      VerticalAlignment="Center"
+                                      Background="{StaticResource BrushField}"
+                                      CornerRadius="{StaticResource RadiusBase}"
+                                      SelectionChanged="OnConstructorListDensityChanged" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Свойств в строке списка" />
+                                <TextBlock Classes="desc"
+                                           Text="Сколько свойств, кроме названия, можно отметить для строки списка. Сами свойства выбираются у каждой коллекции кнопкой в навбаре списка. Если предел меньше отмеченного, видны первые по порядку столбцов таблицы, а выбор сохраняется." />
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" x:Name="ConstructorListPropertiesCombo"
+                                      Width="240" Height="{StaticResource ControlHeightStandard}"
+                                      VerticalAlignment="Center"
+                                      Background="{StaticResource BrushField}"
+                                      CornerRadius="{StaticResource RadiusBase}"
+                                      SelectionChanged="OnConstructorListPropertiesChanged" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Описание под названием в списке" />
+                                <TextBlock Classes="desc"
+                                           Text="Включено — под названием записи идет начало ее описания мелким шрифтом, все строки списка становятся выше на 14 пикселей. Отдельным столбцом описание тогда не выбирается." />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" x:Name="ConstructorListDescriptionToggle"
+                                          OnContent="" OffContent=""
+                                          VerticalAlignment="Center"
+                                          IsCheckedChanged="OnConstructorListDescriptionToggled" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Чередовать фон строк списка" />
+                                <TextBlock Classes="desc"
+                                           Text="Включено — каждая вторая строка списка с другим фоном: длинную строку легче провести глазом." />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" x:Name="ConstructorListStripesToggle"
+                                          OnContent="" OffContent=""
+                                          VerticalAlignment="Center"
+                                          IsCheckedChanged="OnConstructorListStripesToggled" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Размер карточки" />
+                                <TextBlock Classes="desc"
+                                           Text="Маленькая — от 180 пикселей в ширину, название в одну строку, до двух свойств. Средняя — от 220, название в две строки, до трех свойств. Большая — от 300, до шести свойств, описание до трех строк. Высота карточки зависит только от размера и числа отмеченных свойств." />
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" x:Name="ConstructorCardSizeCombo"
+                                      Width="240" Height="{StaticResource ControlHeightStandard}"
+                                      VerticalAlignment="Center"
+                                      Background="{StaticResource BrushField}"
+                                      CornerRadius="{StaticResource RadiusBase}"
+                                      SelectionChanged="OnConstructorCardSizeChanged" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Пустые свойства на карточке" />
+                                <TextBlock Classes="desc"
+                                           Text="Свойство без значения на карточке не показывается или показывается прочерком. Высота карточки от этого не меняется." />
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" x:Name="ConstructorCardEmptyCombo"
+                                      Width="240" Height="{StaticResource ControlHeightStandard}"
+                                      VerticalAlignment="Center"
+                                      Background="{StaticResource BrushField}"
+                                      CornerRadius="{StaticResource RadiusBase}"
+                                      SelectionChanged="OnConstructorCardEmptyChanged" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Полоса статуса на карточке" />
+                                <TextBlock Classes="desc"
+                                           Text="Включено — у левого края карточки полоса цвета ее статуса: запланировано, в работе, выполнено." />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" x:Name="ConstructorCardStatusStripeToggle"
+                                          OnContent="" OffContent=""
+                                          VerticalAlignment="Center"
+                                          IsCheckedChanged="OnConstructorCardStatusStripeToggled" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
+                                <TextBlock Classes="title" Text="Подписи свойств в списке и на карточках" />
+                                <TextBlock Classes="desc"
+                                           Text="Что стоит перед значением свойства: значок его типа или название свойства, например «Статус: В работе»." />
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" x:Name="ConstructorPropertyLabelsCombo"
+                                      Width="240" Height="{StaticResource ControlHeightStandard}"
+                                      VerticalAlignment="Center"
+                                      Background="{StaticResource BrushField}"
+                                      CornerRadius="{StaticResource RadiusBase}"
+                                      SelectionChanged="OnConstructorPropertyLabelsChanged" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="separator h" />
+
+                    <Border Classes="settingRow">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="4"
+                                        VerticalAlignment="Center" Margin="0,0,32,0">
                                 <TextBlock Classes="title" Text="Открывать запись" />
                                 <TextBlock Classes="desc"
                                            Text="Клик по номеру строки (первый столбец «№») открывает запись в панели справа. «Двойным кликом» — одиночный клик только выделяет строку; так проще выделять и копировать, не открывая запись каждый раз." />

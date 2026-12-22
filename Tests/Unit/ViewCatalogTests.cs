@@ -133,7 +133,7 @@ public sealed class ViewCatalogTests
     public void Hiding_everything_still_leaves_one_view()
     {
         AppSettings.AttachStore(new FakeStore());
-        AppSettings.SaveHiddenViews(ViewCatalog.ScopeConstructor, ["table", "list"]);
+        AppSettings.SaveHiddenViews(ViewCatalog.ScopeConstructor, ["table", "list", "cards"]);
 
         var visible = ViewCatalog.Visible(ViewCatalog.ScopeConstructor);
 

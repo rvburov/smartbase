@@ -200,7 +200,9 @@ internal static class SidebarFilterChecks
             var listId = busy.Constructor.AddCollection(new DbCollection { Name = "Длинный список" }).Id!.Value;
             var ids = busy.Constructor.AddEmptyRecords(listId, 2000);
             var scroll = list.FindControl<ScrollViewer>("ListScroll")!;
-            var items = list.FindControl<ItemsControl>("RecordsList")!;
+            // Строки списка — кнопки с номером записи в Tag; созданы и видны только строки экрана.
+            var panel = list.FindControl<Panel>("RecordsPanel")!;
+            int Shown() => panel.Children.Count(c => c.IsVisible);
             bool Wait(Func<bool> ready)
             {
                 var elapsed = System.Diagnostics.Stopwatch.StartNew();
@@ -209,29 +211,29 @@ internal static class SidebarFilterChecks
                 return ready();
             }
             list.Load(busy.Constructor, listId);
-            Expect(Wait(() => scroll.Extent.Height >= 2000 * 38 && items.Items.Count is > 0 and < 200),
+            Expect(Wait(() => scroll.Extent.Height >= 2000 * 38 && Shown() is > 0 and < 200 && panel.Children.Count < 200),
                 "список из 2000 записей создает элементы только для окна");
             scroll.ScrollToEnd();
-            Expect(Wait(() => items.Items.OfType<ListRecordItem>().LastOrDefault()?.RecordId == ids[^1]),
+            Expect(Wait(() => panel.Children.OfType<Button>().Any(b => b.IsVisible && b.Tag is int last && last == ids[^1])),
                 "переход к концу списка показывает последнюю запись");
             list.Load(busy.Constructor, listId);
             list.Clear();
             Pump();
-            Expect(items.Items.Count == 0, "отложенный ответ не восстанавливает закрытый список");
+            Expect(Shown() == 0, "отложенный ответ не восстанавливает закрытый список");
 
             var moved = busy.Path + ".away";
             File.Move(busy.Path, moved);
             list.Load(busy.Constructor, listId);
             Wait(() => Field(list, "_retry") is not null);
-            Expect(items.Items.Count == 0 && Field(list, "_retry") is not null, "отказ первого чтения списка назначает повтор");
+            Expect(Shown() == 0 && Field(list, "_retry") is not null, "отказ первого чтения списка назначает повтор");
             File.Move(moved, busy.Path);
             // Повтор идет по таймеру окна, а таймеры работают только в цикле сообщений.
-            for (var turns = 0; turns < 400 && items.Items.Count == 0; turns++)
+            for (var turns = 0; turns < 400 && Shown() == 0; turns++)
             {
                 using var turn = new CancellationTokenSource(20);
                 Dispatcher.UIThread.MainLoop(turn.Token);
             }
-            Expect(items.Items.Count > 0, "список сам показывает записи после короткого отказа");
+            Expect(Shown() > 0, "список сам показывает записи после короткого отказа");
 
             // Окно расположения запускает чтение под блокировкой. До снятия блокировки
             // можно сменить базу. Поздний ответ не должен сменить выбор или вернуть старый список.

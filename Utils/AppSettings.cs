@@ -433,7 +433,7 @@ public static class AppSettings
     // ── Стартовый вид конструктора ───────────────────────────────────────────────
     //
     // Вид коллекции в Конструкторе для коллекций без собственной сохраненной настройки:
-    // "table" (таблица) или "list" (список). Стандарт — таблица. Если у коллекции уже
+    // "table" (таблица), "list" (список) или "cards" (карточки). Стандарт — таблица. Если у коллекции уже
     // сохранен свой режим (переключали вручную), он имеет приоритет над этим значением.
     public const string ConstructorViewDefault = "table";
 
@@ -442,7 +442,7 @@ public static class AppSettings
     private static volatile string _constructorView = ConstructorViewDefault;
 
     private static string ConstructorViewOrDefault(string? value) =>
-        value is "table" or "list" ? value : ConstructorViewDefault;
+        value is "table" or "list" or "cards" ? value : ConstructorViewDefault;
 
     public static string LoadConstructorView() => _constructorView;
 
@@ -479,12 +479,24 @@ public static class AppSettings
     public const bool   ConstructorExpandCellEditorDefault   = true;      // поле правки ячейки растет под текст
     public const bool   ConstructorPasteGrowsTableDefault    = false;     // вставка за край таблицы отбрасывается
     public const int    ConstructorPollSecondsDefault        = 3;         // = прежний ForegroundMs
+    // «Список» и «Карточки»: стандарт — вид, каким он был до настроек (строка 38, три свойства,
+    // средняя карточка, значки перед значениями).
+    public const int    ConstructorListRowHeightDefault      = 38;
+    public const int    ConstructorListPropertiesDefault     = 3;
+    public const bool   ConstructorListDescriptionDefault    = false;
+    public const bool   ConstructorListStripesDefault        = false;
+    public const string ConstructorCardSizeDefault           = "medium";
+    public const bool   ConstructorCardEmptyDashDefault      = false;     // пустое свойство не показывается
+    public const bool   ConstructorCardStatusStripeDefault   = false;
+    public const bool   ConstructorPropertyNamesDefault      = false;     // перед значением значок типа
 
     // Допустимые значения плотности строк и периода опроса: список закрыт, потому что
     // оба числа уходят в геометрию и в таймер — произвольное значение из правленого
     // app.db не должно давать ни нулевой строки, ни опроса раз в сутки.
     public static readonly int[] ConstructorRowHeights   = [28, 36, 44];
     public static readonly int[] ConstructorPollSeconds  = [3, 10, 30];
+    public static readonly int[] ConstructorListRowHeights = [30, 38, 48];
+    public static readonly string[] ConstructorCardSizes  = ["small", "medium", "large"];
     // Ширины столбца — тоже закрытый список, и по той же причине, что высоты: панель предлагает
     // ровно их, а значение вне списка встало бы в выпадающем списке первым пунктом, продолжая
     // действовать другим числом. Один источник правды на Load, Set и панель.
@@ -650,6 +662,70 @@ public static class AppSettings
         if (seconds == ConstructorPollSecondsDefault) _store?.Remove(KeyConstructorPollSeconds);
         else _store?.Set(KeyConstructorPollSeconds, seconds.ToString(CultureInfo.InvariantCulture));
     }
+
+    // Мусор (правка app.db руками, откат версии) читается как стандарт.
+    private static int LoadConstructorChoice(string key, int[] allowed, int fallback) =>
+        int.TryParse(_store?.Get(key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v)
+        && Array.IndexOf(allowed, v) >= 0 ? v : fallback;
+
+    private static void SaveConstructorInt(string key, int value, int fallback)
+    {
+        if (value == fallback) _store?.Remove(key);
+        else _store?.Set(key, value.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static bool LoadConstructorFlag(string key, bool fallback) =>
+        bool.TryParse(_store?.Get(key), out var on) ? on : fallback;
+
+    private static void SaveConstructorFlag(string key, bool on, bool fallback)
+    {
+        if (on == fallback) _store?.Remove(key);
+        else _store?.Set(key, on.ToString());
+    }
+
+    public static int LoadConstructorListRowHeight() =>
+        LoadConstructorChoice(KeyConstructorListRowHeight, ConstructorListRowHeights, ConstructorListRowHeightDefault);
+    public static void SaveConstructorListRowHeight(int height) =>
+        SaveConstructorInt(KeyConstructorListRowHeight, height, ConstructorListRowHeightDefault);
+
+    public static int LoadConstructorListProperties() =>
+        LoadConstructorChoice(KeyConstructorListProperties, Core.Models.CollectionViewProperties.ListLimits, ConstructorListPropertiesDefault);
+    public static void SaveConstructorListProperties(int limit) =>
+        SaveConstructorInt(KeyConstructorListProperties, limit, ConstructorListPropertiesDefault);
+
+    public static bool LoadConstructorListDescription() =>
+        LoadConstructorFlag(KeyConstructorListDescription, ConstructorListDescriptionDefault);
+    public static void SaveConstructorListDescription(bool on) =>
+        SaveConstructorFlag(KeyConstructorListDescription, on, ConstructorListDescriptionDefault);
+
+    public static bool LoadConstructorListStripes() =>
+        LoadConstructorFlag(KeyConstructorListStripes, ConstructorListStripesDefault);
+    public static void SaveConstructorListStripes(bool on) =>
+        SaveConstructorFlag(KeyConstructorListStripes, on, ConstructorListStripesDefault);
+
+    public static string LoadConstructorCardSize() =>
+        _store?.Get(KeyConstructorCardSize) is { } size && Array.IndexOf(ConstructorCardSizes, size) >= 0
+            ? size : ConstructorCardSizeDefault;
+    public static void SaveConstructorCardSize(string size)
+    {
+        if (size == ConstructorCardSizeDefault) _store?.Remove(KeyConstructorCardSize);
+        else                                    _store?.Set(KeyConstructorCardSize, size);
+    }
+
+    public static bool LoadConstructorCardEmptyDash() =>
+        LoadConstructorFlag(KeyConstructorCardEmptyDash, ConstructorCardEmptyDashDefault);
+    public static void SaveConstructorCardEmptyDash(bool on) =>
+        SaveConstructorFlag(KeyConstructorCardEmptyDash, on, ConstructorCardEmptyDashDefault);
+
+    public static bool LoadConstructorCardStatusStripe() =>
+        LoadConstructorFlag(KeyConstructorCardStatusStripe, ConstructorCardStatusStripeDefault);
+    public static void SaveConstructorCardStatusStripe(bool on) =>
+        SaveConstructorFlag(KeyConstructorCardStatusStripe, on, ConstructorCardStatusStripeDefault);
+
+    public static bool LoadConstructorPropertyNames() =>
+        LoadConstructorFlag(KeyConstructorPropertyNames, ConstructorPropertyNamesDefault);
+    public static void SaveConstructorPropertyNames(bool on) =>
+        SaveConstructorFlag(KeyConstructorPropertyNames, on, ConstructorPropertyNamesDefault);
 
     // Раскладка панели записи — СОСТОЯНИЕ (как ширина самой панели), а не настройка: пишется
     // всегда, когда включено «запоминать раскладку», дефолта в понимании «сброс = удаление
@@ -1322,6 +1398,14 @@ public static class AppSettings
     private const string KeyConstructorExpandCellEditor   = "constructorExpandCellEditor";
     private const string KeyConstructorPasteGrowsTable    = "constructorPasteGrowsTable";
     private const string KeyConstructorPollSeconds        = "constructorPollSeconds";
+    private const string KeyConstructorListRowHeight      = "constructorListRowHeight";
+    private const string KeyConstructorListProperties     = "constructorListProperties";
+    private const string KeyConstructorListDescription    = "constructorListDescription";
+    private const string KeyConstructorListStripes        = "constructorListStripes";
+    private const string KeyConstructorCardSize           = "constructorCardSize";
+    private const string KeyConstructorCardEmptyDash      = "constructorCardEmptyDash";
+    private const string KeyConstructorCardStatusStripe   = "constructorCardStatusStripe";
+    private const string KeyConstructorPropertyNames      = "constructorPropertyNames";
     private const string KeyConstructorPropsHeight        = "constructorPropsHeight";
     private const string KeyConstructorNameColWidth       = "constructorNameColWidth";
     private const string KeyConstructorLastRecord         = "constructorLastRecord";

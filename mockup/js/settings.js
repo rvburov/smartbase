@@ -354,7 +354,7 @@ const options = {
   NavigationVisibility: ['Календарь','Задачи','Конструктор базы данных','Расширения'],
   CalendarVisibility: ['Расписание','Журнал','День','Неделя','Месяц','Год','Диаграмма'],
   TasksVisibility: ['Список'], ConstructorVisibility: ['Таблица','Список','Карточки'],
-  // Пункты списка и карточек есть только в макете: в программе их еще нет.
+  // Пункты списка и карточек — как в программе (SettingsView.axaml, SettingsConstructorPanel.cs).
   ConstructorListDensityCombo: ['Компактная','Стандартная','Просторная'], ConstructorListPropertiesCombo: ['До 3','До 5'],
   ConstructorCardSizeCombo: ['Маленькая','Средняя','Большая'], ConstructorCardEmptyCombo: ['Скрывать','Показывать прочерк'],
   ConstructorPropertyLabelsCombo: ['Значок','Название свойства'],

@@ -220,9 +220,17 @@ namespace SmartBase.Database.Migrations.Pg
                         .HasColumnType("bigint")
                         .HasColumnName("halignat");
 
+                    b.Property<int?>("InList")
+                        .HasColumnType("integer")
+                        .HasColumnName("inlist");
+
                     b.Property<int?>("Level")
                         .HasColumnType("integer")
                         .HasColumnName("level");
+
+                    b.Property<int?>("OnCard")
+                        .HasColumnType("integer")
+                        .HasColumnName("oncard");
 
                     b.Property<int?>("Position")
                         .HasColumnType("integer")
