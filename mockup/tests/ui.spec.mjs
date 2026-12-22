@@ -581,6 +581,111 @@ test('карточки одной высоты, и она известна за�
   await expect.poll(heights).toEqual([62]);
 });
 
+test('пункты карточек в «Настройках → Конструктор базы данных» меняют размер, подписи, пустые значения и полосу', async ({ page }) => {
+  await go(page, 'screen/settings-constructor');
+  const setting = id => stage(page).locator(`[data-setting="${id}"]`);
+  await expect(setting('ConstructorViewCombo').locator('option')).toHaveText(['Таблица', 'Список', 'Карточки']);
+  await expect(stage(page).locator('[data-checklist="ConstructorVisibility"]')).toHaveCount(3);
+  await expect(setting('ConstructorCardSizeCombo')).toHaveValue('Средняя');
+  await setting('ConstructorCardSizeCombo').selectOption('Большая');
+  await setting('ConstructorCardEmptyCombo').selectOption('Показывать прочерк');
+  await setting('ConstructorCardStatusStripeToggle').check();
+  await setting('ConstructorPropertyLabelsCombo').selectOption('Название свойства');
+  await choose(page, 'screen/constructor-cards');
+  const cards = stage(page).locator('.sb-constructor-card');
+  const menu = stage(page).locator('.sb-view-properties-menu');
+  const count = menu.locator('[data-view-properties-count]');
+  const shown = card => card.locator('[data-view-property]').evaluateAll(cells => cells.map(cell => cell.dataset.viewProperty));
+  const heights = async () => [...new Set(await cards.evaluateAll(items => items.map(item => item.offsetHeight)))];
+  await stage(page).locator('[data-sb-action="view-properties"]').click();
+  await expect(count).toHaveText('2 из 6');
+  for (const key of ['code', 'files', 'executor', 'description']) await menu.locator(`[data-sb-view-property="${key}"]`).check();
+  await expect(count).toHaveText('6 из 6');
+  await expect(menu.locator('[data-sb-view-property="count"]')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  // Большая: колонка от 300, описание в три строки. 26 + 2 × 18 + 10 + 5 × 22 + (3 × 18 + 4) + 5 × 6 = 270.
+  await expect.poll(heights).toEqual([270]);
+  expect(await cards.first().evaluate(card => card.offsetWidth)).toBeGreaterThanOrEqual(300);
+  expect(await cards.first().locator('[data-view-property="description"] .sb-view-text').evaluate(text => text.offsetHeight)).toBe(54);
+  // Подпись — название свойства, пустое значение — прочерк, у каждой карточки одни и те же строки.
+  await expect(cards.first().locator('[data-view-property="status"] .sb-view-key')).toHaveText('Статус:');
+  await expect(cards.nth(1).locator('[data-view-property="description"] .sb-view-empty')).toHaveText('—');
+  const whole = item => item.evaluate(element => element.scrollWidth <= element.clientWidth);
+  expect(await whole(cards.first().locator('[data-view-property="description"] .sb-view-key'))).toBe(true);
+  expect(await shown(cards.nth(1))).toEqual(['code', 'status', 'date', 'files', 'executor', 'description']);
+  // Полоса — цвет статуса: у «В работе» и «Выполнено» разная.
+  const stripe = card => card.evaluate(item => getComputedStyle(item).boxShadow);
+  expect(await stripe(cards.first())).toContain('inset');
+  expect(await stripe(cards.nth(5))).toContain('inset');
+  expect(await stripe(cards.first())).not.toBe(await stripe(cards.nth(5)));
+  // Маленькая: до двух свойств — видны первые по порядку столбцов, название в одну строку.
+  await choose(page, 'screen/settings-constructor');
+  await setting('ConstructorCardSizeCombo').selectOption('Маленькая');
+  await setting('ConstructorCardStatusStripeToggle').uncheck();
+  await choose(page, 'screen/constructor-cards');
+  expect(await shown(cards.first())).toEqual(['code', 'status']);
+  await expect.poll(heights).toEqual([26 + 18 + 10 + 2 * 22 + 6]);
+  expect(await cards.nth(1).locator('.sb-card-title').evaluate(title => title.offsetHeight)).toBe(18);
+  expect(await stripe(cards.first())).toBe('none');
+  // Выбор хранится целиком: вернули большую — вернулись все шесть.
+  await choose(page, 'screen/settings-constructor');
+  await setting('ConstructorCardSizeCombo').selectOption('Большая');
+  await choose(page, 'screen/constructor-cards');
+  expect(await shown(cards.first())).toEqual(['code', 'status', 'date', 'files', 'executor', 'description']);
+});
+
+test('пункты списка в «Настройках → Конструктор базы данных» меняют высоту строк, предел, описание и фон', async ({ page }) => {
+  await go(page, 'screen/constructor-list');
+  const setting = id => stage(page).locator(`[data-setting="${id}"]`);
+  const rows = stage(page).locator('.sb-constructor-list-row');
+  const menu = stage(page).locator('.sb-view-properties-menu');
+  const heights = async () => [...new Set(await rows.evaluateAll(items => items.map(item => item.offsetHeight)))];
+  const shown = row => row.locator('[data-view-property]').evaluateAll(cells => cells.map(cell => cell.dataset.viewProperty));
+  await expect.poll(heights).toEqual([38]);
+  await choose(page, 'screen/settings-constructor');
+  await setting('ConstructorListDensityCombo').selectOption('Компактная');
+  await setting('ConstructorListPropertiesCombo').selectOption('До 5');
+  await setting('ConstructorListStripesToggle').check();
+  await choose(page, 'screen/constructor-list');
+  await expect.poll(heights).toEqual([30]);
+  // Фон чередуется через строку.
+  await page.mouse.move(0, 0);
+  const background = index => rows.nth(index).evaluate(row => getComputedStyle(row).backgroundColor);
+  expect(await background(1)).not.toBe(await background(0));
+  expect(await background(2)).toBe(await background(0));
+  // Предел — пять свойств.
+  await stage(page).locator('[data-sb-action="view-properties"]').click();
+  await expect(menu.locator('[data-view-properties-count]')).toHaveText('2 из 5');
+  for (const key of ['code', 'count', 'executor']) await menu.locator(`[data-sb-view-property="${key}"]`).check();
+  await expect(menu.locator('[data-view-properties-count]')).toHaveText('5 из 5');
+  await expect(menu.locator('[data-sb-view-property="assigner"]')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  expect(await shown(rows.first())).toEqual(['code', 'status', 'count', 'date', 'executor']);
+  // Описание под названием: все строки выше на 14, отдельным столбцом его не выбрать.
+  await choose(page, 'screen/settings-constructor');
+  await setting('ConstructorListDensityCombo').selectOption('Просторная');
+  await setting('ConstructorListDescriptionToggle').check();
+  await choose(page, 'screen/constructor-list');
+  await expect.poll(heights).toEqual([48 + 14]);
+  await expect(rows.first().locator('.sb-list-description')).toContainText('Подготовить исходные данные');
+  await expect(rows.nth(1).locator('.sb-list-description')).toHaveText('');
+  await stage(page).locator('[data-sb-action="view-properties"]').click();
+  await expect(menu.locator('[data-sb-view-property="description"]')).toHaveCount(0);
+  // С подписями-названиями столбцы шире, и значение не обрезается: сжимается сначала подпись.
+  await choose(page, 'screen/settings-constructor');
+  await setting('ConstructorPropertyLabelsCombo').selectOption('Название свойства');
+  await choose(page, 'screen/constructor-list');
+  const whole = item => item.evaluate(element => element.scrollWidth <= element.clientWidth);
+  await expect(rows.first().locator('[data-view-property="code"] .sb-view-key')).toHaveText('Обозначение:');
+  for (const value of ['[data-view-property="code"] .sb-view-text', '.sb-view-status', '[data-view-property="date"] .sb-view-text'])
+    expect(await whole(rows.first().locator(value)), value).toBe(true);  // Узкий список при открытой записи: подпись сокращается, значение остается целым.
+  await rows.first().click();
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-record');
+  const code = rows.first().locator('[data-view-property="code"]');
+  expect(await whole(code.locator('.sb-view-key'))).toBe(false);
+  expect(await whole(code.locator('.sb-view-text'))).toBe(true);
+});
+
 test('пустое название дает видимую ошибку, фокус и безопасный текстовый ввод', async ({ page }) => {
   await go(page, 'dialog/create-item'); await dialog(page).locator('[type="submit"]').click();
   await expect(dialog(page).locator('[data-error]')).toContainText('название коллекции');

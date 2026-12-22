@@ -1,7 +1,8 @@
 import { icon } from './icons.js';
 import { esc, comboGlyph } from './ui.js';
 
-// Подписи и порядок строк перенесены из действующего SettingsView.axaml.
+// Подписи и порядок строк перенесены из действующего SettingsView.axaml. Исключение — пункты списка и
+// карточек в «Конструкторе базы данных» (от «Плотность строк списка» до «Подписи свойств»): их задает макет.
 const rows = {
   "general": [
     {
@@ -259,6 +260,54 @@ const rows = {
       "type": "ToggleSwitch"
     },
     {
+      "title": "Плотность строк списка",
+      "desc": "Высота строки в виде «Список»: компактная — 30 пикселей, стандартная — 38, просторная — 48. Высота одна на все строки, поэтому и большая коллекция листается быстро.",
+      "id": "ConstructorListDensityCombo",
+      "type": "ComboBox"
+    },
+    {
+      "title": "Свойств в строке списка",
+      "desc": "Сколько свойств, кроме названия, можно отметить для строки списка. Сами свойства выбираются у каждой коллекции кнопкой в навбаре списка. Если предел меньше отмеченного, видны первые по порядку столбцов таблицы, а выбор сохраняется.",
+      "id": "ConstructorListPropertiesCombo",
+      "type": "ComboBox"
+    },
+    {
+      "title": "Описание под названием в списке",
+      "desc": "Включено — под названием записи идет начало ее описания мелким шрифтом, все строки списка становятся выше на 14 пикселей. Отдельным столбцом описание тогда не выбирается.",
+      "id": "ConstructorListDescriptionToggle",
+      "type": "ToggleSwitch"
+    },
+    {
+      "title": "Чередовать фон строк списка",
+      "desc": "Включено — каждая вторая строка списка с другим фоном: длинную строку легче провести глазом.",
+      "id": "ConstructorListStripesToggle",
+      "type": "ToggleSwitch"
+    },
+    {
+      "title": "Размер карточки",
+      "desc": "Маленькая — от 180 пикселей в ширину, название в одну строку, до двух свойств. Средняя — от 220, название в две строки, до трех свойств. Большая — от 300, до шести свойств, описание до трех строк. Высота карточки зависит только от размера и числа отмеченных свойств.",
+      "id": "ConstructorCardSizeCombo",
+      "type": "ComboBox"
+    },
+    {
+      "title": "Пустые свойства на карточке",
+      "desc": "Свойство без значения на карточке не показывается или показывается прочерком. Высота карточки от этого не меняется.",
+      "id": "ConstructorCardEmptyCombo",
+      "type": "ComboBox"
+    },
+    {
+      "title": "Полоса статуса на карточке",
+      "desc": "Включено — у левого края карточки полоса цвета ее статуса: запланировано, в работе, выполнено.",
+      "id": "ConstructorCardStatusStripeToggle",
+      "type": "ToggleSwitch"
+    },
+    {
+      "title": "Подписи свойств в списке и на карточках",
+      "desc": "Что стоит перед значением свойства: значок его типа или название свойства, например «Статус: В работе».",
+      "id": "ConstructorPropertyLabelsCombo",
+      "type": "ComboBox"
+    },
+    {
       "title": "Открывать запись",
       "desc": "Клик по номеру строки (первый столбец «№») открывает запись в панели справа. «Двойным кликом» — одиночный клик только выделяет строку; так проще выделять и копировать, не открывая запись каждый раз.",
       "id": "ConstructorOpenClickCombo",
@@ -301,10 +350,14 @@ const options = {
   ThemeCombo: ['Светлая','Темная'],
   StartupModuleCombo: ['Календарь','Задачи','Конструктор базы данных','Расширения'],
   CalendarViewCombo: ['Расписание','Журнал','День','Неделя','Месяц','Год','Диаграмма'],
-  TasksViewCombo: ['Список'], ConstructorViewCombo: ['Таблица','Список'],
+  TasksViewCombo: ['Список'], ConstructorViewCombo: ['Таблица','Список','Карточки'],
   NavigationVisibility: ['Календарь','Задачи','Конструктор базы данных','Расширения'],
   CalendarVisibility: ['Расписание','Журнал','День','Неделя','Месяц','Год','Диаграмма'],
-  TasksVisibility: ['Список'], ConstructorVisibility: ['Таблица','Список'],
+  TasksVisibility: ['Список'], ConstructorVisibility: ['Таблица','Список','Карточки'],
+  // Пункты списка и карточек есть только в макете: в программе их еще нет.
+  ConstructorListDensityCombo: ['Компактная','Стандартная','Просторная'], ConstructorListPropertiesCombo: ['До 3','До 5'],
+  ConstructorCardSizeCombo: ['Маленькая','Средняя','Большая'], ConstructorCardEmptyCombo: ['Скрывать','Показывать прочерк'],
+  ConstructorPropertyLabelsCombo: ['Значок','Название свойства'],
   CalendarDaysCombo: ['7 (Пн–Вс)','5 (Пн–Пт)'],
   CalendarWeekScrollCombo: ['По неделе','По дню','По неделе с остановкой на «Сегодня»'],
   CalendarDurationCombo: ['30 минут','1 час','1 час 30 минут','2 часа'],
@@ -320,8 +373,13 @@ const options = {
   ConstructorDescriptionCombo: ['В редакторе разметки','В готовом виде'],
   ConstructorPollCombo: ['Часто (3 секунды)','Умеренно (10 секунд)','Редко (30 секунд)'],
 };
-const values = {StartupModuleCombo:'Конструктор базы данных', CalendarViewCombo:'Месяц', CalendarDurationCombo:'1 час', ConstructorRowHeightCombo:'Стандартная', ConstructorColWidthCombo:'160 пикселей (стандарт)'};
+const values = {StartupModuleCombo:'Конструктор базы данных', CalendarViewCombo:'Месяц', CalendarDurationCombo:'1 час', ConstructorRowHeightCombo:'Стандартная', ConstructorListDensityCombo:'Стандартная', ConstructorCardSizeCombo:'Средняя', ConstructorColWidthCombo:'160 пикселей (стандарт)'};
 const checked = new Set(['NotificationsToggle','TasksShowDoneToggle','ConstructorConfirmDeleteToggle','ConstructorExpandCellEditorToggle']);
+// Действующее значение пункта, пока открыта страница: его читает экран конструктора (список и карточки).
+export function settingValue(id) {
+  const def=Object.values(rows).flat().find(item=>item.id===id);
+  return def?.type==='ToggleSwitch'?checked.has(id):values[id]??options[id]?.[0];
+}
 const SOURCE='Views/Settings/SettingsView.axaml';
 const themeName = () => document.documentElement.dataset.theme==='dark'?'Темная':'Светлая';
 function button(label, action, extra='') { return `<button class="sb-settings-button" data-settings-action="${esc(action)}" ${extra}>${esc(label)}</button>`; }
@@ -409,6 +467,9 @@ export function bindSettings(root, category='general') {
   },listenerOptions);
   host.addEventListener('input',event=>{if(event.target.type==='range') event.target.title=event.target.min==='70'?event.target.value+' %':String(12+Number(event.target.value));},listenerOptions);
   host.addEventListener('change',event=>{
+    const id=event.target.dataset.setting;
+    if(id&&event.target.matches('.sb-settings-toggle')){if(event.target.checked)checked.add(id);else checked.delete(id);}
+    else if(id&&event.target.matches('.sb-settings-select'))values[id]=event.target.value;
     if(event.target.matches('[data-checklist]')){
       const menu=event.target.closest('details');const list=[...menu.querySelectorAll('input')];if(!list.some(i=>i.checked)){event.target.checked=true;return;}const active=list.filter(i=>i.checked);list.forEach(item=>{item.disabled=active.length===1&&item.checked;});menu.querySelector('summary').innerHTML=(active.length===list.length?'Показаны все':'Показано '+active.length+' из '+list.length)+comboGlyph();
       if(event.target.dataset.checklist==='ExtensionsVisibility')host.querySelectorAll('[data-extension]').forEach(section=>{section.hidden=!active.some(i=>i.value===section.dataset.extension);});

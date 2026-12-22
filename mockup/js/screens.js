@@ -1,7 +1,7 @@
 import { icon } from './icons.js';
 import { esc, comboGlyph } from './ui.js';
 import { records as seedRecords, settingsCategories, profileCategories, profileRows, extensions } from './data.js';
-import { renderSettings, bindSettings } from './settings.js';
+import { renderSettings, bindSettings, settingValue } from './settings.js';
 
 // Размеры, порядок и подписи: исходные AXAML. Данные — из UiCatalog/DemoWorkspace.
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -39,7 +39,7 @@ export const screenCatalog = [
   { id: 'calendar-week', title: 'Календарь — неделя', source: 'Views/ConstructorDb/Calendar/WeekView.axaml', caller: 'Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs' },
   ...calendarViews.filter(item=>!['month','week'].includes(item[0])).map(([id,title,file])=>({id:`calendar-${id}`,title:`Календарь — ${title.toLowerCase()}`,source:`Views/ConstructorDb/Calendar/${file}`,caller:'Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs'})),
   { id: 'tasks', title: 'Задачи', source: 'Views/Tasks/TaskListView.axaml', caller: 'Views/Tasks/TasksControllerView.axaml.cs' },
-  ...settingsCategories.map(([id, title]) => ({ id: id === 'general' ? 'settings' : `settings-${id}`, title: `Настройки — ${title}`, source: 'Views/Settings/SettingsView.axaml', caller: 'Settings/SettingsRegistry.cs' })),
+  ...settingsCategories.map(([id, title]) => ({ id: id === 'general' ? 'settings' : `settings-${id}`, title: `Настройки — ${title}`, source: 'Views/Settings/SettingsView.axaml', caller: 'Settings/SettingsRegistry.cs', ...(id === 'constructor' ? { context: 'Пункты списка и карточек — от «Плотность строк списка» до «Подписи свойств в списке и на карточках» — и вид «Карточки» в первых двух пунктах есть только в макете.' } : {}) })),
   ...profileCategories.map(([id, title]) => ({ id: id === 'general' ? 'profile' : `profile-${id}`, title: `Профиль — ${title}`, source: 'Views/Profile/ProfileView.axaml', caller: 'Views/Profile/ProfileView.axaml.cs' })),
   ...extensions.map((item, index) => ({ id: index ? `extensions-${item.id}` : 'extensions', title: item.name, source: item.source, caller: 'Extensions/ExtensionRegistry.cs' })),
 ];
@@ -101,50 +101,76 @@ function renderTable() {
 // Виды коллекции: экран каталога и пункт списка «Вид коллекции».
 const collectionViews = [['constructor', 'Таблица'], ['constructor-list', 'Список'], ['constructor-cards', 'Карточки']];
 const viewScreen = view => collectionViews.find(item => item[1] === view)?.[0] || 'constructor';
-// Список и карточки: название показано всегда, остальные свойства выбирает пользователь — не больше трех.
-const propertyLimit = 3;
+// Список и карточки: название показано всегда, остальные свойства отмечаются окном в навбаре.
+// Остальное задают «Настройки → Конструктор базы данных»: сколько свойств можно отметить («Свойств
+// в строке списка», «Размер карточки»), плотность и чередование строк, описание под названием,
+// пустые значения и полоса статуса на карточке, подписи свойств.
 const defaultViewProperties = ['status', 'date'];
-const viewOptions = () => tableColumns.filter(([key]) => key !== 'title');
-const chosenProperties = () => state.viewProperties[state.collectionView] || [];
-// Порядок — как у столбцов таблицы, а не как выбирали.
-const shownProperties = () => viewOptions().filter(([key]) => chosenProperties().includes(key));
+const listDensity = { 'Компактная': 30, 'Стандартная': 38, 'Просторная': 48 };
+const cardSizes = {
+  'Маленькая': { width: 180, titleLines: 1, limit: 2, descriptionLines: 1 },
+  'Средняя': { width: 220, titleLines: 2, limit: 3, descriptionLines: 1 },
+  'Большая': { width: 300, titleLines: 2, limit: 6, descriptionLines: 3 },
+};
+const cardSize = () => cardSizes[settingValue('ConstructorCardSizeCombo')] || cardSizes['Средняя'];
+const propertyLimit = () => state.collectionView === 'Карточки' ? cardSize().limit : settingValue('ConstructorListPropertiesCombo') === 'До 5' ? 5 : 3;
+// Описание под названием в списке стоит на своем месте: отдельным столбцом его тогда не выбрать.
+const descriptionUnder = () => state.collectionView === 'Список' && settingValue('ConstructorListDescriptionToggle');
+const viewOptions = () => tableColumns.filter(([key]) => key !== 'title' && !(key === 'description' && descriptionUnder()));
+// Порядок — как у столбцов таблицы, а не как выбирали. При меньшем пределе видны первые по этому
+// порядку, а выбор хранится целиком: предел вернули — вернулись и свойства.
+const shownProperties = () => viewOptions().filter(([key]) => (state.viewProperties[state.collectionView] || []).includes(key)).slice(0, propertyLimit());
+const chosenProperties = () => shownProperties().map(([key]) => key);
+const labelled = () => settingValue('ConstructorPropertyLabelsCombo') === 'Название свойства';
 const listWidths = { code: 96, status: 116, count: 72, date: 136, files: 88, executor: 176, assigner: 176, description: 240 };
 const statusTone = value => value === 'Выполнено' ? 'done' : value === 'В работе' ? 'active' : 'planned';
 const shortName = value => { const [last, ...rest] = String(value || '').trim().split(/\s+/).filter(Boolean); return last ? [last, ...rest.map(part => part[0] + '.')].join(' ') : ''; };
 const plural = (count, one, few, many) => { const tens = count % 100, units = count % 10; return tens > 10 && tens < 20 ? many : units === 1 ? one : units > 1 && units < 5 ? few : many; };
 const plainText = value => String(value || '').replace(/^\s*#.*$/gm, '').replace(/[*_`>|]+/g, ' ').replace(/^\s*(?:[-+]|\d+\.)\s+/gm, '').replace(/\s+/g, ' ').trim();
-// Значение свойства в строке списка и на карточке. Пустое значение — пустая ячейка.
-function viewValue(row, key) {
-  const value = row[key];
-  if (key === 'status') return value ? `<span class="sb-view-status sb-view-${statusTone(value)}">${esc(value)}</span>` : '';
-  // У двух свойств-пользователей одна иконка: различает их подпись в самой строке.
-  if (key === 'executor' || key === 'assigner') return value ? `<span class="sb-view-key">${key === 'executor' ? 'Исполнитель' : 'Назначил'}</span><span class="sb-view-text">${esc(shortName(value))}</span>` : '';
+// Значение свойства в строке списка и на карточке. Перед ним значок типа или название свойства
+// («Подписи свойств»). Пустое значение — пустая ячейка или текст empty (прочерк на карточке).
+function viewValue(row, key, empty = '') {
+  const value = row[key], [, title, image] = tableColumns.find(item => item[0] === key);
+  const person = key === 'executor' || key === 'assigner';
   const text = key === 'date' ? [row.date, row.time].filter(Boolean).join(' ')
     : key === 'files' ? (row.files.length ? `${row.files.length} ${plural(row.files.length, 'файл', 'файла', 'файлов')}` : '')
-    : key === 'description' ? plainText(value) : value;
-  return text ? `${icon(tableColumns.find(item => item[0] === key)[2], 14)}<span class="sb-view-text">${esc(text)}</span>` : '';
+    : key === 'description' ? plainText(value) : person ? shortName(value) : value;
+  if (!text && !empty) return '';
+  // У двух свойств-пользователей одна иконка: различает их название, и при подписях-значках тоже.
+  const lead = labelled() ? `<span class="sb-view-key">${esc(title)}:</span>`
+    : person ? `<span class="sb-view-key">${esc(title)}</span>` : key === 'status' ? '' : icon(image, 14);
+  const body = !text ? `<span class="sb-view-text sb-view-empty">${esc(empty)}</span>`
+    : key === 'status' ? `<span class="sb-view-status sb-view-${statusTone(text)}">${esc(text)}</span>` : `<span class="sb-view-text">${esc(text)}</span>`;
+  return lead + body;
 }
 function renderList() {
-  const shown = shownProperties();
+  const shown = shownProperties(), under = descriptionUnder();
+  // Высота строки одна на все: плотность из настроек, описание под названием добавляет 14.
+  const height = (listDensity[settingValue('ConstructorListDensityCombo')] || 38) + (under ? 14 : 0);
+  // Подпись-название расширяет столбец примерно на свою длину; у пользователей она уже учтена.
+  const width = ([key, title]) => listWidths[key] + (labelled() && key !== 'executor' && key !== 'assigner' ? title.length * 7 + 12 : 0);
   // Узкая панель (открыта страница записи) сначала сжимает название до 140, затем свойства до 64.
-  const columns = ['minmax(140px,1fr)', ...shown.map(([key]) => `minmax(64px,${listWidths[key]}px)`)].join(' ');
-  return `<div class="sb-constructor-list" style="--list-columns:${columns}" ${source('Views/ConstructorDb/ConstructorListView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-list-row ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-list-title">${esc(row.title)}</span>${shown.map(([key]) => `<span class="sb-view-cell" data-view-property="${key}">${viewValue(row, key)}</span>`).join('')}</button>`).join('')}<button type="button" class="sb-constructor-list-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
+  const columns = ['minmax(140px,1fr)', ...shown.map(item => `minmax(64px,${width(item)}px)`)].join(' ');
+  const heading = row => under ? `<span class="sb-list-heading"><span class="sb-list-title">${esc(row.title)}</span><span class="sb-list-description">${esc(plainText(row.description))}</span></span>` : `<span class="sb-list-title">${esc(row.title)}</span>`;
+  return `<div class="sb-constructor-list ${settingValue('ConstructorListStripesToggle') ? 'sb-list-stripes' : ''}" style="--list-columns:${columns};--list-row:${height}px" ${source('Views/ConstructorDb/ConstructorListView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-list-row ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}>${heading(row)}${shown.map(([key]) => `<span class="sb-view-cell" data-view-property="${key}">${viewValue(row, key)}</span>`).join('')}</button>`).join('')}<button type="button" class="sb-constructor-list-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
 }
-// Высота карточки одна на все и известна заранее, по числу выбранных свойств: рамка и поля 26,
-// название — две строки по 18, перед свойствами отступ 10, свойство — строка 22 через 6.
-// По ней программа считает, какие карточки на экране, и создает только их, как строки списка.
-const cardHeight = count => 26 + 2 * 18 + (count ? 10 + count * 22 + (count - 1) * 6 : 0);
+// Высота карточки одна на все и известна заранее — по размеру и отмеченным свойствам: рамка и поля 26,
+// строка названия 18, перед свойствами отступ 10, свойство — строка 22 через 6, описание в N строк —
+// N × 18 + 4. По ней программа считает, какие карточки на экране, и создает только их, как строки списка.
+const cardHeight = (size, keys) => 26 + size.titleLines * 18 + (keys.length ? 10 + keys.reduce((sum, key) => sum + (key === 'description' ? size.descriptionLines * 18 + 4 : 22), 0) + (keys.length - 1) * 6 : 0);
 function renderCards() {
-  const shown = shownProperties();
-  const properties = row => shown.map(([key]) => { const value = viewValue(row, key); return value ? `<span class="sb-view-cell" data-view-property="${key}">${value}</span>` : ''; }).join('');
-  return `<div class="sb-constructor-cards" style="--card-height:${cardHeight(shown.length)}px" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
+  const size = cardSize(), keys = chosenProperties(), stripe = settingValue('ConstructorCardStatusStripeToggle');
+  const empty = settingValue('ConstructorCardEmptyCombo') === 'Показывать прочерк' ? '—' : '';
+  const properties = row => keys.map(key => { const value = viewValue(row, key, empty); return value ? `<span class="sb-view-cell" data-view-property="${key}">${value}</span>` : ''; }).join('');
+  const style = `--card-height:${cardHeight(size, keys)}px;--card-width:${size.width}px;--card-title-lines:${size.titleLines};--card-description-lines:${size.descriptionLines}`;
+  return `<div class="sb-constructor-cards ${stripe ? 'sb-cards-stripe' : ''}" style="${style}" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" ${stripe && row.status ? `data-tone="${statusTone(row.status)}"` : ''} ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
 }
 // Кнопка в навбаре списка и карточек: какие свойства показывать. Правка видна сразу.
 function renderPropertyPicker() {
-  const chosen = chosenProperties(), full = chosen.length >= propertyLimit;
+  const chosen = chosenProperties(), limit = propertyLimit(), full = chosen.length >= limit;
   const label = state.collectionView === 'Карточки' ? 'Свойства на карточке' : 'Свойства в списке';
   const option = ([key, title, image]) => { const on = chosen.includes(key); return `<label class="sb-view-property"><input type="checkbox" data-sb-view-property="${key}" ${on ? 'checked' : ''} ${!on && full ? 'disabled' : ''}>${icon(image, 16)}<span>${title}</span></label>`; };
-  return `<span class="sb-view-properties"><button type="button" class="sb-nav-button" aria-label="${label}" title="${label}" aria-haspopup="dialog" aria-expanded="false" ${act('view-properties')}>${icon('IconSliders')}</button><div class="sb-view-properties-menu" role="dialog" aria-label="${label}" hidden><header class="sb-view-properties-head"><strong>${label}</strong><span data-view-properties-count>${chosen.length} из ${propertyLimit}</span></header><label class="sb-view-property sb-view-property-fixed"><input type="checkbox" checked disabled>${icon('IconFieldText', 16)}<span>Название</span><small>всегда</small></label>${viewOptions().map(option).join('')}<footer class="sb-view-properties-foot"><span>Можно выбрать до ${propertyLimit}</span><button type="button" class="sb-view-properties-reset" ${act('view-properties-reset')}>Сбросить</button></footer></div></span>`;
+  return `<span class="sb-view-properties"><button type="button" class="sb-nav-button" aria-label="${label}" title="${label}" aria-haspopup="dialog" aria-expanded="false" ${act('view-properties')}>${icon('IconSliders')}</button><div class="sb-view-properties-menu" role="dialog" aria-label="${label}" hidden><header class="sb-view-properties-head"><strong>${label}</strong><span data-view-properties-count>${chosen.length} из ${limit}</span></header><label class="sb-view-property sb-view-property-fixed"><input type="checkbox" checked disabled>${icon('IconFieldText', 16)}<span>Название</span><small>всегда</small></label>${viewOptions().map(option).join('')}<footer class="sb-view-properties-foot"><span>Можно выбрать до ${limit}</span><button type="button" class="sb-view-properties-reset" ${act('view-properties-reset')}>Сбросить</button></footer></div></span>`;
 }
 function renderCollectionBody() {
   return state.collectionView === 'Список' ? renderList() : state.collectionView === 'Карточки' ? renderCards() : renderTable();
@@ -296,9 +322,9 @@ export function bindScreen(root, name) {
   };
   const refreshView = () => {
     const content = main.querySelector('.sb-collection-content'); if (content) content.innerHTML = renderCollectionBody();
-    const chosen = chosenProperties(), full = chosen.length >= propertyLimit;
+    const chosen = chosenProperties(), full = chosen.length >= propertyLimit();
     main.querySelectorAll('[data-sb-view-property]').forEach(box => { box.checked = chosen.includes(box.dataset.sbViewProperty); box.disabled = full && !box.checked; });
-    const count = main.querySelector('[data-view-properties-count]'); if (count) count.textContent = `${chosen.length} из ${propertyLimit}`;
+    const count = main.querySelector('[data-view-properties-count]'); if (count) count.textContent = `${chosen.length} из ${propertyLimit()}`;
   };
   const click = event => {
     if (propertyMenu() && !propertyMenu().hidden && !event.target.closest('.sb-view-properties')) setPicker(false);
@@ -365,7 +391,7 @@ export function bindScreen(root, name) {
     else if (target.matches('[data-sb-view-property]')) {
       const key = target.dataset.sbViewProperty, chosen = chosenProperties();
       const next = target.checked ? [...new Set([...chosen, key])] : chosen.filter(item => item !== key);
-      if (next.length <= propertyLimit) state.viewProperties[state.collectionView] = next;
+      if (next.length <= propertyLimit()) state.viewProperties[state.collectionView] = next;
       refreshView();
     }
     else if (target.matches('[data-sb-task-filter]')) { state.taskFilter = target.value; repaint(); }
