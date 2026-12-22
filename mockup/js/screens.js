@@ -130,10 +130,14 @@ function renderList() {
   const columns = ['minmax(140px,1fr)', ...shown.map(([key]) => `minmax(64px,${listWidths[key]}px)`)].join(' ');
   return `<div class="sb-constructor-list" style="--list-columns:${columns}" ${source('Views/ConstructorDb/ConstructorListView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-list-row ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-list-title">${esc(row.title)}</span>${shown.map(([key]) => `<span class="sb-view-cell" data-view-property="${key}">${viewValue(row, key)}</span>`).join('')}</button>`).join('')}<button type="button" class="sb-constructor-list-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
 }
+// Высота карточки одна на все и известна заранее, по числу выбранных свойств: рамка и поля 26,
+// название — две строки по 18, перед свойствами отступ 10, свойство — строка 22 через 6.
+// По ней программа считает, какие карточки на экране, и создает только их, как строки списка.
+const cardHeight = count => 26 + 2 * 18 + (count ? 10 + count * 22 + (count - 1) * 6 : 0);
 function renderCards() {
   const shown = shownProperties();
   const properties = row => shown.map(([key]) => { const value = viewValue(row, key); return value ? `<span class="sb-view-cell" data-view-property="${key}">${value}</span>` : ''; }).join('');
-  return `<div class="sb-constructor-cards" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
+  return `<div class="sb-constructor-cards" style="--card-height:${cardHeight(shown.length)}px" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
 }
 // Кнопка в навбаре списка и карточек: какие свойства показывать. Правка видна сразу.
 function renderPropertyPicker() {

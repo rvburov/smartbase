@@ -313,7 +313,9 @@
 .sb-stage .sb-view-active { color:var(--link); background:var(--accent-soft); }
 .sb-stage .sb-view-done { color:var(--green); background:var(--green-light); }
 
-/* Карточки: сетка плиток, ширина колонки от 220, высота ряда — по самой высокой карточке. */
+/* Карточки: сетка плиток, ширина колонки от 220. Высота одна на все карточки и задана заранее
+   (--card-height, cardHeight в js/screens.js): название — две строки по 18, свойство — строка 22.
+   Так программа сможет создавать только видимые ряды карточек, как строки списка. */
 .sb-stage .sb-constructor-cards {
   flex:1;
   min-width:0;
@@ -321,7 +323,7 @@
   overflow:auto;
   display:grid;
   grid-template-columns:repeat(auto-fill,minmax(220px,1fr));
-  grid-auto-rows:minmax(96px,auto);
+  grid-auto-rows:var(--card-height);
   align-content:start;
   gap:12px;
   padding:16px;
@@ -334,6 +336,7 @@
   align-items:stretch;
   justify-content:flex-start;
   gap:10px;
+  overflow:hidden;
   padding:12px 14px;
   border:1px solid var(--border);
   border-radius:var(--radius-medium);
@@ -348,11 +351,13 @@
   display:-webkit-box;
   -webkit-box-orient:vertical;
   -webkit-line-clamp:2;
+  flex:none;
+  height:36px;
   overflow:hidden;
   overflow-wrap:anywhere;
   font-size:var(--font-size-h3);
   font-weight:var(--font-weight-bold);
-  line-height:1.3;
+  line-height:18px;
   color:var(--heading);
 }
 
@@ -365,20 +370,10 @@
 }
 
 .sb-stage .sb-card-properties:empty { display:none; }
-.sb-stage .sb-card-properties .sb-view-cell { max-width:100%; }
-
-/* Описание на карточке — до двух строк. */
-.sb-stage .sb-card-properties [data-view-property="description"] { align-items:flex-start; }
-.sb-stage .sb-card-properties [data-view-property="description"] .sb-view-text {
-  display:-webkit-box;
-  -webkit-box-orient:vertical;
-  -webkit-line-clamp:2;
-  white-space:normal;
-  line-height:1.35;
-}
+/* Каждое свойство, и описание тоже, — одна строка высотой 22. */
+.sb-stage .sb-card-properties .sb-view-cell { max-width:100%; height:22px; flex:none; }
 
 .sb-stage .sb-constructor-card-add {
-  min-height:96px;
   display:flex;
   align-items:center;
   justify-content:center;

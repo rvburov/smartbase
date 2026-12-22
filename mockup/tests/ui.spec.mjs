@@ -555,6 +555,32 @@ test('свойства списка и карточки выбираются в 
   await expect(button()).toHaveAttribute('aria-expanded', 'false');
 });
 
+test('карточки одной высоты, и она известна заранее по числу выбранных свойств', async ({ page }) => {
+  await go(page, 'screen/constructor-cards');
+  const tiles = () => stage(page).locator('.sb-constructor-card, .sb-constructor-card-add');
+  const heights = async () => [...new Set(await tiles().evaluateAll(cards => cards.map(card => card.offsetHeight)))];
+  const box = key => stage(page).locator(`.sb-view-properties-menu [data-sb-view-property="${key}"]`);
+  // Размеры без масштаба сцены. Рамка и поля 26, название — две строки по 18, отступ 10, свойство — строка 22 через 6.
+  await expect(tiles()).toHaveCount(8);
+  await expect.poll(heights).toEqual([122]);
+  // Описание есть только у первой записи, но высота у всех одна: описание — одна строка.
+  await stage(page).locator('[data-sb-action="view-properties"]').click();
+  await box('description').check();
+  await expect.poll(heights).toEqual([150]);
+  const description = stage(page).locator('.sb-constructor-card').first().locator('[data-view-property="description"]');
+  expect(await description.evaluate(cell => cell.offsetHeight)).toBe(22);
+  // Узкая колонка при открытой записи переносит названия, но высоту не меняет.
+  await page.keyboard.press('Escape');
+  await stage(page).locator('.sb-constructor-card').nth(1).click();
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-record');
+  await expect.poll(heights).toEqual([150]);
+  await stage(page).locator('[aria-label="Скрыть страницу записи"]').click();
+  // Без свойств остается название.
+  await stage(page).locator('[data-sb-action="view-properties"]').click();
+  for (const key of ['status', 'date', 'description']) await box(key).uncheck();
+  await expect.poll(heights).toEqual([62]);
+});
+
 test('пустое название дает видимую ошибку, фокус и безопасный текстовый ввод', async ({ page }) => {
   await go(page, 'dialog/create-item'); await dialog(page).locator('[type="submit"]').click();
   await expect(dialog(page).locator('[data-error]')).toContainText('название коллекции');
