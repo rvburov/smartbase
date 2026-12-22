@@ -28,6 +28,22 @@ const profileId = name => name === 'profile' ? 'general' : name.replace(/^profil
 const extensionId = name => name === 'extensions' ? extensions[0].id : name.replace(/^extensions-/, '');
 const calendarViews = [['schedule','Расписание','ListView.axaml'],['journal','Журнал','JournalView.axaml'],['day','День','DayView.axaml'],['week','Неделя','WeekView.axaml'],['month','Месяц','MonthView.axaml'],['year','Год','YearView.axaml'],['diagram','Диаграмма','DiagramView.axaml']];
 export const recordById = id => state.records.find(row => row.id === id);
+// Дерево конструктора: база, ее группа и коллекции. Записи макета лежат в первой коллекции.
+const databaseName = 'Демонстрационная база', groupName = 'Рабочий проект';
+const collectionNames = ['Рабочие материалы', 'Справочник материалов'];
+// Общий поиск с полосы заголовка (js/titlebar.js) читает живые данные и открывает найденное.
+export const liveData = () => [{ name: databaseName, groups: [{ name: groupName, collections: collectionNames.map(name => {
+  const own = name === collectionNames[0];
+  return { name, properties: own ? tableColumns : [], records: own ? state.records : [] };
+}) }] }];
+export function selectRecord(id) { if (recordById(id)) { state.selected = id; state.collection = collectionNames[0]; } }
+// Найденная коллекция выбрана в раскрытом дереве; без имени дерево только раскрывается. Ответ — экран ее вида.
+export function selectCollection(name) {
+  state.databaseOpen = true;
+  state.treeOpen.constructor = true;
+  if (name) state.collection = name;
+  return 'screen/' + viewScreen(state.collectionView);
+}
 const selectedRecord = () => state.records.find(row => row.id === state.selected) || state.records[0];
 
 export const screenCatalog = [
@@ -54,13 +70,13 @@ export function renderSidebar(name) {
   return `<div class="sb-tree-sidebar" ${source('Controls/Components/Sidebar/SidebarTree.axaml')}>
     <div class="sb-tree-toolbar">${smallButton('IconPlus', 'Создать', 'data-dialog="create-item"')}${smallButton(state.expandedAll[treeKey] ? 'IconCollapseAll' : 'IconExpandAll', state.expandedAll[treeKey] ? 'Свернуть все' : 'Развернуть все', act('tree-expand'))}${smallButton(state.sort === 2 ? 'IconSortDesc' : 'IconSortAsc', ['Сортировка по имени', 'А → Я', 'Я → А'][state.sort], act('tree-sort'))}${constructor ? '' : smallButton('IconSquareCheck', 'Выбрать все коллекции', act('tree-check'))}${smallButton('IconDownload', 'Импорт/Экспорт', 'data-dialog="import-standard"')}</div>
     <div class="sb-tree-scroll"><div class="sb-tree-items">
-      <button class="sb-tree-row sb-tree-db" ${act('database-expand')} aria-expanded="${state.databaseOpen}"><span class="sb-tree-chevron">${icon(state.databaseOpen ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconDatabase')}<span>Демонстрационная база</span></button>
-      ${state.databaseOpen ? `<button class="sb-tree-row sb-tree-group" ${act('group-expand')} aria-expanded="${expanded}"><span class="sb-tree-chevron">${icon(expanded ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconFolder')}<span>Рабочий проект</span></button><div class="sb-tree-collections" ${expanded ? '' : 'hidden'}>${collectionRows(constructor)}</div>` : ''}
+      <button class="sb-tree-row sb-tree-db" ${act('database-expand')} aria-expanded="${state.databaseOpen}"><span class="sb-tree-chevron">${icon(state.databaseOpen ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconDatabase')}<span>${esc(databaseName)}</span></button>
+      ${state.databaseOpen ? `<button class="sb-tree-row sb-tree-group" ${act('group-expand', `data-name="${esc(groupName)}"`)} aria-expanded="${expanded}"><span class="sb-tree-chevron">${icon(expanded ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconFolder')}<span>${esc(groupName)}</span></button><div class="sb-tree-collections" ${expanded ? '' : 'hidden'}>${collectionRows(constructor)}</div>` : ''}
     </div></div>
   </div>`;
 }
 function collectionRows(constructor) {
-  let names = ['Рабочие материалы', 'Справочник материалов'];
+  const names = [...collectionNames];
   if (state.sort === 2) names.reverse();
   return names.map(name => `<button class="sb-tree-row sb-tree-collection ${constructor && state.collection === name ? 'sb-selected' : ''}" ${act('collection', `data-name="${esc(name)}"`)}>${icon('IconCollection')}<span>${esc(name)}</span></button>`).join('');
 }
@@ -90,7 +106,7 @@ export function renderScreen(name) {
 
 // Конструктор: таблица, список, карточки и правая страница записи.
 const tableColumns = [
-  ['title', 'Название', 'IconFieldText'], ['code', 'Обозначение', 'IconFieldText'], ['status', 'Статус', 'IconFieldStatus'], ['count', 'Количество', 'IconFieldNumber'], ['date', 'Дата', 'IconCalendarDate'], ['files', 'Файлы', 'IconFieldFile'], ['executor', 'Исполнитель', 'IconUser'], ['assigner', 'Назначил', 'IconUser'], ['description', 'Описание', 'IconFieldText'],
+  ['title', 'Название', 'IconFieldText', 'Текст'], ['code', 'Обозначение', 'IconFieldText', 'Текст'], ['status', 'Статус', 'IconFieldStatus', 'Статус'], ['count', 'Количество', 'IconFieldNumber', 'Число'], ['date', 'Дата', 'IconCalendarDate', 'Дата'], ['files', 'Файлы', 'IconFieldFile', 'Файл'], ['executor', 'Исполнитель', 'IconUser', 'Пользователь'], ['assigner', 'Назначил', 'IconUser', 'Пользователь'], ['description', 'Описание', 'IconFieldText', 'Текст'],
 ];
 function tableRows() {
   return state.records.map((row, index) => `<tr data-record-id="${row.id}" class="${state.selected === row.id ? 'sb-current-record' : ''}"><td class="sb-number-cell"><button type="button" ${act('open-record', `data-id="${row.id}"`)} aria-label="Открыть запись ${esc(row.title)}">${index + 1}</button></td>${tableColumns.map(([key]) => `<td class="${key === 'count' ? 'sb-number-value' : ''}">${key === 'files' ? `<button class="sb-file-cell" ${act('files', `data-id="${row.id}"`)}><span class="${row.files.length ? 'sb-file-link' : 'sb-empty-file'}">${row.files.length ? esc(row.files.join(', ')) : 'Выбрать файл...'}</span>${icon('IconFieldFile', 16)}</button>` : `<input class="sb-cell-input" aria-label="${esc(tableColumns.find(col => col[0] === key)[1])}: ${esc(row.title)}" data-cell="${key}" data-id="${row.id}" value="${esc(key === 'date' && row.time ? row.date + ' ' + row.time + ' - ' + String(Number(row.time.slice(0,2)) + 1).padStart(2,'0') + ':00' : row[key])}" readonly>`}</td>`).join('')}</tr>`).join('');
@@ -188,7 +204,7 @@ function recordValue(row, key) {
 }
 function renderRecordPane() {
   const row = selectedRecord();
-  return `<aside class="sb-record-pane" ${source('Views/ConstructorDb/RecordPageView.axaml')}>${navbar(row.title, smallButton('IconArrowLeftToLine', 'Развернуть страницу записи', act('record-expand')), source('Controls/Components/Navbar/NavbarPage.axaml'), 'data-sb-title="record" tabindex="0"')}<div class="sb-record-properties" ${source('Controls/DrawnGrid/PropertySurface.cs')}>${tableColumns.filter(([key]) => !(state.hideEmpty && !row[key])).map(([key, title, image]) => `<div class="sb-property-card"><span class="sb-property-label">${icon(image, 16)}<span>${title}</span></span><span class="sb-property-grip" aria-hidden="true"><i></i><i></i><i></i></span><span class="sb-property-value">${recordValue(row, key)}</span></div>`).join('')}<button class="sb-property-add" data-dialog="property-new">${icon('IconPlus', 16)}<span>Добавить свойство</span></button></div><div class="sb-record-divider"><span aria-hidden="true">•••</span></div><div class="sb-record-description"><div class="sb-property-crumb">Свойство ${icon('IconChevronRight', 14)} Описание</div>${state.preview ? `<div class="sb-markdown sb-record-markdown" data-record-markdown>${markdown(row.description)}</div>` : `<textarea class="sb-markdown-editor" aria-label="Описание записи" placeholder="Пишите в Markdown..." data-record-field="description">${esc(row.description)}</textarea>`}</div><footer class="sb-record-footer">${smallButton(state.preview ? 'IconCode' : 'IconPencil', state.preview ? 'Просмотр исходного текста' : 'Динамический просмотр', act('record-preview'))}${smallButton(state.hideEmpty ? 'IconEyeClosed' : 'IconEye', 'Скрывать пустые свойства', `${act('record-empty')} aria-pressed="${state.hideEmpty}"`)}</footer></aside>`;
+  return `<aside class="sb-record-pane" ${source('Views/ConstructorDb/RecordPageView.axaml')}>${navbar(row.title, smallButton('IconArrowLeftToLine', 'Развернуть страницу записи', act('record-expand')), source('Controls/Components/Navbar/NavbarPage.axaml'), 'data-sb-title="record" tabindex="0"')}<div class="sb-record-properties" ${source('Controls/DrawnGrid/PropertySurface.cs')}>${tableColumns.filter(([key]) => !(state.hideEmpty && !row[key])).map(([key, title, image]) => `<div class="sb-property-card" data-property="${key}"><span class="sb-property-label">${icon(image, 16)}<span>${title}</span></span><span class="sb-property-grip" aria-hidden="true"><i></i><i></i><i></i></span><span class="sb-property-value">${recordValue(row, key)}</span></div>`).join('')}<button class="sb-property-add" data-dialog="property-new">${icon('IconPlus', 16)}<span>Добавить свойство</span></button></div><div class="sb-record-divider"><span aria-hidden="true">•••</span></div><div class="sb-record-description"><div class="sb-property-crumb">Свойство ${icon('IconChevronRight', 14)} Описание</div>${state.preview ? `<div class="sb-markdown sb-record-markdown" data-record-markdown>${markdown(row.description)}</div>` : `<textarea class="sb-markdown-editor" aria-label="Описание записи" placeholder="Пишите в Markdown..." data-record-field="description">${esc(row.description)}</textarea>`}</div><footer class="sb-record-footer">${smallButton(state.preview ? 'IconCode' : 'IconPencil', state.preview ? 'Просмотр исходного текста' : 'Динамический просмотр', act('record-preview'))}${smallButton(state.hideEmpty ? 'IconEyeClosed' : 'IconEye', 'Скрывать пустые свойства', `${act('record-empty')} aria-pressed="${state.hideEmpty}"`)}</footer></aside>`;
 }
 
 // Календарь: размеры Month/WeekSurfaces сохранены, даты демонстрационные.

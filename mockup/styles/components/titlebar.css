@@ -1,0 +1,283 @@
+/* Полоса заголовка главного окна и общий поиск по базе.
+   Клиентская область окна продлена на место системного заголовка (ExtendClientAreaToDecorationsHint):
+   кнопки окна рисует система поверх полосы — справа в Windows, слева в macOS. Полоса оставляет им место.
+   В программе полосы пока нет: вид согласуется в макете, затем переносится в Views/MainWindow.axaml
+   (будущий Controls/Components/TitleBar.axaml). Разметка и поведение — js/titlebar.js, язык запроса — js/search.js.
+   Слой: компонент. Цвета — через переменные tokens.css. */
+
+/* Высота полосы — она же высота кнопок окна над ней (studio.css). */
+:root { --titlebar-height:32px; }
+
+/* Окно целиком: полоса заголовка и прежняя клиентская область 1331 × 813 под ней. */
+.sb-window {
+  --app-zoom:1;
+  --window-width:1331px;
+  --window-height:calc(813px + var(--titlebar-height));
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  width:var(--window-width);
+  height:var(--window-height);
+  background:var(--pane-bed);
+  color:var(--text);
+  font:400 var(--font-size-base)/17px var(--font-base);
+}
+/* Масштаб интерфейса (ScaleHost) меняет все под полосой, размер окна прежний. */
+.sb-window > .sb-stage {
+  flex:none;
+  zoom:var(--app-zoom);
+  width:calc(var(--window-width) / var(--app-zoom));
+  height:calc((var(--window-height) - var(--titlebar-height)) / var(--app-zoom));
+}
+
+/* Три колонки: середина всегда по центру окна, края одной ширины. */
+.sb-titlebar {
+  position:relative;
+  z-index:6;
+  flex:none;
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(220px,440px) minmax(0,1fr);
+  align-items:center;
+  height:var(--titlebar-height);
+  color:var(--muted);
+  user-select:none;
+}
+.sb-titlebar-start, .sb-titlebar-end { display:flex; align-items:center; min-width:0; height:100%; }
+.sb-titlebar-start { padding-left:12px; }
+.sb-titlebar-end { justify-content:flex-end; gap:2px; padding-right:8px; }
+/* Место под кнопки окна: в Windows три кнопки по 46, в macOS светофор слева. */
+[data-os=windows] .sb-titlebar-end { padding-right:calc(3 * 46px + 8px); }
+[data-os=mac] .sb-titlebar-start { padding-left:80px; }
+/* Значок и название программы: система их больше не рисует. В Windows — от края окна,
+   в macOS — после светофора. Пустое место рядом с ними двигает окно, двойной щелчок разворачивает. */
+.sb-titlebar-app { display:flex; align-items:center; gap:8px; min-width:0; }
+.sb-titlebar-icon { flex:none; width:16px; height:16px; }
+.sb-titlebar-name {
+  overflow:hidden;
+  color:var(--text);
+  font-weight:var(--font-weight-bold);
+  white-space:nowrap;
+  text-overflow:ellipsis;
+}
+.sb-titlebar :is(button,input) { font:inherit; }
+
+/* Поле поиска: кнопка, как командный центр VS Code. Открывает панель поиска. */
+.sb-titlebar-search {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  width:100%;
+  height:24px;
+  padding:0 8px 0 10px;
+  border:1px solid var(--pane-edge);
+  border-radius:var(--radius-base);
+  background:var(--bg);
+  color:var(--muted);
+  box-shadow:0 1px 2px var(--pane-shadow);
+  cursor:pointer;
+}
+.sb-titlebar-search:hover { border-color:var(--border-strong); color:var(--text); }
+.sb-titlebar-search[aria-expanded=true] { visibility:hidden; }
+.sb-titlebar-search > svg { flex:none; }
+.sb-titlebar-search-label { flex:1; min-width:0; overflow:hidden; text-align:center; text-overflow:ellipsis; white-space:nowrap; }
+.sb-titlebar-search kbd { flex:none; font:inherit; font-size:var(--font-size-small); color:var(--muted); }
+
+.sb-titlebar-button, .sb-titlebar-zoom-value {
+  display:grid;
+  place-items:center;
+  height:24px;
+  min-width:26px;
+  padding:0 4px;
+  border:0;
+  border-radius:var(--radius-x-s);
+  background:transparent;
+  color:var(--muted);
+  cursor:pointer;
+}
+.sb-titlebar-button:hover, .sb-titlebar-zoom-value:hover { background:var(--hover); color:var(--text); }
+.sb-titlebar-button:disabled { background:transparent; color:var(--color-disabled-text); cursor:default; }
+.sb-titlebar :is(button,input):focus-visible { outline:1px solid var(--accent); outline-offset:-1px; }
+.sb-titlebar-zoom { display:flex; align-items:center; }
+.sb-titlebar-zoom-value { min-width:46px; color:var(--text); font-variant-numeric:tabular-nums; }
+.sb-titlebar-rule { flex:none; width:1px; height:16px; margin:0 6px; background:var(--border-strong); }
+
+/* Панель поиска ложится поверх поля и рабочей области, как Quick Open в VS Code. */
+.sb-search-panel {
+  position:absolute;
+  z-index:1;
+  top:3px;
+  left:50%;
+  translate:-50% 0;
+  display:flex;
+  flex-direction:column;
+  width:min(640px, calc(100% - 24px));
+  max-height:min(580px, calc(var(--window-height) - 48px));
+  overflow:hidden;
+  border:1px solid var(--border-strong);
+  border-radius:var(--radius-medium);
+  background:var(--bg);
+  color:var(--text);
+  box-shadow:0 10px 32px var(--shadow-popup),0 2px 6px var(--shadow);
+  user-select:text;
+}
+.sb-search-panel[hidden] { display:none; }
+.sb-search-field {
+  flex:none;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  height:36px;
+  padding:0 6px 0 11px;
+  border-bottom:1px solid var(--border);
+  color:var(--muted);
+}
+.sb-search-field > svg { flex:none; }
+.sb-search-field .sb-search-input {
+  flex:1;
+  min-width:0;
+  height:100%;
+  padding:0 4px;
+  border:0;
+  outline:0;
+  background:transparent;
+  color:var(--text);
+  font-size:var(--font-size-h3);
+}
+.sb-search-input::placeholder { color:var(--muted); opacity:1; }
+/* Фокус всегда в поле запроса: рамку дает сама панель. */
+.sb-search-field .sb-search-input:focus-visible { outline:0; }
+/* Разделы поиска: где искать. Число — сколько найдено в разделе. */
+.sb-search-scopes {
+  flex:none;
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  padding:7px 10px;
+  border-bottom:1px solid var(--border);
+}
+.sb-search-scope {
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  height:24px;
+  padding:0 9px;
+  border:1px solid var(--border-strong);
+  border-radius:var(--radius-pill);
+  background:var(--bg);
+  color:var(--text);
+  cursor:pointer;
+}
+.sb-search-scope > svg { flex:none; color:var(--muted); }
+.sb-search-scope:hover { background:var(--hover); }
+.sb-search-scope[aria-checked=true] { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
+.sb-search-scope[aria-checked=true] > svg { color:currentColor; }
+.sb-search-scope:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
+.sb-search-scope-count { color:var(--muted); font-variant-numeric:tabular-nums; }
+.sb-search-scope-count:empty { display:none; }
+.sb-search-scope[aria-checked=true] .sb-search-scope-count { color:inherit; }
+.sb-search-scope-empty:not([aria-checked=true]) { color:var(--muted); }
+
+/* Где ищет поиск — пока запрос пуст. */
+.sb-search-about {
+  margin:8px 12px 2px;
+  padding:9px 12px 10px;
+  border-radius:var(--radius-x-s);
+  background:var(--surface-2);
+}
+.sb-search-about strong { display:block; margin-bottom:5px; color:var(--heading); font-weight:var(--font-weight-bold); }
+.sb-search-about ul { display:grid; gap:4px; margin:0; padding:0; list-style:none; }
+.sb-search-about li { display:flex; align-items:flex-start; gap:8px; color:var(--muted); }
+.sb-search-about li > svg { flex:none; margin-top:1px; }
+.sb-search-about b { color:var(--text); font-weight:var(--font-weight-bold); }
+
+.sb-search-results {
+  flex:1;
+  min-height:0;
+  overflow:auto;
+  overscroll-behavior:contain;
+  padding:2px 0 6px;
+}
+.sb-search-heading {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:9px 12px 4px;
+  color:var(--muted);
+  white-space:nowrap;
+}
+.sb-search-heading strong { color:var(--heading); font-weight:var(--font-weight-bold); }
+.sb-search-heading > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.sb-search-heading-note { margin-left:auto; }
+.sb-search-group-count { margin-left:auto; padding:0 6px; border-radius:var(--radius-pill); background:var(--surface-2); font-variant-numeric:tabular-nums; }
+
+.sb-search-item {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-height:28px;
+  margin:0 4px;
+  padding:4px 8px;
+  border-radius:var(--radius-x-s);
+  cursor:pointer;
+}
+.sb-search-item[aria-selected=true] { background:var(--accent-soft); }
+.sb-search-item > svg { flex:none; color:var(--muted); }
+.sb-search-result { min-height:40px; }
+.sb-search-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.sb-search-title, .sb-search-context { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sb-search-title { color:var(--heading); }
+.sb-search-context { color:var(--muted); }
+/* Свойство, в котором совпало: значок типа, название и отрывок значения. */
+.sb-search-match > svg { margin-right:4px; vertical-align:-3px; }
+.sb-search-match + .sb-search-match::before { content:'·'; margin:0 6px; }
+.sb-search-field-name { color:var(--text); }
+.sb-search-place { flex:none; max-width:220px; overflow:hidden; color:var(--muted); text-overflow:ellipsis; white-space:nowrap; }
+.sb-search-refine { flex:none; width:200px; color:var(--text); }
+.sb-search-token {
+  flex:none;
+  padding:1px 6px;
+  border-radius:var(--radius-x-s);
+  background:var(--surface-2);
+  color:var(--heading);
+  font:var(--font-size-mono)/16px var(--font-mono);
+}
+.sb-search-hint { min-width:0; overflow:hidden; color:var(--muted); text-overflow:ellipsis; white-space:nowrap; }
+.sb-search-more { color:var(--link); }
+.sb-search-panel mark { border-radius:2px; background:var(--warning-soft); color:inherit; box-shadow:0 0 0 1px var(--warning-soft); }
+.sb-search-empty { display:flex; flex-direction:column; gap:4px; padding:22px 16px; color:var(--muted); text-align:center; }
+.sb-search-empty strong { color:var(--heading); font-weight:var(--font-weight-bold); }
+.sb-search-empty svg { vertical-align:-3px; }
+
+.sb-search-foot {
+  flex:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:6px 12px;
+  border-top:1px solid var(--border);
+  background:var(--surface-2);
+  color:var(--muted);
+  white-space:nowrap;
+}
+.sb-search-count { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.sb-search-keys kbd {
+  margin:0 2px 0 6px;
+  padding:0 4px;
+  border:1px solid var(--border-strong);
+  border-radius:var(--radius-x-s);
+  background:var(--bg);
+  font:inherit;
+  font-size:var(--font-size-small);
+}
+.sb-search-keys kbd + kbd { margin-left:0; }
+
+/* Найденное после перехода: свойство записи, строка дерева или заголовок столбца. */
+.sb-stage .sb-search-found { animation:sb-search-found 1.8s ease-out; }
+@keyframes sb-search-found {
+  0%, 45% { background:var(--warning-soft); box-shadow:inset 0 0 0 1px var(--warning); }
+  100% { background:transparent; box-shadow:none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-stage .sb-search-found { animation:none; background:var(--warning-soft); }
+}

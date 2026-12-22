@@ -415,8 +415,6 @@
 /* «Пустые свойства на карточке → Показывать прочерк». */
 .sb-stage .sb-view-empty { color:var(--muted); }
 
-/* «Полоса статуса на карточке»: цвет — как у плашки статуса. */
-
 .sb-stage .sb-constructor-card-add {
   display:flex;
   align-items:center;

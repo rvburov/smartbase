@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { esc, comboGlyph } from './ui.js';
+import { appZoom, setAppZoom, onAppZoom } from './app-zoom.js';
 
 // Подписи и порядок строк перенесены из действующего SettingsView.axaml. Исключение — пункты списка и
 // карточек в «Конструкторе базы данных» (от «Плотность строк списка» до «Подписи свойств»): их задает макет.
@@ -388,7 +389,7 @@ function sourceRow(def) {
   if(def.type==='ComboBox') control=select(def.id,options[def.id]||['—'],(def.id==='ThemeCombo'?themeName():values[def.id])||(options[def.id]||['—'])[0]);
   if(def.type==='CheckListDropdown') control=checklist(def.id,options[def.id]||[]);
   if(def.type==='TimeField') control=`<span class="sb-settings-time">${input(def.id,'00:00','inputmode="numeric" aria-label="'+esc(def.title)+'"')}<button type="button" class="sb-settings-time-arrow" data-time-field="${esc(def.id)}" aria-label="Выбрать время">${icon('IconClock',16)}</button></span>`;
-  if(def.type==='Slider') {const scale=def.id==='ScaleSlider';control=`<div class="sb-settings-range"><button class="sb-settings-icon" data-reset-range="${esc(def.id)}" title="Сбросить">${icon('IconRotateCcw',16)}</button><input aria-label="${esc(def.title)}" data-setting="${esc(def.id)}" type="range" min="${scale?70:-3}" max="${scale?130:3}" step="${scale?10:1}" value="${scale?100:0}" title="${scale?'100 %':'12'}"></div>`;}
+  if(def.type==='Slider') {const scale=def.id==='ScaleSlider';control=`<div class="sb-settings-range"><button class="sb-settings-icon" data-reset-range="${esc(def.id)}" title="Сбросить">${icon('IconRotateCcw',16)}</button><input aria-label="${esc(def.title)}" data-setting="${esc(def.id)}" type="range" min="${scale?70:-3}" max="${scale?130:3}" step="${scale?10:1}" value="${scale?appZoom():0}" title="${scale?appZoom()+' %':'12'}"></div>`;}
   control=control.replace(`aria-label="${esc(def.id)}"`,`aria-label="${esc(def.title)}"`);
   let result=row(def.title,def.desc,control,def.id);
   return result;
@@ -459,7 +460,10 @@ export function bindSettings(root, category='general') {
     const action=event.target.closest('[data-settings-action]');if(action) status('Демонстрация: '+(action.textContent.trim()||action.title)+'. Действие в приложении выполняется отдельно.');
     const link=event.target.closest('[data-guide-link]');if(link){event.preventDefault();const section=host.querySelector('[id="guide-'+link.dataset.guideLink+'"]');if(section)section.scrollIntoView({block:'start',behavior:'smooth'});}
   },listenerOptions);
-  host.addEventListener('input',event=>{if(event.target.type==='range') event.target.title=event.target.min==='70'?event.target.value+' %':String(12+Number(event.target.value));},listenerOptions);
+  // Масштаб общий с полосой заголовка и сочетаниями клавиш (js/app-zoom.js): ползунок показывает действующий.
+  const scaleRange=host.querySelector('[data-setting="ScaleSlider"]');
+  if(scaleRange){const stop=onAppZoom(value=>{scaleRange.value=String(value);scaleRange.title=value+' %';});controller.signal.addEventListener('abort',stop);}
+  host.addEventListener('input',event=>{if(event.target.type==='range') event.target.title=event.target.min==='70'?event.target.value+' %':String(12+Number(event.target.value));if(event.target===scaleRange) setAppZoom(Number(scaleRange.value));},listenerOptions);
   host.addEventListener('change',event=>{
     const id=event.target.dataset.setting;
     if(id&&event.target.matches('.sb-settings-toggle')){if(event.target.checked)checked.add(id);else checked.delete(id);}
@@ -598,6 +602,12 @@ const shortcuts = [
     "id": "app.quit",
     "title": "Глобальные: Завершить программу",
     "keys": "Ctrl+Q",
+    "command": true
+  },
+  {
+    "id": "app.globalSearch",
+    "title": "Глобальные: Поиск по данным",
+    "keys": "Ctrl+Shift+F",
     "command": true
   },
   {

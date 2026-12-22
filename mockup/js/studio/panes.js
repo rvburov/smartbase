@@ -43,7 +43,7 @@ export function startPanes() {
     return part;
   }
   function mount() {
-    const next = root.querySelector(':scope > .sb-stage[data-view]');
+    const next = root.querySelector(':scope > .sb-window > .sb-stage[data-view]');
     const body = next?.querySelector('.sb-main > .sb-screen');
     const full = body?.classList.contains('sb-record-expanded');
     if (stage === next && screen === body && expanded === full) return;

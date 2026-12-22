@@ -1,4 +1,5 @@
-// Рамка окна Windows вокруг макета, окно запуска и переключатель темы.
+// Рамка окна вокруг макета (Windows или macOS), окно запуска и переключатель темы.
+// Над экраном программы рамка рисует только кнопки окна: заголовок — полоса программы (js/titlebar.js).
 export function startWindow() {
   const $ = id => document.getElementById(id);
   function initWindow() {
@@ -19,6 +20,34 @@ export function startWindow() {
       syncTheme();
     };
     syncTheme();
+
+    // Система окна: в Windows кнопки справа — свернуть, развернуть, закрыть; в macOS слева — закрыть,
+    // свернуть, развернуть. Порядок в DOM меняется вместе с видом, чтобы Tab шел так же, как глаз.
+    const osSwitch = $('os-switch'), captionBar = $('window-caption');
+    function syncOs() {
+      for (const button of osSwitch.querySelectorAll('[data-os]')) {
+        const current = button.dataset.os === doc.dataset.os;
+        button.setAttribute('aria-checked', String(current));
+        button.tabIndex = current ? 0 : -1;
+      }
+      if (doc.dataset.os === 'mac') captionBar.prepend($('window-close'), $('window-min'), maximize);
+      else captionBar.append($('window-min'), maximize, $('window-close'));
+    }
+    function chooseOs(os) {
+      if (os === doc.dataset.os) return;
+      doc.dataset.os = os;
+      try { localStorage.setItem('smartbase-preview-os', os); } catch {}
+      syncOs();
+    }
+    osSwitch.onclick = event => { const button = event.target.closest('[data-os]'); if (button) chooseOs(button.dataset.os); };
+    osSwitch.onkeydown = event => {
+      if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      const os = event.key === 'Home' ? 'windows' : event.key === 'End' ? 'mac' : doc.dataset.os === 'mac' ? 'windows' : 'mac';
+      chooseOs(os);
+      osSwitch.querySelector(`[data-os="${os}"]`).focus();
+    };
+    syncOs();
 
     // Окно поверх макета шире страницы уменьшается целиком.
     const layer = $('modal-layer');

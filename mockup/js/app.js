@@ -10,6 +10,7 @@ import { startWindow } from './studio/window.js';
 import { startPanes } from './studio/panes.js';
 import { startTableMenu } from './studio/table-menu.js';
 import { startSyntax } from './studio/syntax.js';
+import { renderWindow, startTitlebar, appIcon } from './titlebar.js';
 
 const $ = id => document.getElementById(id);
 const modules = [
@@ -31,7 +32,7 @@ const primaryScreens = [
 const screenCatalog = screens.screenCatalog || primaryScreens;
 const state = { key:'screen/constructor', scale:'fit', sidebar:true, modalReturn:null, edits:{}, restoring:false, rendering:false, viewDispose:null, modalDispose:null };
 
-function fields(root) { return [...root.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(element=>!['password','file'].includes(element.type)&&!element.matches('[data-secret],[data-control="FreeTextBox"],[data-sb-calendar-view],[data-sb-collection-view],.sb-view-properties input,[data-navigation]')); }
+function fields(root) { return [...root.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(element=>!['password','file'].includes(element.type)&&!element.matches('[data-secret],[data-control="FreeTextBox"],[data-sb-calendar-view],[data-sb-collection-view],.sb-view-properties input,[data-navigation],[data-setting="ScaleSlider"],.sb-titlebar *')); }
 function fieldKey(element,index) { return element.id?'id:'+element.id:element.dataset.control?'control:'+element.dataset.control:element.name?'name:'+element.name:'index:'+index; }
 function remember() {
   if(state.restoring||state.rendering)return;
@@ -76,7 +77,7 @@ function activity(name) {
 }
 function source(entry) {
   const files = [...new Set(['Views/MainWindow.axaml',entry.source].filter(Boolean))];
-  $('source-info').innerHTML = `<p><strong>HTML/CSS-макет:</strong> отдельные DOM-элементы, поля и кнопки. Файлы макета: <code>mockup/js/screens.js</code>, <code>mockup/js/dialogs.js</code>, <code>mockup/styles/</code>.</p><p>Разметка программы: ${files.map(sourceLink).join(' · ')}</p>${entry.caller?`<p>Место вызова: <code>${esc(entry.caller)}</code></p>`:''}${entry.context?`<p>${esc(entry.context)}</p>`:''}<p>Шрифты: ${esc(tokens.values.FontFamilyBase)}. Заголовок окна воспроизводит оформление Windows.</p><details><summary>Ресурсы и SHA-256</summary>${Object.entries(tokens.sourceHashes||{}).map(([name,sha])=>`<p>${sourceLink(name)}<br><code>${esc(sha)}</code></p>`).join('')}</details>`;
+  $('source-info').innerHTML = `<p><strong>HTML/CSS-макет:</strong> отдельные DOM-элементы, поля и кнопки. Файлы макета: <code>mockup/js/screens.js</code>, <code>mockup/js/dialogs.js</code>, <code>mockup/styles/</code>.</p><p>Разметка программы: ${files.map(sourceLink).join(' · ')}</p>${entry.caller?`<p>Место вызова: <code>${esc(entry.caller)}</code></p>`:''}${entry.context?`<p>${esc(entry.context)}</p>`:''}<p>Шрифты: ${esc(tokens.values.FontFamilyBase)}. ${entry.kind==='screen'?'Полоса заголовка — часть окна программы, кнопки окна рисует система.':'Заголовок окна воспроизводит оформление системы.'}</p><details><summary>Ресурсы и SHA-256</summary>${Object.entries(tokens.sourceHashes||{}).map(([name,sha])=>`<p>${sourceLink(name)}<br><code>${esc(sha)}</code></p>`).join('')}</details>`;
 }
 function fillPicker() {
   const groups=[['screen','Разделы'],['dialog','Окна'],['foundation','Система дизайна']];
@@ -104,8 +105,10 @@ function render() {
   let entry=entryFor(state.key);
   if(!entry){state.key='screen/constructor';entry=entryFor(state.key);}
   const root=$('prototype-root');
+  $('app-window').dataset.chrome=entry.kind==='screen'?'extended':'system';
   if(entry.kind==='screen') {
-    root.innerHTML=`<div class="sb-stage ${state.sidebar?'':'sidebar-hidden'}" data-view="${esc(entry.id)}" data-source="Views/MainWindow.axaml">${activity(entry.id)}<aside class="sb-sidebar">${screens.renderSidebar(entry.id)}</aside><section class="sb-main">${screens.renderScreen(entry.id)}</section></div>`;
+    // Полоса заголовка — часть окна программы, кнопки окна поверх нее рисует рамка (studio/window.js).
+    root.innerHTML=renderWindow(`<div class="sb-stage ${state.sidebar?'':'sidebar-hidden'}" data-view="${esc(entry.id)}" data-source="Views/MainWindow.axaml">${activity(entry.id)}<aside class="sb-sidebar">${screens.renderSidebar(entry.id)}</aside><section class="sb-main">${screens.renderScreen(entry.id)}</section></div>`);
     state.viewDispose=screens.bindScreen?.(root.querySelector('.sb-main'),entry.id);
   } else if(entry.kind==='dialog') {
     root.innerHTML=renderDialog(entry.id);
@@ -120,6 +123,8 @@ function render() {
   } finally {state.rendering=false;}
 }
 function navigate(key) { if(key===state.key)return;remember();state.key=key;location.hash='#/'+key;render(); }
+// Найденное в общем поиске открывается и тогда, когда нужный экран уже на месте.
+function reopen(key) { if(key===state.key){remember();render();}else navigate(key); }
 function closeModal() {
   if(typeof state.modalDispose==='function')state.modalDispose();
   state.modalDispose=null;
@@ -217,8 +222,8 @@ function init() {
   observer.observe($('prototype-root'));
   render();
   // Значок окна хранится один раз — в ссылке на значок страницы.
-  for(const image of document.querySelectorAll('[data-app-icon]'))image.src=document.querySelector('link[rel="icon"]').href;
+  for(const image of document.querySelectorAll('[data-app-icon]'))appIcon(image);
   // Страница просмотра навешивается на уже собранный экран и работает через его поля.
-  startPanes();startTableMenu();startDialogFocus();startViewer();startWindow();startSyntax();
+  startPanes();startTableMenu();startDialogFocus();startViewer();startWindow();startSyntax();startTitlebar({open:reopen});
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();

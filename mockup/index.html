@@ -5,16 +5,21 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>SmartBase · Макет приложения</title>
   <meta name="color-scheme" content="light dark">
-  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAARGVYSWZNTQAqAAAACAABh2kABAAAAAEAAAAaAAAAAAADoAEAAwAAAAEAAQAAoAIABAAAAAEAAAAQoAMABAAAAAEAAAAQAAAAADRVcfIAAAHNaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAAA8eDp4bXBtZXRhIHhtbG5zOng9ImFkb2JlOm5zOm1ldGEvIiB4OnhtcHRrPSJYTVAgQ29yZSA2LjAuMCI+CiAgIDxyZGY6UkRGIHhtbG5zOnJkZj0iaHR0cDovL3d3dy53My5vcmcvMTk5OS8wMi8yMi1yZGYtc3ludGF4LW5zIyI+CiAgICAgIDxyZGY6RGVzY3JpcHRpb24gcmRmOmFib3V0PSIiCiAgICAgICAgICAgIHhtbG5zOmV4aWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20vZXhpZi8xLjAvIj4KICAgICAgICAgPGV4aWY6Q29sb3JTcGFjZT4xPC9leGlmOkNvbG9yU3BhY2U+CiAgICAgICAgIDxleGlmOlBpeGVsWERpbWVuc2lvbj4xMDI0PC9leGlmOlBpeGVsWERpbWVuc2lvbj4KICAgICAgICAgPGV4aWY6UGl4ZWxZRGltZW5zaW9uPjEwMjQ8L2V4aWY6UGl4ZWxZRGltZW5zaW9uPgogICAgICA8L3JkZjpEZXNjcmlwdGlvbj4KICAgPC9yZGY6UkRGPgo8L3g6eG1wbWV0YT4Kwe07qQAAArRJREFUOBFNU7tuFEEQrNmd29f5JFtYGMc4hMCSSYA/IEIQIdlCSEgI8QF8CIEDIgInCAICIjKLAAKHJAg/dMbGnO17sLt3+5huao6ElVoz09NdU9XdC1U152PdKiud0LSY0aaifv+/5TPRwvtq1bzWyXnebvlcM8x1s9fFm6YBxAEmAPJiijRNEAYG84/L3JfEMMYwxiDuAKMCW0EWYTtk1GAE/B4CaUQQOKQdnZ8PTuljsEf363BicMFYn8OYbfPusyqgaLn4B7MUqKsCQZRANOCNIkmAlj7tpJiSqWNsSDAShll72vCkiGKh0cH9xnWg1zXYO25RC8GNYqVboV9alCJgKTAjsAtV+JDAMlmY6C831gw2bzvcWCnx5E6A3Dk0EIL8MyZBKM9mQEyzSoe1JMO1JuqgYLhaXMws9o8LNJQhpNqScEuNPDKewiih5tmqFSz2GnQ6gilx4tji7V6JhURxb72HT/0xEiYgdFhaIIDfW6Ai0JmEsBIITqlNAs9AsCotHmxkOBkrjoY17q930U0Nxo3g/UHFIhKATOE746WIaUiLDlqH9uWnw68Pf9hnxY/C4PXDJXw/L3BrJcaMM7CzXyFhD9Wbl+O0gldpWGmlRQQJmXxEjgXZfbtscfNahogJ3wZDUCECJgpb7o2KKvTYhTgShL7CBLiSsWyRQdIqFkl/93CEteUU66sxzvoTJLwrCXJJFWTQYFA6yIyUCMe6sE2CfmXQY/Jy1GJ5NUHROuz2hzhpyYBMfSH5fGCdTHPYYAGBm/8H1DOX4mmOasXjj4fUy04lBqPIwrJ4fjqVAapuEmjYPvM9VQKI4STQpq5h19kTFtiwnWBykhlq9zPiY/zccGqlec4ywFx9+fUR2/IKoSyyumJIz0+mHzLO1LxSxkvjnr5ArRnx5sVk8+7OX8I8jkdDTW0PAAAAAElFTkSuQmCC">
-  <!-- Тема ставится до первой отрисовки: выгруженный файл → прошлый выбор → ?theme=. -->
+  <link rel="icon" type="image/png" sizes="16x16" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAARGVYSWZNTQAqAAAACAABh2kABAAAAAEAAAAaAAAAAAADoAEAAwAAAAEAAQAAoAIABAAAAAEAAAAQoAMABAAAAAEAAAAQAAAAADRVcfIAAAHNaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAAA8eDp4bXBtZXRhIHhtbG5zOng9ImFkb2JlOm5zOm1ldGEvIiB4OnhtcHRrPSJYTVAgQ29yZSA2LjAuMCI+CiAgIDxyZGY6UkRGIHhtbG5zOnJkZj0iaHR0cDovL3d3dy53My5vcmcvMTk5OS8wMi8yMi1yZGYtc3ludGF4LW5zIyI+CiAgICAgIDxyZGY6RGVzY3JpcHRpb24gcmRmOmFib3V0PSIiCiAgICAgICAgICAgIHhtbG5zOmV4aWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20vZXhpZi8xLjAvIj4KICAgICAgICAgPGV4aWY6Q29sb3JTcGFjZT4xPC9leGlmOkNvbG9yU3BhY2U+CiAgICAgICAgIDxleGlmOlBpeGVsWERpbWVuc2lvbj4xMDI0PC9leGlmOlBpeGVsWERpbWVuc2lvbj4KICAgICAgICAgPGV4aWY6UGl4ZWxZRGltZW5zaW9uPjEwMjQ8L2V4aWY6UGl4ZWxZRGltZW5zaW9uPgogICAgICA8L3JkZjpEZXNjcmlwdGlvbj4KICAgPC9yZGY6UkRGPgo8L3g6eG1wbWV0YT4Kwe07qQAAArRJREFUOBFNU7tuFEEQrNmd29f5JFtYGMc4hMCSSYA/IEIQIdlCSEgI8QF8CIEDIgInCAICIjKLAAKHJAg/dMbGnO17sLt3+5huao6ElVoz09NdU9XdC1U152PdKiud0LSY0aaifv+/5TPRwvtq1bzWyXnebvlcM8x1s9fFm6YBxAEmAPJiijRNEAYG84/L3JfEMMYwxiDuAKMCW0EWYTtk1GAE/B4CaUQQOKQdnZ8PTuljsEf363BicMFYn8OYbfPusyqgaLn4B7MUqKsCQZRANOCNIkmAlj7tpJiSqWNsSDAShll72vCkiGKh0cH9xnWg1zXYO25RC8GNYqVboV9alCJgKTAjsAtV+JDAMlmY6C831gw2bzvcWCnx5E6A3Dk0EIL8MyZBKM9mQEyzSoe1JMO1JuqgYLhaXMws9o8LNJQhpNqScEuNPDKewiih5tmqFSz2GnQ6gilx4tji7V6JhURxb72HT/0xEiYgdFhaIIDfW6Ai0JmEsBIITqlNAs9AsCotHmxkOBkrjoY17q930U0Nxo3g/UHFIhKATOE746WIaUiLDlqH9uWnw68Pf9hnxY/C4PXDJXw/L3BrJcaMM7CzXyFhD9Wbl+O0gldpWGmlRQQJmXxEjgXZfbtscfNahogJ3wZDUCECJgpb7o2KKvTYhTgShL7CBLiSsWyRQdIqFkl/93CEteUU66sxzvoTJLwrCXJJFWTQYFA6yIyUCMe6sE2CfmXQY/Jy1GJ5NUHROuz2hzhpyYBMfSH5fGCdTHPYYAGBm/8H1DOX4mmOasXjj4fUy04lBqPIwrJ4fjqVAapuEmjYPvM9VQKI4STQpq5h19kTFtiwnWBykhlq9zPiY/zccGqlec4ywFx9+fUR2/IKoSyyumJIz0+mHzLO1LxSxkvjnr5ArRnx5sVk8+7OX8I8jkdDTW0PAAAAAElFTkSuQmCC">
+  <link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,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">
+  <!-- Тема и система окна ставятся до первой отрисовки: выгруженный файл → прошлый выбор → ?theme= и ?os=.
+       Система окна по умолчанию — та, на которой открыт макет. -->
   <script>
     (() => {
-      const root = document.documentElement;
-      let theme = root.dataset.theme;
-      try { theme ||= localStorage.getItem('smartbase-preview-theme'); } catch {}
-      const requested = new URLSearchParams(location.search).get('theme');
+      const root = document.documentElement, query = new URLSearchParams(location.search);
+      let theme = root.dataset.theme, os = root.dataset.os;
+      try { theme ||= localStorage.getItem('smartbase-preview-theme'); os ||= localStorage.getItem('smartbase-preview-os'); } catch {}
+      const requested = query.get('theme');
       if (requested === 'dark' || requested === 'light') theme = requested;
+      if (query.get('os') === 'mac' || query.get('os') === 'windows') os = query.get('os');
       root.dataset.theme = theme === 'light' ? 'light' : 'dark';
+      const platform = navigator.userAgentData?.platform || navigator.platform || '';
+      root.dataset.os = os === 'mac' || os === 'windows' ? os : /mac/i.test(platform) ? 'mac' : 'windows';
     })();
   </script>
   <!-- 1. Токены: создаются scripts/sync-tokens.py из tokens/tokens.json -->
@@ -26,6 +31,7 @@
   <link rel="stylesheet" href="./styles/components/stage.css">
   <link rel="stylesheet" href="./styles/components/controls.css">
   <link rel="stylesheet" href="./styles/components/shell.css">
+  <link rel="stylesheet" href="./styles/components/titlebar.css">
   <link rel="stylesheet" href="./styles/components/buttons.css">
   <link rel="stylesheet" href="./styles/components/fields.css">
   <link rel="stylesheet" href="./styles/components/navbar.css">
@@ -77,6 +83,10 @@
     </section>
   </div>
   <div class="studio-actions">
+    <div id="os-switch" role="radiogroup" aria-label="Система окна">
+      <button role="radio" data-os="windows" aria-checked="false" title="Окно Windows: кнопки окна справа">Windows</button>
+      <button role="radio" data-os="mac" aria-checked="false" title="Окно macOS: кнопки окна слева">macOS</button>
+    </div>
     <button id="theme-toggle" role="switch" aria-checked="false" aria-label="Темная тема" title="Включить темную тему">
       <span data-glyph="sun"></span><span data-glyph="moon"></span>
     </button>
@@ -93,9 +103,9 @@
           <div id="window-caption">
             <img data-app-icon width="16" height="16" draggable="false" alt="">
             <span id="window-title">SmartBase</span>
-            <button id="window-min" title="Свернуть" aria-label="Свернуть"><svg width="10" height="10" aria-hidden="true"><path d="M0 5.5h10"/></svg></button>
-            <button id="window-max" title="Развернуть" aria-label="Развернуть"><svg width="10" height="10" aria-hidden="true"><path d="M.5 .5h9v9h-9z"/></svg></button>
-            <button id="window-close" title="Закрыть" aria-label="Закрыть"><svg width="10" height="10" aria-hidden="true"><path d="m0 0 10 10M10 0 0 10"/></svg></button>
+            <button id="window-min" title="Свернуть" aria-label="Свернуть"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10"/></svg></button>
+            <button id="window-max" title="Развернуть" aria-label="Развернуть"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M.5 .5h9v9h-9z"/></svg></button>
+            <button id="window-close" title="Закрыть" aria-label="Закрыть"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="m0 0 10 10M10 0 0 10"/></svg></button>
           </div>
           <div id="stage-sizer"><div id="prototype-root"></div></div>
         </div>
@@ -150,7 +160,7 @@
     <p>Дважды нажмите на ячейку таблицы, чтобы изменить ее, или на событие календаря, чтобы открыть его.</p>
     <p>Кнопка над значками скрывает и открывает боковую панель. Тяните за три точки справа от нее, чтобы изменить ширину. В карточке записи так можно изменить высоту списка свойств. Двойной щелчок вернет исходный размер. С клавиатуры используйте стрелки, для сброса нажмите Enter.</p>
     <button id="replay-startup"><span data-glyph="play"></span>Показать окно загрузки</button>
-    <div class="hotkeys"><span>Каталог</span><kbd>Ctrl / ⌘ K</kbd><span>Скрыть панели</span><kbd>F</kbd><span>Вернуть панели</span><kbd>Esc</kbd></div>
+    <div class="hotkeys"><span>Поиск по данным</span><kbd>Ctrl / ⌘ Shift F</kbd><span>Каталог</span><kbd>Ctrl / ⌘ K</kbd><span>Скрыть панели</span><kbd>F</kbd><span>Вернуть панели</span><kbd>Esc</kbd></div>
     <details><summary>Исходники экрана</summary><section id="source-info" hidden></section></details>
   </aside>
 </div>

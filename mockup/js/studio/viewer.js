@@ -132,12 +132,15 @@ export function startViewer() {
         - (frame.offsetWidth - frame.clientWidth);
       const height = Math.floor(surface.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom))
         - (frame.offsetHeight - frame.clientHeight);
-      if (document.body.classList.contains('presenting') && child.matches('.sb-stage:not(.sb-catalog)')) {
-        const ratio = Math.max(.1, Math.min(1, width/1331, height/843));
+      // Над экраном программы системного заголовка нет: кнопки окна лежат на ее полосе заголовка.
+      const screen = child.matches('.sb-window'), caption = screen ? 0 : $('window-caption').offsetHeight;
+      if (document.body.classList.contains('presenting') && screen) {
+        const natural = 813 + (child.querySelector('.sb-titlebar')?.offsetHeight || 0);
+        const ratio = Math.max(.1, Math.min(1, width/1331, height/natural));
         surface.style.setProperty('--expanded-width', Math.floor(width / ratio) + 'px');
-        surface.style.setProperty('--expanded-height', Math.floor(height / ratio - 30) + 'px');
+        surface.style.setProperty('--expanded-height', Math.floor(height / ratio) + 'px');
       }
-      const w = child.offsetWidth, h = child.offsetHeight + 30;
+      const w = child.offsetWidth, h = child.offsetHeight + caption;
       const available = child.matches('.sb-catalog') ? width : Math.min(width, w * height / h);
       viewport.style.width = Math.max(1, Math.floor(scale.value === 'fit' ? available : w * Number(scale.value))) + 'px';
       $('fit-view').setAttribute('aria-pressed',String(scale.value === 'fit'));
