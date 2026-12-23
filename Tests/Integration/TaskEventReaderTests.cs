@@ -57,6 +57,32 @@ public sealed class TaskEventReaderTests
         return new TaskEventReader(() => mounted);
     }
 
+    // База, в которой с прошлого пустого чтения ничего не правили, не открывается: событие в
+    // очередь пишет только правка, а правку окно видит (свой коммит или поллер). Счет правок
+    // сдвинулся — база читается, и событие приходит.
+    [Fact]
+    public void A_database_without_new_edits_is_not_read_again()
+    {
+        AppSettings.AttachStore(new FakeSettingsDatabase());
+        using var db = new TempDatabase();
+        long version = 0;
+        IReadOnlyList<DatabaseManager> mounted = [db.Manager];
+        var reader = new TaskEventReader(() => mounted, _ => version);
+
+        Assert.Empty(reader.Read());   // знакомство: курсор на хвост
+        reader.Commit();
+        Assert.Empty(reader.Read());   // прочитано пусто — база «тихая»
+
+        Enqueue(db, CurrentUser.Key, CurrentUser.DisplayName, recordId: 7);
+        Assert.Empty(reader.Read());   // правки никто не видел — база не открывалась
+
+        version++;
+        var e = Assert.Single(reader.Read());
+        Assert.Equal(7, e.RecordId);
+        reader.Commit();
+        Assert.Empty(reader.Read());   // после событий база читается еще раз, до пустого ответа
+    }
+
     [Fact]
     public void First_acquaintance_seeds_the_cursor_and_replays_nothing()
     {

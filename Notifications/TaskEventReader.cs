@@ -18,16 +18,33 @@ namespace SmartBase.Notifications;
 /// только ЧИТАЮТ базы, намечая новые курсоры; единственный, кто пишет app.db, — это
 /// <see cref="Commit"/> с UI-потока. Состояние под локом: Dictionary из двух потоков
 /// портится молча.
+///
+/// <paramref name="dataVersion"/> — счет правок базы (свои коммиты и чужие правки, его ведет
+/// окно). База, в которой с прошлого пустого чтения ничего не правили, не открывается: событие в
+/// очередь пишет только правка. Без правок база все равно читается раз в <see cref="QuietLimit"/>.
 /// </summary>
-public sealed class TaskEventReader(Func<IReadOnlyList<DatabaseManager>> openedDbs) : ITaskEventSource
+public sealed class TaskEventReader(Func<IReadOnlyList<DatabaseManager>> openedDbs,
+                                    Func<DatabaseManager, long>? dataVersion = null) : ITaskEventSource
 {
     // Сколько событий берем с одной базы за проход: больше пользователю все равно покажут
     // сводкой, а хвост приедет следующим тиком.
     private const int BatchLimit = 200;
 
+    /// <summary>Самое долгое, сколько база без правок не читается.</summary>
+    public static readonly TimeSpan QuietLimit = TimeSpan.FromMinutes(5);
+
     private readonly Lock _lock = new();
     private Dictionary<int, long> _cursors = AppSettings.LoadTaskEventCursors();
     private Dictionary<int, long> _pending = [];
+    // Последнее пустое чтение базы: подключение, счет правок до чтения, курсор и время.
+    private readonly Dictionary<int, (DatabaseManager Db, long Version, long Cursor, long At)> _quiet = [];
+
+    private bool Quiet(DatabaseManager db, long version, long cursor)
+    {
+        lock (_lock)
+            return _quiet.TryGetValue(db.DbId, out var q) && ReferenceEquals(q.Db, db) && q.Version == version
+                   && q.Cursor == cursor && Environment.TickCount64 - q.At < (long)QuietLimit.TotalMilliseconds;
+    }
 
     public IReadOnlyList<TaskEvent> Read()
     {
@@ -48,9 +65,18 @@ public sealed class TaskEventReader(Func<IReadOnlyList<DatabaseManager>> openedD
                     continue;
                 }
 
+                var version = dataVersion?.Invoke(db);
+                if (version is { } seen && Quiet(db, seen, cursor)) continue;
+
                 var (rows, next) = db.Constructor.ReadTaskEventsAfterIsolated(
                     cursor, CurrentUser.Key, CurrentUser.DisplayName, BatchLimit);
                 pending[db.DbId] = next;
+                lock (_lock)
+                {
+                    if (version is { } read && rows.Count == 0 && next == cursor)
+                        _quiet[db.DbId] = (db, read, cursor, Environment.TickCount64);
+                    else _quiet.Remove(db.DbId);
+                }
 
                 foreach (var e in rows)
                 {

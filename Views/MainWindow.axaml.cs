@@ -138,7 +138,7 @@ public partial class MainWindow : Window
             PlatformNotifications.CreateBadge(() => TryGetPlatformHandle()?.Handle ?? nint.Zero),
             CollectDueEvents,
             AppSettings.SaveNotifyWatermark,
-            taskSource: new TaskEventReader(GrantedDbs));
+            taskSource: new TaskEventReader(GrantedDbs, DataVersion));
         // Клик по баннеру (может прийти из фонового потока библиотеки/делегата) → активировать
         // окно и показать запись с кнопкой «Принято». Маршалим в UI-поток.
         _notifications.RecordActivated += r => Dispatcher.UIThread.Post(() => OnNotificationClicked(r));
@@ -206,6 +206,7 @@ public partial class MainWindow : Window
         _changes.RemoteChanges += (dbId, rows) =>
         {
             if (_workspace.Get(dbId) is not { } db) return;
+            NoteDataChanged(db.Path);
             Action? update = null;
             if (rows.Any(c => c.TargetType == "user"))
                 update = db.Permissions.ReadRemoteUpdate(db.Constructor.MountedBaseId);
@@ -935,6 +936,7 @@ public partial class MainWindow : Window
         // Подсказка календаря о полях-датах — сразу, а не после паузы копилки: раздел, сменивший
         // поля, перечитывается сам, раньше, чем до него дойдет общее обновление.
         if (changes.Any(c => ChangeBus.IsStructural(c.TargetType))) _calendarView?.ForgetCalendarDates();
+        NoteDataChanged(dbPath);
         _localChanges.Add(dbPath, changes, ChangeBus.Now());
         Dispatcher.UIThread.Post(RestartLocalFlush, DispatcherPriority.Background);
     }
@@ -1098,16 +1100,32 @@ public partial class MainWindow : Window
     // TickBackground), поэтому читает КАЖДУЮ БД на свежем подключении
     // (GetCalendarRecordsByRangeIsolated), а не общий однопоточный контекст. GrantedDbs()
     // безопасен вне UI-потока: Workspace.Mounted отдает снимок под локом.
+    // Прочитанное по базе держит DueEventCache: база без правок перечитывается раз в 5 минут,
+    // а не на каждом проходе службы (раз в 30 с).
     private IReadOnlyList<Core.Models.CalendarRecord> CollectDueEvents(DateTime from, DateTime to)
     {
         var list = new List<Core.Models.CalendarRecord>();
-        foreach (var m in GrantedDbs())
+        var granted = GrantedDbs();
+        _dueEvents.Keep(granted);
+        foreach (var m in granted)
         {
-            try { list.AddRange(m.Constructor.GetCalendarRecordsByRangeIsolated(from, to, null)); }
+            try
+            {
+                list.AddRange(_dueEvents.Get(m, DataVersion(m), from, to,
+                    (f, t) => m.Constructor.GetCalendarRecordsByRangeIsolated(f, t, null)));
+            }
             catch { /* БД могла отвалиться на ходу — пропускаем, монитор переподключит */ }
         }
         return list;
     }
+
+    // Счет правок базы — свои коммиты (шина) и чужие правки (поллер); с любого потока. По нему
+    // служба уведомлений решает, перечитывать ли базу (DueEventCache, TaskEventReader).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _dataVersions =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly DueEventCache _dueEvents = new();
+    private void NoteDataChanged(string dbPath) => _dataVersions.AddOrUpdate(dbPath, 1, (_, v) => v + 1);
+    private long DataVersion(DatabaseManager db) => _dataVersions.GetValueOrDefault(db.Path);
 
     // Клик по уведомлению: вынести окно на передний план и показать запись с кнопкой «Принято».
     private void OnNotificationClicked(Core.Models.CalendarRecord record)
