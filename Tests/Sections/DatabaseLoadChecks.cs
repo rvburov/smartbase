@@ -86,6 +86,46 @@ internal static class DatabaseLoadChecks
                         if (used >= 100) Console.WriteLine($"thread={id} cpu_ms={used}");
                     }
                 }
+                // Чужие правки: «другой пользователь» раз в 3 с пишет строку журнала в общие базы
+                // (record — запись, field — структура), поллер видит ее как правку коллеги. Счет
+                // команд по файлам показывает, какие базы программа читает в ответ.
+                var sharedPaths = Enumerable.Range(0, 8).Where(i => i % 2 == 1)
+                    .Select(i => Path.Combine(dir.FullName, $"data{i}.db")).ToArray();
+                var showModule = typeof(MainWindow).GetMethod("ShowModule",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+                foreach (var (phase, targets, module, type) in new (string, string[], string?, string)[]
+                {
+                    ("remote1_record", [sharedPaths[0]], null, "record"),
+                    ("remote4_record", sharedPaths, null, "record"),
+                    ("remote4_field", sharedPaths, null, "field"),
+                    ("calendar_idle", [], "calendar", "record"),
+                    ("calendar_remote4", sharedPaths, null, "record"),
+                    ("tasks_idle", [], "tasks", "record"),
+                    ("tasks_remote4", sharedPaths, null, "record"),
+                })
+                {
+                    if (module is not null) showModule.Invoke(window, [module]);
+                    var before = CpuByThread();
+                    long next = 0;
+                    var writes = 0;
+                    while (clock.ElapsedMilliseconds < 22000)
+                    {
+                        if (targets.Length > 0 && clock.ElapsedMilliseconds >= next && clock.ElapsedMilliseconds < 19000)
+                        {
+                            foreach (var path in targets) RemoteWrite(path, type);
+                            writes += targets.Length;
+                            next += 3000;
+                        }
+                        Pump();
+                    }
+                    Console.WriteLine($"phase={phase} remote_writes={writes}");
+                    Report(phase);
+                    foreach (var (id, t) in CpuByThread())
+                    {
+                        var used = t - before.GetValueOrDefault(id);
+                        if (used >= 100) Console.WriteLine($"thread={id} cpu_ms={used}");
+                    }
+                }
                 if (ws.Mounted.Count != expected) throw new InvalidOperationException("Потеряно подключение.");
                 return 0;
             }
@@ -107,7 +147,13 @@ internal static class DatabaseLoadChecks
                 var now = process.TotalProcessorTime.TotalMilliseconds;
                 var allocated = GC.GetTotalAllocatedBytes();
                 Console.WriteLine(FormattableString.Invariant(
-                    $"{phase} wall_ms={elapsed:F0} cpu_ms={now - cpu:F0} cpu_core_pct={(now - cpu) * 100 / elapsed:F2} alloc_mib={(allocated - bytes) / 1048576.0:F1} rss_mib={process.WorkingSet64 / 1048576.0:F1} peak_mib={process.PeakWorkingSet64 / 1048576.0:F1} threads={process.Threads.Count} ef={Interlocked.Exchange(ref counter.Total, 0)} ui_ef={Interlocked.Exchange(ref counter.Ui, 0)} max_dispatch_ms={longest:F0}"));
+                    $"{phase} wall_ms={elapsed:F0} cpu_ms={now - cpu:F0} cpu_core_pct={(now - cpu) * 100 / elapsed:F2} alloc_mib={(allocated - bytes) / 1048576.0:F1} rss_mib={process.WorkingSet64 / 1048576.0:F1} peak_mib={process.PeakWorkingSet64 / 1048576.0:F1} threads={process.Threads.Count} ef={Interlocked.Exchange(ref counter.Total, 0)} ui_ef={Interlocked.Exchange(ref counter.Ui, 0)} ef_opens={Interlocked.Exchange(ref counter.Opens, 0)} max_dispatch_ms={longest:F0}"));
+                lock (counter.ByDb)
+                {
+                    Console.WriteLine("  per_db " + string.Join(" ", counter.ByDb.OrderBy(p => p.Key)
+                        .Select(p => $"{p.Key}={p.Value.Commands}/{p.Value.Opens}")));
+                    counter.ByDb.Clear();
+                }
                 longest = 0;
                 cpu = now;
                 bytes = allocated;
@@ -149,19 +195,51 @@ internal static class DatabaseLoadChecks
             db.Constructor.AddCollection(new DbCollection { Name = $"Коллекция {i}" });
     }
 
+    // Чужая правка — строка журнала с другим UserKey, мимо EF и шины своих изменений.
+    private static void RemoteWrite(string path, string targetType)
+    {
+        using var conn = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA busy_timeout=5000; INSERT INTO \"change_log\" (\"Ts\", \"UserKey\", \"UserName\", \"Action\", \"TargetType\", \"TargetName\", \"CollectionName\") " +
+                          "VALUES ($ts, 'bench-remote-user', 'Коллега', 'update', $type, 'Запись', 'Коллекция 0');";
+        cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.AddWithValue("$type", targetType);
+        cmd.ExecuteNonQuery();
+    }
+
     private sealed class CommandCounter : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
     {
         private readonly List<IDisposable> _listeners = [];
-        public int Total, Ui;
+        public int Total, Ui, Opens;
+        public readonly Dictionary<string, (int Commands, int Opens)> ByDb = [];
         public void OnNext(DiagnosticListener value)
         {
             if (value.Name == "Microsoft.EntityFrameworkCore")
-                _listeners.Add(value.Subscribe(this, name => name == RelationalEventId.CommandExecuting.Name));
+                _listeners.Add(value.Subscribe(this, name => name == RelationalEventId.CommandExecuting.Name
+                                                          || name == RelationalEventId.ConnectionOpening.Name));
         }
         public void OnNext(KeyValuePair<string, object?> value)
         {
+            if (value.Key == RelationalEventId.ConnectionOpening.Name)
+            {
+                Interlocked.Increment(ref Opens);
+                if (value.Value is ConnectionEventData c) Note(c.Connection.DataSource, open: true);
+                return;
+            }
             Interlocked.Increment(ref Total);
             if (Dispatcher.UIThread.CheckAccess()) Interlocked.Increment(ref Ui);
+            if (value.Value is CommandEventData e) Note(e.Command.Connection?.DataSource, open: false);
+        }
+        private void Note(string? source, bool open)
+        {
+            var key = string.IsNullOrEmpty(source) ? "?" : Path.GetFileName(source);
+            lock (ByDb)
+            {
+                var (commands, opens) = ByDb.GetValueOrDefault(key);
+                ByDb[key] = open ? (commands, opens + 1) : (commands + 1, opens);
+            }
         }
         public void OnError(Exception error) { }
         public void OnCompleted() { }
