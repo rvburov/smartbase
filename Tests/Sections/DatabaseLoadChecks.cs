@@ -94,6 +94,7 @@ internal static class DatabaseLoadChecks
                     .Select(i => Path.Combine(dir.FullName, $"data{i}.db")).ToArray();
                 var showModule = typeof(MainWindow).GetMethod("ShowModule",
                     System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+                var faults = 0;
                 foreach (var (phase, targets, module, type) in new (string, string[], string?, string)[]
                 {
                     ("remote1_record", [sharedPaths[0]], null, "record"),
@@ -120,14 +121,26 @@ internal static class DatabaseLoadChecks
                         Pump();
                     }
                     Console.WriteLine($"phase={phase} remote_writes={writes}");
-                    Report(phase);
+                    var byDb = Report(phase);
+                    // Чужая правка читает только свою базу: при разделе без данных этих баз (фазы без
+                    // module) остальные базы почти не читаются — допускаем обновление списка свойств-
+                    // связей по сроку (одна-две команды). До правки 23.12.2026 было 7–91 на базу.
+                    if (module is null && phase.StartsWith("remote", StringComparison.Ordinal))
+                    {
+                        var touched = targets.Select(Path.GetFileName).ToHashSet();
+                        var extra = byDb.Where(p => p.Key != "app.db" && !touched.Contains(p.Key) && p.Value > 2)
+                            .Select(p => $"{p.Key}={p.Value}").ToList();
+                        if (extra.Count > 0) faults++;
+                        Console.WriteLine(extra.Count == 0 ? $"{phase}_check ok"
+                            : $"{phase}_check НЕ ПРОШЛО: читались другие базы {string.Join(" ", extra)}");
+                    }
                     foreach (var (id, t) in CpuByThread())
                     {
                         var used = t - before.GetValueOrDefault(id);
                         if (used >= 100) Console.WriteLine($"thread={id} cpu_ms={used}");
                     }
                 }
-                var faults = MinimizedPhase(sharedPaths);
+                faults += MinimizedPhase(sharedPaths);
                 if (ws.Mounted.Count != expected) throw new InvalidOperationException("Потеряно подключение.");
                 return faults;
             }
@@ -191,8 +204,10 @@ internal static class DatabaseLoadChecks
                 Thread.Sleep(16);
             }
 
-            void Report(string phase)
+            // Отдает число команд по файлам за фазу.
+            Dictionary<string, int> Report(string phase)
             {
+                Dictionary<string, int> snapshot;
                 process.Refresh();
                 var elapsed = clock.Elapsed.TotalMilliseconds;
                 var now = process.TotalProcessorTime.TotalMilliseconds;
@@ -203,12 +218,15 @@ internal static class DatabaseLoadChecks
                 {
                     Console.WriteLine("  per_db " + string.Join(" ", counter.ByDb.OrderBy(p => p.Key)
                         .Select(p => $"{p.Key}={p.Value.Commands}/{p.Value.Opens}")));
+                    var commands = counter.ByDb.ToDictionary(p => p.Key, p => p.Value.Commands);
                     counter.ByDb.Clear();
+                    snapshot = commands;
                 }
                 longest = 0;
                 cpu = now;
                 bytes = allocated;
                 clock.Restart();
+                return snapshot;
             }
         }
         finally
