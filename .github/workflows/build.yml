@@ -372,6 +372,9 @@ jobs:
       - name: Светлая и темная тема, смена на лету
         run: dotnet run --project Tests/Sections --configuration Release --no-build -- --only theme
 
+      - name: Полоса заголовка и поиск по данным
+        run: dotnet run --project Tests/Sections --configuration Release --no-build -- --only titlebar
+
       - name: Фильтр баз в разделах
         run: dotnet run --project Tests/Sections --configuration Release --no-build -- --only sidebarfilter
 

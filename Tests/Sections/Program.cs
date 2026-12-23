@@ -33,6 +33,8 @@
 //   --only sidebarfilter — самостоятельная проверка фильтра баз календаря и задач на малых БД.
 //   --only theme — самостоятельная проверка смены темы на лету: кадры экранов против окна,
 //   открытого уже в нужной теме.
+//   --only titlebar [--frames] — самостоятельная проверка полосы заголовка и поиска по данным:
+//   раскладка для Windows и macOS, тема и масштаб с полосы, поиск и переход к найденному.
 
 using System.Diagnostics;
 using System.Reflection;
@@ -76,6 +78,7 @@ if (only == "sidebarfilter") return SidebarFilterChecks.Run();
 if (only == "dbload") return DatabaseLoadChecks.Run(args.Contains("--test-pg"));
 if (only == "mainwindow") return RemovedLibraryMainWindowChecks.Run();
 if (only == "theme") return ThemeSwitchChecks.Run();
+if (only == "titlebar") return TitleBarChecks.Run();
 
 
 // Настоящий старт App (сплэш, фоновая подготовка, окно) без экрана — --only app. Папку данных

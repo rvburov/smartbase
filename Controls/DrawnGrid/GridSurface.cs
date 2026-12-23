@@ -225,6 +225,10 @@ public sealed class GridSurface : Control, IEditorSurface
     /// <c>BrushAccentLight</c>, заголовок не красится — как у нынешней таблицы.</summary>
     public Func<string, bool> IsColumnSelected { get; set; } = _ => false;
 
+    /// <summary>Колонка свойства, найденного поиском по данным: заголовок недолго подсвечен
+    /// (<c>BrushHighlight</c> с оранжевой рамкой), чтобы найденное было видно после перехода.</summary>
+    public Func<string, bool> IsColumnFound { get; set; } = _ => false;
+
     /// <summary>Поставить рамку выделения ячеек: строки [top, bottom] среза, колонки — ключи крайних
     /// ВИДИМЫХ колонок диапазона (в порядке показа). Тонировка — когда ячеек больше одной
     /// (<paramref name="tinted"/>): скрытые колонки внутри диапазона в счет не идут, это знает фасад.</summary>
@@ -1184,8 +1188,13 @@ public sealed class GridSurface : Control, IEditorSurface
             return;
         }
 
-        // Наведение на заголовок — как Border.colHeader:pointerover.
-        if (HeaderHoverFill && _hover.Kind is GridHitKind.Header or GridHitKind.HeaderFilter && _hover.Column == c)
+        // Наведение на заголовок — как Border.colHeader:pointerover. Найденное поиском — поверх.
+        if (IsColumnFound(def.Key))
+        {
+            ctx.FillRectangle(_s.Found, inner);
+            ctx.DrawRectangle(null, new Pen(_s.FoundLine, t), inner.Deflate(t / 2));
+        }
+        else if (HeaderHoverFill && _hover.Kind is GridHitKind.Header or GridHitKind.HeaderFilter && _hover.Column == c)
             ctx.FillRectangle(_s.HoverStrong, inner);
 
         // [иконка типа][название][кнопка фильтра] в отступах CellPad — как MakeTextHeader.

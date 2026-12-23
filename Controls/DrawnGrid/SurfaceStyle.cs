@@ -63,6 +63,8 @@ internal sealed class SurfaceStyle
     public IBrush Field       { get; private set; } = Brushes.White;
     public IBrush ControlLine { get; private set; } = Brushes.LightGray;    // рамка карточки-поля
     public IBrush Red         { get; private set; } = Brushes.Red;
+    public IBrush Found       { get; private set; } = Brushes.LightYellow;  // BrushHighlight — найденное поиском
+    public IBrush FoundLine   { get; private set; } = Brushes.Orange;       // BrushOrange — его рамка
     public IBrush Green       { get; private set; } = Brushes.Green;
     public IBrush SeparatorBrush { get; private set; } = Brushes.LightGray;
 
@@ -132,6 +134,8 @@ internal sealed class SurfaceStyle
         s.Field       = s.Brush("BrushField",         s.Bg);
         s.ControlLine = s.Brush("BrushControlLine",   Brushes.LightGray);
         s.Red         = s.Brush("BrushRed",           Brushes.Red);
+        s.Found       = s.Brush("BrushHighlight",     Brushes.LightYellow);
+        s.FoundLine   = s.Brush("BrushOrange",        Brushes.Orange);
         s.Green       = s.Brush("BrushGreen",         Brushes.Green);
         s.SeparatorBrush       = s.Brush("BrushSeparator", Brushes.LightGray);
         s.ChoiceBg             = s.Field;

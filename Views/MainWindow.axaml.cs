@@ -1097,6 +1097,8 @@ public partial class MainWindow : Window
                 : "Фоновый режим включен в настройках, но значок в трее недоступен — закрытие окна завершит программу");
 
         InitGlobalShortcuts();
+        InitTitleBar();
+        InitDataSearch();
     }
 
     /// <summary>
@@ -1124,6 +1126,8 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
+            // Поиск по данным открывается отовсюду, в том числе из поля ввода; открытый — получает фокус.
+            if (ShortcutSettings.Matches("app.dataSearch", e)) { OpenDataSearch(); e.Handled = true; return; }
 
             // Дальше — действия дерева коллекций: в том разделе, чье дерево сейчас на экране,
             // и не поверх поля ввода.

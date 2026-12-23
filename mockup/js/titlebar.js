@@ -6,19 +6,18 @@ import { buildIndex, runSearch, suggest, snippet, highlights, kinds, refinements
 
 // Полоса заголовка главного окна. Клиентская область продлена на место системного заголовка
 // (ExtendClientAreaToDecorationsHint): кнопки окна рисует система поверх полосы — справа в Windows,
-// слева в macOS, полоса оставляет им место. В программе полосы пока нет: вид согласуется в макете,
-// затем переносится в Views/MainWindow.axaml. Стили — styles/components/titlebar.css.
+// слева в macOS, полоса оставляет им место. В программе — Controls/Components/AppTitleBar.axaml и
+// DataSearchPanel.axaml в Views/MainWindow.axaml. Стили — styles/components/titlebar.css.
 
 const isMac = () => document.documentElement.dataset.os === 'mac';
+// Подписи клавиш — как у программы (ShortcutGesture.Display): на Mac «Ctrl» читается как «Cmd».
 const keys = {
-  search: () => isMac() ? '⌘⇧F' : 'Ctrl+Shift+F',
-  zoomIn: () => isMac() ? '⌘+' : 'Ctrl++',
-  zoomOut: () => isMac() ? '⌘−' : 'Ctrl+−',
-  zoomReset: () => isMac() ? '⌘⇧0' : 'Ctrl+Shift+0',
+  search: () => isMac() ? 'Cmd+Shift+F' : 'Ctrl+Shift+F',
+  zoomIn: () => isMac() ? 'Cmd++' : 'Ctrl++',
+  zoomOut: () => isMac() ? 'Cmd+-' : 'Ctrl+-',
+  zoomReset: () => isMac() ? 'Cmd+Shift+0' : 'Ctrl+Shift+0',
 };
 const percent = value => value + '\u00a0%';
-// Луны в наборе значков программы нет: геометрия новая, при переносе — ресурс IconMoon.
-const moon = size => `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-icon-proposed="IconMoon"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
 const dark = () => document.documentElement.dataset.theme === 'dark';
 
 // Значок программы — Assets/Branding/icon.ico: кадры 16 и 32, браузер берет нужный по плотности
@@ -75,7 +74,8 @@ function labels(bar = document.querySelector('#prototype-root .sb-titlebar')) {
   reset.title = `Вернуть 100 % (${keys.zoomReset()})`;
   reset.setAttribute('aria-label', `Масштаб ${percent(value)}, вернуть 100 %`);
   const theme = bar.querySelector('[data-titlebar="theme"]');
-  if (!theme.querySelector(dark() ? '[data-icon-proposed="IconMoon"]' : '[data-icon-resource="IconSun"]')) theme.innerHTML = dark() ? moon(16) : icon('IconSun', 16);
+  const themeIcon = dark() ? 'IconMoon' : 'IconSun';
+  if (!theme.querySelector(`[data-icon-resource="${themeIcon}"]`)) theme.innerHTML = icon(themeIcon, 16);
   theme.setAttribute('aria-checked', String(dark()));
   theme.title = dark() ? 'Включить светлую тему' : 'Включить темную тему';
 }

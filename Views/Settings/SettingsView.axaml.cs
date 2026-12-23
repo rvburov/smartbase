@@ -102,6 +102,21 @@ public partial class SettingsView : UserControl
         // Слайдер масштаба отражает текущий уровень в процентах (стандарт = 100, диапазон 70…130).
         ScaleSlider.Value = Scaling.Current * 100;
 
+        // Тему и масштаб меняют и полоса заголовка, и клавиши: открытые настройки показывают
+        // действующие значения. Повторный выбор того же значения ничего не применяет.
+        AttachedToVisualTree += (_, _) =>
+        {
+            AppTheme.Changed     += SyncThemeCombo;
+            Scaling.ScaleChanged += SyncScaleSlider;
+            SyncThemeCombo();
+            SyncScaleSlider(Scaling.Current);
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            AppTheme.Changed     -= SyncThemeCombo;
+            Scaling.ScaleChanged -= SyncScaleSlider;
+        };
+
         // Применение — только после отпускания ползунка. Tunnel-обработчики видят
         // нажатие/отпускание даже когда Thumb/трек помечают событие обработанным;
         // Thumb.DragCompleted (всплывает) страхует отпускание вне окна/потерю захвата.
@@ -935,6 +950,18 @@ public partial class SettingsView : UserControl
         }
         Scaling.SetScale(Math.Round(e.NewValue) / 100.0);
         UpdateScaleBadge();
+    }
+
+    private void SyncThemeCombo()
+    {
+        var index = AppTheme.IsDark ? 1 : 0;
+        if (ThemeCombo.SelectedIndex != index) ThemeCombo.SelectedIndex = index;
+    }
+
+    private void SyncScaleSlider(double scale)
+    {
+        if (_scaleDragging || Math.Abs(ScaleSlider.Value - scale * 100) < 0.5) return;
+        ScaleSlider.Value = scale * 100;
     }
 
     // Отпускание ползунка (или клика по треку): применяем итоговое значение.

@@ -1,0 +1,269 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using SmartBase.Utils;
+
+namespace SmartBase.Controls.Components;
+
+/// <summary>Чьи кнопки окна стоят на полосе заголовка.</summary>
+public enum TitleBarChrome
+{
+    /// <summary>Клиентская область не продлена (Linux, стенды): заголовок рисует система, у
+    /// полосы нет ни значка с названием, ни места под кнопки, окно ею не двигают.</summary>
+    None,
+    /// <summary>Windows: три кнопки окна справа, их рисует Avalonia поверх полосы.</summary>
+    Windows,
+    /// <summary>macOS: светофор слева, его рисует система.</summary>
+    Mac,
+}
+
+/// <summary>
+/// Полоса заголовка главного окна (вместо системного заголовка, ExtendClientAreaToDecorationsHint):
+/// значок и название программы, поле поиска по данным по центру окна, справа тема и масштаб
+/// интерфейса. Пустое место полосы двигает окно, двойной щелчок разворачивает его. Полоса не
+/// масштабируется вместе с интерфейсом, как и системный заголовок. Вид — в макете
+/// (mockup/js/titlebar.js), подробно — docs/developer/features/data-search.md.
+/// </summary>
+public partial class AppTitleBar : UserControl
+{
+    // Место под кнопки окна Windows, пока их ширина не измерена: 3 × 45 и два зазора по 2.
+    public const double DefaultCaptionButtonsWidth = 139;
+    // Отступ значка от края окна; в macOS — после светофора.
+    private const double StartInset    = 12;
+    private const double MacStartInset = 80;
+    private const double EndInset      = 8;
+
+    private TitleBarChrome _chrome;
+    private double _captionButtonsWidth = DefaultCaptionButtonsWidth;
+    private double _iconScaling;
+
+    /// <summary>Нажали на поле поиска.</summary>
+    public event EventHandler? SearchRequested;
+
+    public AppTitleBar()
+    {
+        InitializeComponent();
+        PointerPressed += OnBarPressed;
+        ApplyChrome();
+    }
+
+    /// <summary>Чьи кнопки окна на полосе: от этого место под них, значок с названием и
+    /// перетаскивание окна.</summary>
+    public TitleBarChrome Chrome
+    {
+        get => _chrome;
+        set
+        {
+            if (_chrome == value) return;
+            _chrome = value;
+            ApplyChrome();
+        }
+    }
+
+    /// <summary>Ширина кнопок окна Windows (измеряется на открытом окне).</summary>
+    public double CaptionButtonsWidth
+    {
+        get => _captionButtonsWidth;
+        set
+        {
+            if (Math.Abs(_captionButtonsWidth - value) < 0.5 || value <= 0) return;
+            _captionButtonsWidth = value;
+            ApplyChrome();
+        }
+    }
+
+    /// <summary>Открыта ли панель поиска: она ложится на поле поиска, и поле на это время прячется.</summary>
+    public void SetSearchOpen(bool open) => SearchTrigger.Opacity = open ? 0 : 1;
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        AppTheme.Changed         += UpdateLabels;
+        Scaling.ScaleChanged     += OnScaleChanged;
+        ShortcutSettings.Changed += UpdateLabels;
+        if (TopLevel.GetTopLevel(this) is { } top) top.ScalingChanged += OnScalingChanged;
+        UpdateIcon();
+        UpdateLabels();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        AppTheme.Changed         -= UpdateLabels;
+        Scaling.ScaleChanged     -= OnScaleChanged;
+        ShortcutSettings.Changed -= UpdateLabels;
+        if (TopLevel.GetTopLevel(this) is { } top) top.ScalingChanged -= OnScalingChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnScaleChanged(double _) => UpdateLabels();
+    private void OnScalingChanged(object? sender, EventArgs e) => UpdateIcon();
+
+    private void ApplyChrome()
+    {
+        // Значок и название — только когда системного заголовка нет: иначе их показывает система.
+        StartPart.IsVisible = _chrome != TitleBarChrome.None;
+        StartPart.Margin = new Thickness(_chrome == TitleBarChrome.Mac ? MacStartInset : StartInset, 0, 0, 0);
+        EndPart.Margin = new Thickness(0, 0, EndInset + (_chrome == TitleBarChrome.Windows ? _captionButtonsWidth : 0), 0);
+    }
+
+    // Подписи и состояние кнопок: тема, масштаб, клавиши (их можно переназначить в настройках).
+    private void UpdateLabels()
+    {
+        static string Keys(string id) => ShortcutSettings.PrimaryGesture(id)?.Display() is { Length: > 0 } keys ? $" ({keys})" : "";
+
+        var search = ShortcutSettings.PrimaryGesture("app.dataSearch")?.Display() ?? "";
+        SearchKeys.Text = search;
+        SearchKeys.IsVisible = search.Length > 0;
+        ToolTip.SetTip(SearchTrigger, "Поиск по данным" + Keys("app.dataSearch"));
+
+        var dark = AppTheme.IsDark;
+        if (this.TryFindResource(dark ? "IconMoon" : "IconSun", out var icon) && icon is Geometry geometry) ThemeIcon.Data = geometry;
+        ToolTip.SetTip(ThemeButton, dark ? "Включить светлую тему" : "Включить темную тему");
+
+        var scale = Scaling.Current;
+        ZoomValue.Text = $"{Math.Round(scale * 100)}\u00a0%";
+        ZoomOutButton.IsEnabled = scale > AppSettings.ScaleMin + 0.001;
+        ZoomInButton.IsEnabled  = scale < AppSettings.ScaleMax - 0.001;
+        ToolTip.SetTip(ZoomOutButton,   "Уменьшить масштаб" + Keys("app.zoomOut"));
+        ToolTip.SetTip(ZoomInButton,    "Увеличить масштаб" + Keys("app.zoomIn"));
+        ToolTip.SetTip(ZoomValueButton, "Вернуть 100\u00a0%" + Keys("app.zoomReset"));
+    }
+
+    // Значок программы — кадр Assets/Branding/icon.ico по плотности экрана: 16 точек на обычном,
+    // 32 — на плотном, как у системного заголовка. Кадры в файле — PNG.
+    private void UpdateIcon()
+    {
+        var scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+        if (AppIcon.Source is not null && Math.Abs(scaling - _iconScaling) < 0.01) return;
+        _iconScaling = scaling;
+        AppIcon.Source = IconFrame((int)Math.Ceiling(16 * scaling));
+    }
+
+    private static Bitmap? IconFrame(int size)
+    {
+        try
+        {
+            using var stream = AssetLoader.Open(new Uri("avares://SmartBase/Assets/Branding/icon.ico"));
+            using var memory = new MemoryStream();
+            stream.CopyTo(memory);
+            var data  = memory.ToArray();
+            var count = BitConverter.ToUInt16(data, 4);
+            (int Size, int Offset, int Length)? best = null;
+            for (var i = 0; i < count; i++)
+            {
+                var entry  = 6 + 16 * i;
+                var width  = data[entry] == 0 ? 256 : data[entry];
+                var length = BitConverter.ToInt32(data, entry + 8);
+                var offset = BitConverter.ToInt32(data, entry + 12);
+                // Нужный кадр — наименьший не меньше нужного, иначе самый крупный.
+                if (best is not { } b || width >= size && (b.Size < size || width < b.Size) || b.Size < size && width > b.Size)
+                    best = (width, offset, length);
+            }
+            if (best is not { } frame) return null;
+            using var image = new MemoryStream(data, frame.Offset, frame.Length);
+            return new Bitmap(image);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    // ── Действия ─────────────────────────────────────────────────────────────
+
+    private void OnSearchClick(object? sender, RoutedEventArgs e) => SearchRequested?.Invoke(this, EventArgs.Empty);
+    private void OnThemeClick(object? sender, RoutedEventArgs e)  => AppTheme.Set(!AppTheme.IsDark);
+    private void OnZoomOutClick(object? sender, RoutedEventArgs e) => Scaling.ZoomOut();
+    private void OnZoomInClick(object? sender, RoutedEventArgs e)  => Scaling.ZoomIn();
+    private void OnZoomResetClick(object? sender, RoutedEventArgs e) => Scaling.SetScale(AppSettings.ScaleDefault);
+
+    // Пустое место полосы — как системный заголовок: тянут — окно едет, двойной щелчок —
+    // развернуть или вернуть. Кнопки нажатие забирают себе и сюда его не пускают.
+    private void OnBarPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_chrome == TitleBarChrome.None || TopLevel.GetTopLevel(this) is not Window window) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        if (e.ClickCount == 2)
+        {
+            if (window.CanResize)
+                window.WindowState = window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            return;
+        }
+        window.BeginMoveDrag(e);
+    }
+}
+
+/// <summary>
+/// Раскладка полосы заголовка в три части: середина (поле поиска) всегда по центру окна, края
+/// одной ширины — по более широкому из них. Ширина середины — от <see cref="MinCenterWidth"/> до
+/// <see cref="MaxCenterWidth"/>; если окно так узко, что середина по центру не помещается, она
+/// встает в свободное место между краями.
+/// </summary>
+public sealed class TitleBarLayout : Panel
+{
+    public static readonly StyledProperty<double> MinCenterWidthProperty =
+        AvaloniaProperty.Register<TitleBarLayout, double>(nameof(MinCenterWidth), 160);
+
+    public static readonly StyledProperty<double> MaxCenterWidthProperty =
+        AvaloniaProperty.Register<TitleBarLayout, double>(nameof(MaxCenterWidth), 440);
+
+    static TitleBarLayout() => AffectsMeasure<TitleBarLayout>(MinCenterWidthProperty, MaxCenterWidthProperty);
+
+    public double MinCenterWidth
+    {
+        get => GetValue(MinCenterWidthProperty);
+        set => SetValue(MinCenterWidthProperty, value);
+    }
+
+    public double MaxCenterWidth
+    {
+        get => GetValue(MaxCenterWidthProperty);
+        set => SetValue(MaxCenterWidthProperty, value);
+    }
+
+    private (Control? Start, Control? Center, Control? End) Parts() =>
+        (Children.Count > 0 ? Children[0] : null, Children.Count > 1 ? Children[1] : null, Children.Count > 2 ? Children[2] : null);
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        var (start, center, end) = Parts();
+        var free = new Size(double.PositiveInfinity, availableSize.Height);
+        start?.Measure(free);
+        end?.Measure(free);
+        var startW = start is { IsVisible: true } ? start.DesiredSize.Width : 0;
+        var endW   = end   is { IsVisible: true } ? end.DesiredSize.Width   : 0;
+        var width  = double.IsInfinity(availableSize.Width) ? startW + endW + MaxCenterWidth : availableSize.Width;
+        var (_, centerW) = CenterSlot(width, startW, endW);
+        center?.Measure(new Size(centerW, availableSize.Height));
+        var height = Math.Max(Math.Max(start?.DesiredSize.Height ?? 0, end?.DesiredSize.Height ?? 0), center?.DesiredSize.Height ?? 0);
+        return new Size(width, double.IsInfinity(availableSize.Height) ? height : availableSize.Height);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        var (start, center, end) = Parts();
+        var startW = start is { IsVisible: true } ? start.DesiredSize.Width : 0;
+        var endW   = end   is { IsVisible: true } ? end.DesiredSize.Width   : 0;
+        var (x, centerW) = CenterSlot(finalSize.Width, startW, endW);
+        var h = finalSize.Height;
+        start?.Arrange(new Rect(0, 0, Math.Max(0, Math.Min(startW, x)), h));
+        center?.Arrange(new Rect(x, 0, centerW, h));
+        end?.Arrange(new Rect(Math.Max(0, finalSize.Width - endW), 0, endW, h));
+        return finalSize;
+    }
+
+    private (double X, double Width) CenterSlot(double width, double startW, double endW)
+    {
+        var side = Math.Max(startW, endW);
+        var symmetric = Math.Min(MaxCenterWidth, width - 2 * side);
+        if (symmetric >= MinCenterWidth) return ((width - symmetric) / 2, symmetric);
+        var free = Math.Max(0, width - startW - endW);
+        var w = Math.Min(MaxCenterWidth, free);
+        return (startW + (free - w) / 2, w);
+    }
+}

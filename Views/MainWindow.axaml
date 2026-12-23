@@ -6,14 +6,43 @@
         x:Class="SmartBase.Views.MainWindow"
         Classes="main"
         Title="SmartBase"
-        Width="1331" Height="813"
-        Background="{StaticResource BrushBg}"
+        Width="1331" Height="845"
+        Background="{StaticResource BrushPaneBed}"
         WindowStartupLocation="CenterScreen"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="PreferSystemChrome"
+        ExtendClientAreaTitleBarHeightHint="32"
         b:LineMetrics.FollowsAppZoom="True">
+
+    <!-- Кнопки окна Windows рисует Avalonia (PreferSystemChrome: системные кнопки Windows
+         не умеют лежать поверх содержимого) — красим их под полосу заголовка: высота полосы,
+         знак — цветом текста, наведение — подложкой наведения. «Закрыть» остается красной.
+         В macOS светофор системный, эти стили его не касаются. -->
+    <Window.Resources>
+        <StaticResource x:Key="CaptionButtonBackground" ResourceKey="BrushHover" />
+        <StaticResource x:Key="CaptionButtonBorderBrush" ResourceKey="BrushHover" />
+    </Window.Resources>
+    <Window.Styles>
+        <Style Selector="TitleBar">
+            <Setter Property="Foreground" Value="{StaticResource BrushPrimaryText}" />
+        </Style>
+        <Style Selector="CaptionButtons">
+            <Setter Property="MaxHeight" Value="40" />
+        </Style>
+        <!-- Высота кнопок — по высоте полосы кнопок, которую задает окно (32, у развернутого — видимая часть). -->
+        <Style Selector="CaptionButtons /template/ Button">
+            <Setter Property="Height" Value="NaN" />
+        </Style>
+    </Window.Styles>
+
+    <!-- Полоса заголовка (вне масштаба интерфейса, как системный заголовок), под ней — прежняя
+         клиентская область. Панель поиска по данным ложится поверх обеих. -->
+    <Grid x:Name="WindowRoot" RowDefinitions="Auto,*">
+    <comp:AppTitleBar x:Name="AppBar" />
 
     <!-- Хост масштабирования: LayoutTransform на корне → весь интерфейс перекомпоновывается
          в логических пикселях и заполняет окно (см. Utils/Scaling + MainWindow.ApplyScale). -->
-    <LayoutTransformControl x:Name="ScaleHost">
+    <LayoutTransformControl x:Name="ScaleHost" Grid.Row="1">
     <!-- Три панели на подложке: навигация (разделы и сайдбар), рабочая область, запись.
          Между ними и по краям окна — зазор 6, в зазорах ручки ширины. Линия под шапкой (56)
          у каждой панели своя: сплошная полоса пересекала бы зазоры. -->
@@ -124,5 +153,8 @@
 
     </Grid>
     </LayoutTransformControl>
+
+    <comp:DataSearchPanel x:Name="DataSearch" Grid.RowSpan="2" />
+    </Grid>
 
 </Window>

@@ -554,6 +554,7 @@ public partial class TableView : UserControl
             RecordsGrid.Load(repository, collectionId, snap, _colDefs, keepOffsets: sameCollection,
                              CopyFilters(), _sortKey, _sortAsc);
             _lastLoadedCollectionId = collectionId;
+            TryFlashFoundColumn();
         }
         finally
         {
@@ -1343,6 +1344,31 @@ public partial class TableView : UserControl
         var prospective = text[..start] + e.Text + text[end..];
 
         if (!CellTyping.IsPartialNumber(prospective)) e.Handled = true;
+    }
+
+    // ── Свойство, найденное поиском по данным ──────────────────────────────────
+
+    // Коллекция открывается в фоне: подсветка ждет ее колонок, но недолго — открытая видом
+    // «Список» коллекция не должна подсветить колонку, когда таблицу покажут через минуту.
+    private (ConstructorRepository Repository, int CollectionId, string Key, DateTime Until)? _foundColumn;
+
+    /// <summary>Подсветить заголовок колонки свойства, найденного поиском по данным, когда эта
+    /// коллекция откроется (или сразу, если открыта).</summary>
+    public void FlashColumnWhenOpen(ConstructorRepository repository, int collectionId, int fieldId)
+    {
+        _foundColumn = (repository, collectionId, fieldId.ToString(), DateTime.UtcNow.AddSeconds(5));
+        TryFlashFoundColumn();
+    }
+
+    private void TryFlashFoundColumn()
+    {
+        if (_foundColumn is not { } found) return;
+        if (DateTime.UtcNow > found.Until) { _foundColumn = null; return; }
+        if (!ReferenceEquals(found.Repository, _repository) || found.CollectionId != _collectionId
+            || !_colDefs.Exists(d => d.Key == found.Key)) return;
+        _foundColumn = null;
+        // После раскладки: только что открытая таблица еще не знает ширины окна.
+        Dispatcher.UIThread.Post(() => RecordsGrid.FlashColumn(found.Key), DispatcherPriority.Background);
     }
 
     // ── Выделение колонок голубой заливкой (одиночное и Shift-диапазон) ────────

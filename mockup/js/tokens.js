@@ -2344,6 +2344,12 @@ export const tokens = {
     {
       "source": "Views/MainWindow.axaml",
       "property": "Margin",
+      "value": "6",
+      "cssValue": "6px"
+    },
+    {
+      "source": "Views/MainWindow.axaml",
+      "property": "Margin",
       "value": "0,56,0,0",
       "cssValue": "56px 0px 0px 0px"
     },
@@ -2414,7 +2420,7 @@ export const tokens = {
     "Assets/Styles/Typography.axaml": "5d4ef55a95556fb813b8236480d68bcdfea8466e88bbd8bc375bb14a83b3f961",
     "Assets/Styles/Controls.axaml": "f85e0a65c3661acb58bf83c85f02ff17ca1fd3ee2dcb1f8b1199b323ad8a71fc",
     "Assets/Styles/WindowMetrics.axaml": "d60ab555982f3cb9334a29f9b0afdfd92c5b1995bfaffa0b74588ac32e896067",
-    "Assets/Styles/Icons.axaml": "dedff6e212a40abfcb9fc1542dd21e91ca7a6b92e29a876cc82e0188ff35ec08",
+    "Assets/Styles/Icons.axaml": "df07a28b9089fa45b5b946572fe9d73dbef650d4dcb45e9a0bd94b34009b7d3b",
     "Assets/Styles/SettingRows.axaml": "13fca1d00a579d635938162ee629d826551887fb32cb0bd3b9597289de405c36",
     "Assets/Styles/ComboBoxTheme.axaml": "a4555825fb204fceb157bfab16eae521ad309cdf897ea89db61b115d39393f1d",
     "Assets/Styles/ZoomPopupThemes.axaml": "ce380070dd568d723ffd36f6499d85228755c6f5c16845590e37571a3e0045d5",
@@ -2426,7 +2432,7 @@ export const tokens = {
     "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
     "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
     "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
-    "Views/MainWindow.axaml": "1f204f893bd5eb642e113366bb9bd0d2bb6132ad78b94bc36ee09ce33d036d89"
+    "Views/MainWindow.axaml": "b34137301aae3527f11496f0f3bbeb3b0a41e4b62031688f547605a3304859f1"
   },
   "metadata": {
     "schemaVersion": 3,
@@ -2434,6 +2440,6 @@ export const tokens = {
     "generator": "mockup/scripts/sync-tokens.py",
     "generatorSha256": "590ccac4a8ba26056afbf00c6d34923b763e4259e50808ebbe05d98325442881",
     "tokensSha256": "9675f2a0ae52b724add885e3f57b0c1e79e4b8897079b39d512bf271d20d78e7",
-    "sourceDigest": "a32c455d31f6daf6a1fba20b42aebf5203837c56b2cd4fe5ad4a99c6c92d3c0c"
+    "sourceDigest": "ba77b6f6b6277434d5d5fdbe7b28d73c198fa3df2bce9d942670a6b618c06c93"
   }
 };

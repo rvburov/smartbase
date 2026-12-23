@@ -29,6 +29,10 @@ echo "== Светлая и темная тема: смена на лету =="
 dotnet run --project Tests/Sections -f net10.0 -- --only theme
 
 echo
+echo "== Полоса заголовка и поиск по данным =="
+dotnet run --project Tests/Sections -f net10.0 -- --only titlebar
+
+echo
 echo "== Фильтр баз в календаре и задачах =="
 dotnet run --project Tests/Sections -f net10.0 -- --only sidebarfilter
 

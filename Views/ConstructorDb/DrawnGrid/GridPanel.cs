@@ -207,6 +207,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
 
         Surface.IsRecordSelected = rid => _selectedRecordSet.Contains(rid);
         Surface.IsColumnSelected = key => _selectedColumns.Contains(key);
+        Surface.IsColumnFound    = key => key == _foundColumn;
         // Воронка горит и от условий по цвету: их ключи ведут к своей колонке (ColorQuery.ColumnOf).
         Surface.IsColumnFiltered = key => _filters.Keys.Any(k => ColorQuery.ColumnOf(k) == key)
                                        || _sortKey is { } sort && ColorQuery.ColumnOf(sort) == key;
@@ -430,6 +431,30 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         var viewW = Surface.ViewportWidth;
         if (left < Surface.OffsetX) Surface.OffsetX = left;
         else if (right > Surface.OffsetX + viewW) Surface.OffsetX = right - viewW;
+    }
+
+    private string? _foundColumn;
+    private IDisposable? _foundTimer;
+
+    /// <summary>Показать колонку, найденную поиском по данным: прокрутить ее к середине окна, если
+    /// она за краем, и подсветить заголовок на 1,8 с.</summary>
+    public void FlashColumn(string columnKey)
+    {
+        var c = Surface.Columns.IndexOf(columnKey);
+        if (c < 0) return;
+        var left  = Surface.Columns.Left(c);
+        var right = Surface.Columns.Right(c);
+        var viewW = Surface.ViewportWidth;
+        if (left < Surface.OffsetX || right > Surface.OffsetX + viewW)
+            Surface.OffsetX = Math.Max(0, left - Math.Max(0, (viewW - (right - left)) / 2));
+        _foundColumn = columnKey;
+        Surface.InvalidateVisual();
+        _foundTimer?.Dispose();
+        _foundTimer = Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+        {
+            _foundColumn = null;
+            Surface.InvalidateVisual();
+        }, TimeSpan.FromSeconds(1.8));
     }
 
     /// <summary>Сдвинуть прокрутку на (dx, dy) пикселей — автопрокрутка при протягивании у края.</summary>

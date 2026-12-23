@@ -215,6 +215,7 @@ public partial class RecordPageView : UserControl
         PropertiesHost.CardPressed           += (_, e) => OnCardPressed(e);
         PropertiesHost.NameColumnResizeEnded += (_, w) => OnNameColumnResized(w);
         PropertiesHost.Surface.IsSelected     = IsCardSelected;
+        PropertiesHost.Surface.IsFound        = index => _foundField is int fid && _cardIndexByField.GetValueOrDefault(fid, -1) == index;
         PropertiesHost.NameColumnWidth        = _nameColWidth;
 
         FooterBar.PreviewToggled += (_, _) => UpdatePreviewVisibility();
@@ -733,6 +734,7 @@ public partial class RecordPageView : UserControl
         if (_titleTarget is not null) _titleTarget.Index = _titleIndex;
         foreach (var (fid, target) in _fieldTargets) target.Index = _cardIndexByField.GetValueOrDefault(fid, -1);
         PropertiesHost.SetCards(cards);
+        TryFlashFound();
     }
 
     private bool IsEmptyProperty(PropertyRowVm row)
@@ -1011,6 +1013,37 @@ public partial class RecordPageView : UserControl
     }
 
     private bool TitleSelected => _titleSelected;
+
+    // ── Найденное поиском по данным ─────────────────────────────────────────────
+
+    private int? _foundField;
+    private (int RecordId, int FieldId)? _pendingFound;
+    private IDisposable? _foundTimer;
+
+    /// <summary>Показать свойство, в котором поиск по данным нашел совпадение: прокрутить к нему и
+    /// подсветить на 1,8 с. Запись могла еще читаться — тогда подсветка ждет ее карточек.</summary>
+    public void FlashField(int recordId, int fieldId)
+    {
+        _pendingFound = (recordId, fieldId);
+        TryFlashFound();
+    }
+
+    private void TryFlashFound()
+    {
+        if (_pendingFound is not { } found || _vm?.RecordId != found.RecordId
+            || !_cardIndexByField.TryGetValue(found.FieldId, out var index)) return;
+        _pendingFound = null;
+        _foundField = found.FieldId;
+        _foundTimer?.Dispose();
+        // Прокрутка — после раскладки: у только что показанной панели высота окна списка еще нулевая.
+        Dispatcher.UIThread.Post(() => PropertiesHost.ScrollIntoView(index), DispatcherPriority.Background);
+        PropertiesHost.Surface.InvalidateVisual();
+        _foundTimer = DispatcherTimer.RunOnce(() =>
+        {
+            _foundField = null;
+            PropertiesHost.Surface.InvalidateVisual();
+        }, TimeSpan.FromSeconds(1.8));
+    }
 
     // Выделена ли карточка — модель выделения для рисованного списка.
     private bool IsCardSelected(int index)

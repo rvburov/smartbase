@@ -1,0 +1,160 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:comp="using:SmartBase.Controls.Components"
+             x:Class="SmartBase.Controls.Components.AppTitleBar"
+             Height="32"
+             Background="{StaticResource BrushPaneBed}">
+
+    <!-- Полоса заголовка главного окна: значок и название программы, поиск по данным по центру,
+         справа тема и масштаб. Лежит ВНЕ масштаба интерфейса (ScaleHost), как системный заголовок,
+         поэтому линии — токенами *Popup (толщина без поправки на зум). Подложка полосы ловит
+         нажатия: пустое место двигает окно, двойной щелчок разворачивает (AppTitleBar.axaml.cs).
+         Вид согласован в макете: mockup/js/titlebar.js и mockup/styles/components/titlebar.css. -->
+    <UserControl.Styles>
+        <!-- Кнопки полосы: 26 × 24, скругление 4, серый знак; под указателем — подложка
+             наведения и темный знак. Фокус клавиатурой полоса не берет: ее действия есть на
+             клавишах (Ctrl+Shift+F, Ctrl++, Ctrl+−, Ctrl+Shift+0). -->
+        <Style Selector="Button.bar">
+            <Setter Property="Background"                 Value="Transparent" />
+            <Setter Property="Foreground"                 Value="{StaticResource BrushSecondaryText}" />
+            <Setter Property="BorderThickness"            Value="0" />
+            <Setter Property="Padding"                    Value="4,0" />
+            <Setter Property="MinWidth"                   Value="26" />
+            <Setter Property="Height"                     Value="24" />
+            <Setter Property="CornerRadius"               Value="{StaticResource RadiusXS}" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment"   Value="Center" />
+            <Setter Property="VerticalAlignment"          Value="Center" />
+            <Setter Property="Focusable"                  Value="False" />
+            <Setter Property="ToolTip.Placement"          Value="Bottom" />
+        </Style>
+        <Style Selector="Button.bar /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.bar:pointerover /template/ ContentPresenter,
+                         Button.bar:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource BrushHover}" />
+            <Setter Property="Foreground" Value="{StaticResource BrushPrimaryText}" />
+        </Style>
+        <Style Selector="Button.bar:pointerover, Button.bar:pressed">
+            <Setter Property="Foreground" Value="{StaticResource BrushPrimaryText}" />
+        </Style>
+        <Style Selector="Button.bar:disabled /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.bar:disabled">
+            <Setter Property="Foreground" Value="{StaticResource BrushDisabledText}" />
+        </Style>
+        <!-- Число масштаба — темное, шире кнопок (место под «130 %»). -->
+        <Style Selector="Button.bar.zoomValue">
+            <Setter Property="MinWidth"   Value="46" />
+            <Setter Property="Foreground" Value="{StaticResource BrushPrimaryText}" />
+        </Style>
+
+        <!-- Поле поиска — кнопка, открывающая панель поиска: белое поле со скруглением 6,
+             краем подложки панелей и легкой тенью; под указателем край темнее, подпись темная. -->
+        <Style Selector="Button.searchTrigger">
+            <Setter Property="Height"                     Value="24" />
+            <Setter Property="Padding"                    Value="10,0,8,0" />
+            <Setter Property="Background"                 Value="{StaticResource BrushBg}" />
+            <Setter Property="Foreground"                 Value="{StaticResource BrushSecondaryText}" />
+            <Setter Property="BorderThickness"            Value="{DynamicResource BorderLinePopup}" />
+            <Setter Property="BorderBrush">
+                <SolidColorBrush Color="{DynamicResource ColorPaneEdge}" />
+            </Setter>
+            <Setter Property="CornerRadius"               Value="{StaticResource RadiusBase}" />
+            <Setter Property="HorizontalAlignment"        Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment"   Value="Center" />
+            <Setter Property="VerticalAlignment"          Value="Center" />
+            <Setter Property="Focusable"                  Value="False" />
+            <Setter Property="ToolTip.Placement"          Value="Bottom" />
+        </Style>
+        <Style Selector="Button.searchTrigger /template/ ContentPresenter">
+            <Setter Property="BoxShadow" Value="{DynamicResource ShadowSmall}" />
+        </Style>
+        <Style Selector="Button.searchTrigger:pointerover /template/ ContentPresenter,
+                         Button.searchTrigger:pressed /template/ ContentPresenter">
+            <Setter Property="Background"  Value="{StaticResource BrushBg}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BrushLineStrong}" />
+            <Setter Property="Foreground"  Value="{StaticResource BrushPrimaryText}" />
+        </Style>
+        <Style Selector="Button.searchTrigger:pointerover, Button.searchTrigger:pressed">
+            <Setter Property="Foreground" Value="{StaticResource BrushPrimaryText}" />
+        </Style>
+    </UserControl.Styles>
+
+    <comp:TitleBarLayout x:Name="Layout" MinCenterWidth="160" MaxCenterWidth="440">
+
+        <!-- Слева: значок и название. Нажатия проходят на подложку — за них тоже двигают окно. -->
+        <StackPanel x:Name="StartPart" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0"
+                    VerticalAlignment="Center" IsHitTestVisible="False">
+            <Image x:Name="AppIcon" Width="16" Height="16" VerticalAlignment="Center"
+                   RenderOptions.BitmapInterpolationMode="HighQuality" />
+            <TextBlock x:Name="AppName" Text="SmartBase" VerticalAlignment="Center"
+                       FontWeight="{StaticResource FontWeightBold}"
+                       Foreground="{StaticResource BrushPrimaryText}"
+                       TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+
+        <!-- По центру окна: поле поиска по данным. -->
+        <Button x:Name="SearchTrigger" Classes="searchTrigger" Click="OnSearchClick">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <Viewbox Width="14" Height="14" VerticalAlignment="Center">
+                    <Canvas Width="24" Height="24">
+                        <Path Data="{StaticResource IconSearch}"
+                              Stroke="{Binding $parent[Button].Foreground}"
+                              StrokeThickness="{StaticResource IconStrokeSmall}"
+                              StrokeLineCap="Round" StrokeJoin="Round" />
+                    </Canvas>
+                </Viewbox>
+                <TextBlock Grid.Column="1" Text="Поиск по данным" Margin="8,0"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="2" x:Name="SearchKeys" VerticalAlignment="Center"
+                           FontSize="{DynamicResource FontSizeSmall}"
+                           Foreground="{StaticResource BrushSecondaryText}" />
+            </Grid>
+        </Button>
+
+        <!-- Справа: тема, черта, масштаб; за ними — место под кнопки окна. -->
+        <StackPanel x:Name="EndPart" Orientation="Horizontal" Spacing="2" Margin="0,0,8,0"
+                    HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button x:Name="ThemeButton" Classes="bar" Click="OnThemeClick">
+                <Viewbox Width="{StaticResource IconSizeSmall}" Height="{StaticResource IconSizeSmall}">
+                    <Canvas Width="24" Height="24">
+                        <Path x:Name="ThemeIcon" Data="{StaticResource IconSun}"
+                              Stroke="{Binding $parent[Button].Foreground}"
+                              StrokeThickness="{StaticResource IconStrokeSmall}"
+                              StrokeLineCap="Round" StrokeJoin="Round" />
+                    </Canvas>
+                </Viewbox>
+            </Button>
+            <Border Width="{DynamicResource SeparatorThicknessPopup}" Height="16" Margin="6,0"
+                    VerticalAlignment="Center" Background="{StaticResource BrushLineStrong}" />
+            <Button x:Name="ZoomOutButton" Classes="bar" Click="OnZoomOutClick">
+                <Viewbox Width="14" Height="14">
+                    <Canvas Width="24" Height="24">
+                        <Path Data="{StaticResource IconMinus}"
+                              Stroke="{Binding $parent[Button].Foreground}"
+                              StrokeThickness="{StaticResource IconStrokeSmall}"
+                              StrokeLineCap="Round" StrokeJoin="Round" />
+                    </Canvas>
+                </Viewbox>
+            </Button>
+            <Button x:Name="ZoomValueButton" Classes="bar zoomValue" Click="OnZoomResetClick">
+                <TextBlock x:Name="ZoomValue" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="ZoomInButton" Classes="bar" Click="OnZoomInClick">
+                <Viewbox Width="14" Height="14">
+                    <Canvas Width="24" Height="24">
+                        <Path Data="{StaticResource IconPlus}"
+                              Stroke="{Binding $parent[Button].Foreground}"
+                              StrokeThickness="{StaticResource IconStrokeSmall}"
+                              StrokeLineCap="Round" StrokeJoin="Round" />
+                    </Canvas>
+                </Viewbox>
+            </Button>
+        </StackPanel>
+    </comp:TitleBarLayout>
+</UserControl>

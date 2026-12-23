@@ -79,6 +79,7 @@ public static class ShortcutActions
         Cmd("app.zoomOut",   "Уменьшить масштаб интерфейса",   ShortcutBlock.Global, ShortcutContext.Global, "Ctrl+Minus"),
         Cmd("app.zoomReset", "Стандартный масштаб интерфейса", ShortcutBlock.Global, ShortcutContext.Global, "Ctrl+Shift+0"),
         Cmd("app.contextMenu", "Открыть контекстное меню",     ShortcutBlock.Global, ShortcutContext.Global, "Shift+F10"),
+        Cmd("app.dataSearch",  "Поиск по данным",              ShortcutBlock.Global, ShortcutContext.Global, "Ctrl+Shift+F"),
 
         // Библиотека: лента и панель чтения имеют разные зоны фокуса.
 

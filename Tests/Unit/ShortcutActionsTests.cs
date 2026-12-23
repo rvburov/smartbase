@@ -140,7 +140,7 @@ public sealed class ShortcutActionsTests
         [
             "table.createRecord", "table.duplicateRecord",
             "sidebar.createCollection", "sidebar.duplicateCollection", "sidebar.createGroup",
-            "app.zoomIn", "app.zoomOut", "app.zoomReset",
+            "app.zoomIn", "app.zoomOut", "app.zoomReset", "app.dataSearch",
         ];
         foreach (var id in added)
             Assert.True(ShortcutActions.Find(id) is { Rebindable: true }, $"нет действия {id}");

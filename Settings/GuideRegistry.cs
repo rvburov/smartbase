@@ -29,6 +29,7 @@ public static class GuideRegistry
         new("properties",     "properties.md"),
         new("date-period",    "date-period.md"),
         new("filters",        "filters-sorting.md"),
+        new("search",         "search.md"),
         new("calendar",       "calendar.md"),
         new("tasks",          "tasks.md"),
         new("import-export",  "import-export.md"),

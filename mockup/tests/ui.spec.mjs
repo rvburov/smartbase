@@ -317,7 +317,8 @@ test('полоса заголовка входит в окно: поиск по 
   expect(actual.icon.x - actual.window.x).toBeCloseTo(80, 0);
   expect(actual.icon.x - actual.caption.right).toBeGreaterThanOrEqual(8);
   expect(actual.icon.y + actual.icon.height / 2).toBeCloseTo(actual.bar.y + actual.bar.height / 2, 0);
-  await expect(root(page).locator('.sb-titlebar-search kbd')).toHaveText('⌘⇧F');
+  // Подписи клавиш — как у программы: на Mac «Ctrl» читается как «Cmd».
+  await expect(root(page).locator('.sb-titlebar-search kbd')).toHaveText('Cmd+Shift+F');
   // Выбор системы запоминается, окна поверх макета получают ее заголовок.
   await page.goto('about:blank'); await page.goto('/index.html?theme=light#/dialog/create-item'); await enter(page);
   await expect(page.locator('html')).toHaveAttribute('data-os', 'mac');
@@ -331,9 +332,12 @@ test('кнопка темы и масштаб «− 100 % +» на полосе 
   await page.setViewportSize({ width: 1600, height: 1100 });
   await go(page); await page.locator('#scale-picker').selectOption('1');
   const theme = root(page).locator('[data-titlebar="theme"]');
+  await expect(theme.locator('[data-icon-resource="IconSun"]')).toHaveCount(1);
   await theme.click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(theme).toHaveAttribute('aria-checked', 'true'); await expect(theme).toBeFocused();
+  // Луна — ресурс программы IconMoon из Assets/Styles/Icons.axaml.
+  await expect(theme.locator('[data-icon-resource="IconMoon"]')).toHaveCount(1);
   await expect(page.locator('#theme-toggle')).toHaveAttribute('aria-checked', 'true');
   await theme.click(); await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 

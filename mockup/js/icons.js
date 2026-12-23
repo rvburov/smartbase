@@ -22,6 +22,7 @@ export const icons = {
   "IconArchive": "M3 3 H21 A1 1 0 0 1 22 4 V7 A1 1 0 0 1 21 8 H3 A1 1 0 0 1 2 7 V4 A1 1 0 0 1 3 3 Z M4 8 V19 A2 2 0 0 0 6 21 H18 A2 2 0 0 0 20 19 V8 M10 12 H14",
   "IconFileText": "M15 2 H6 A2 2 0 0 0 4 4 V20 A2 2 0 0 0 6 22 H18 A2 2 0 0 0 20 20 V7 Z M14 2 V6 A2 2 0 0 0 16 8 H20 M10 9 H8 M16 13 H8 M16 17 H8",
   "IconSun": "M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z M12 2 V4 M12 20 V22 M4.93 4.93 L6.34 6.34 M17.66 17.66 L19.07 19.07 M2 12 H4 M20 12 H22 M4.93 19.07 L6.34 17.66 M17.66 6.34 L19.07 4.93",
+  "IconMoon": "M12 3 A6 6 0 0 0 21 12 A9 9 0 1 1 12 3 Z",
   "IconInfo": "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 Z M12 16 V11 M11.99 8 H12.01",
   "IconSliders": "M10 8 H14 M12 21 V12 M12 8 V3 M17 16 H21 M19 12 V3 M19 21 V16 M3 14 H7 M5 10 V3 M5 21 V14",
   "IconBell": "M18 8 A6 6 0 0 0 6 8 C6 15 3 17 3 17 H21 S18 15 18 8 Z M13.73 21 A2 2 0 0 1 10.27 21",
@@ -228,6 +229,11 @@ export const iconMetrics = {
     "usageSource": "Controls/Components/ActivityBar.axaml"
   },
   "IconSun": {
+    "viewBox": "0 0 24 24",
+    "fillRule": "evenodd",
+    "filled": false
+  },
+  "IconMoon": {
     "viewBox": "0 0 24 24",
     "fillRule": "evenodd",
     "filled": false
@@ -736,6 +742,9 @@ export const iconAliases = {
   "IconSun": "IconSun",
   "Sun": "IconSun",
   "sun": "IconSun",
+  "IconMoon": "IconMoon",
+  "Moon": "IconMoon",
+  "moon": "IconMoon",
   "IconInfo": "IconInfo",
   "Info": "IconInfo",
   "info": "IconInfo",
@@ -1065,7 +1074,7 @@ export const iconSourceHashes = {
   "Assets/Styles/Typography.axaml": "5d4ef55a95556fb813b8236480d68bcdfea8466e88bbd8bc375bb14a83b3f961",
   "Assets/Styles/Controls.axaml": "f85e0a65c3661acb58bf83c85f02ff17ca1fd3ee2dcb1f8b1199b323ad8a71fc",
   "Assets/Styles/WindowMetrics.axaml": "d60ab555982f3cb9334a29f9b0afdfd92c5b1995bfaffa0b74588ac32e896067",
-  "Assets/Styles/Icons.axaml": "dedff6e212a40abfcb9fc1542dd21e91ca7a6b92e29a876cc82e0188ff35ec08",
+  "Assets/Styles/Icons.axaml": "df07a28b9089fa45b5b946572fe9d73dbef650d4dcb45e9a0bd94b34009b7d3b",
   "Assets/Styles/SettingRows.axaml": "13fca1d00a579d635938162ee629d826551887fb32cb0bd3b9597289de405c36",
   "Assets/Styles/ComboBoxTheme.axaml": "a4555825fb204fceb157bfab16eae521ad309cdf897ea89db61b115d39393f1d",
   "Assets/Styles/ZoomPopupThemes.axaml": "ce380070dd568d723ffd36f6499d85228755c6f5c16845590e37571a3e0045d5",
@@ -1077,7 +1086,7 @@ export const iconSourceHashes = {
   "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
   "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
   "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
-  "Views/MainWindow.axaml": "1f204f893bd5eb642e113366bb9bd0d2bb6132ad78b94bc36ee09ce33d036d89"
+  "Views/MainWindow.axaml": "b34137301aae3527f11496f0f3bbeb3b0a41e4b62031688f547605a3304859f1"
 };
 export const iconTokens = {
   "IconSizeSmall": "16",

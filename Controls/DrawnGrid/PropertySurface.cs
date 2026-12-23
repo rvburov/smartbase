@@ -132,6 +132,10 @@ public sealed class PropertySurface : Control, IEditorSurface
     /// <summary>Выделена ли карточка (модель — у панели записи).</summary>
     public Func<int, bool> IsSelected { get; set; } = _ => false;
 
+    /// <summary>Карточка свойства, в котором нашел совпадение поиск по данным: недолго
+    /// подсвечена, чтобы найденное было видно после перехода.</summary>
+    public Func<int, bool> IsFound { get; set; } = _ => false;
+
     public event EventHandler? OffsetChanged;
     public event EventHandler? ExtentChanged;
     public event EventHandler? ViewChanged;
@@ -557,8 +561,11 @@ public sealed class PropertySurface : Control, IEditorSurface
         // Плашка: как Border с равномерной рамкой — заливка и обводка одним прямоугольником по краю,
         // сдвинутому внутрь на полтолщины; hover — подложка наведения, выделение — голубой фон и
         // синяя рамка (Border.proprow:pointerover / .selected).
-        var bg     = selected ? _s.AccentLight : hovered ? _s.HoverStrong : _s.Field;
-        var border = selected ? _s.Accent : _s.ControlLine;
+        // Найденное поиском — поверх выделения: свойство описания выделено с открытия страницы,
+        // и голубая рамка спрятала бы подсветку. Через 1,8 с выделение видно как прежде.
+        var found  = card.Kind == PropertyCardKind.Field && IsFound(i);
+        var bg     = found ? _s.Found : selected ? _s.AccentLight : hovered ? _s.HoverStrong : _s.Field;
+        var border = found ? _s.FoundLine : selected ? _s.Accent : _s.ControlLine;
         ctx.DrawRectangle(bg, new Pen(border, BorderWidth), new RoundedRect(rect.Deflate(BorderWidth / 2), Radius));
 
         // Название: иконка типа и подпись в полосе высотой иконки по центру содержимого; подпись

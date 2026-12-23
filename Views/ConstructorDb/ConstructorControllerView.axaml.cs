@@ -248,6 +248,11 @@ public partial class ConstructorControllerView : UserControl
         SelectCollection(collectionId, snapshot, reload);
     }
 
+    /// <summary>Показать в таблице свойство, найденное поиском по данным: заголовок его колонки
+    /// подсвечивается, когда коллекция откроется. В «Списке» и «Карточках» колонок нет.</summary>
+    public void RevealField(ConstructorRepository repository, int collectionId, int fieldId) =>
+        TableViewCtrl.FlashColumnWhenOpen(repository, collectionId, fieldId);
+
     public void SelectCollection(int collectionId)
     {
         if (_repository is { } source) _ = OpenAsync(source, collectionId);

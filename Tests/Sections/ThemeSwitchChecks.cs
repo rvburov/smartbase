@@ -25,8 +25,7 @@ internal static class ThemeSwitchChecks
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    // Запас на сглаживание. На неделе добавлена красная линия времени: между кадрами она
-    // сдвигается на пиксель в минуту.
+    // Запас на сглаживание. Красная линия текущего времени (неделя, день) на кадрах скрыта: см. Shot.
     private const int Allowed = 60, AllowedWeek = 700;
 
     private static readonly string[] Screens =
@@ -238,6 +237,15 @@ internal static class ThemeSwitchChecks
         // Фокус и мигающая каретка к теме отношения не имеют.
         window.FocusManager?.ClearFocus();
         Settle(window, 250);
+        // Красная линия текущего времени сдвигается на пиксель в минуту, а в дне она шириной во весь
+        // день: кадры, снятые в разные минуты, разошлись бы по ней на тысячи точек без всякой связи с
+        // темой. Она берет время у часов компьютера, поэтому на время кадра скрыта.
+        var timeLines = window.GetVisualDescendants()
+            .Where(v => v.GetType().Name is "DayView" or "WeekView")
+            .Select(v => v.GetType().GetField("_todayTimeOverlay", Private)?.GetValue(v))
+            .OfType<Canvas>().Where(c => c.IsVisible).ToList();
+        foreach (var line in timeLines) line.IsVisible = false;
+        window.UpdateLayout();
         var file = Path.GetTempFileName();
         try
         {
@@ -245,7 +253,11 @@ internal static class ThemeSwitchChecks
                 frame.Save(file);
             return Frames.Load(file);
         }
-        finally { File.Delete(file); }
+        finally
+        {
+            foreach (var line in timeLines) line.IsVisible = true;
+            File.Delete(file);
+        }
     }
 
     private static void Wait(Window window, Func<bool> ready)

@@ -59,6 +59,7 @@
 - [notes.md](developer/features/notes.md) — архив удаленного файлового раздела и сведения о сохранении Markdown-файлов.
 - [library.md](developer/features/library.md) — общая очередь PDFium и сведения об удаленном разделе документов, сохранении файлов и старых настроек.
 - **Расширения** ([extensions/](developer/features/extensions/)): [overview](developer/features/extensions/overview.md) (механизм: контракт, реестр, настройки, видимость, файлы данных) — дальше **файл на расширение**, имя файла равно его `Id`: [pdf-rename](developer/features/extensions/pdf-rename.md) · [product-compare](developer/features/extensions/product-compare.md) · [assembly-calc](developer/features/extensions/assembly-calc.md) · [pdf-analyzer](developer/features/extensions/pdf-analyzer.md) · [docs-collection](developer/features/extensions/docs-collection.md) · [time-collector](developer/features/extensions/time-collector.md) · [pdf-watermark](developer/features/extensions/pdf-watermark.md).
+- [data-search.md](developer/features/data-search.md) — полоса заголовка главного окна и поиск по данным: язык запроса, отбор записей в базе, открытие найденного.
 - [categories.md](developer/features/categories.md) · [settings.md](developer/features/settings.md) · [backup.md](developer/features/backup.md) · [user-guide-section.md](developer/features/user-guide-section.md) · [notifications.md](developer/features/notifications.md) · [autostart-background.md](developer/features/autostart-background.md) · [profile.md](developer/features/profile.md) · [logging.md](developer/features/logging.md) · [icons.md](developer/features/icons.md).
 
 ### UI ([developer/ui/](developer/ui/))
@@ -97,7 +98,7 @@
 устройство раздела — [features/user-guide-section.md](developer/features/user-guide-section.md).
 
 - Начало: [overview](user/overview.md) · [data-structure](user/data-structure.md)
-- Работа с данными: [table](user/table.md) · [record-page](user/record-page.md) · [properties](user/properties.md) · [date-period](user/date-period.md) · [filters-sorting](user/filters-sorting.md)
+- Работа с данными: [table](user/table.md) · [record-page](user/record-page.md) · [properties](user/properties.md) · [date-period](user/date-period.md) · [filters-sorting](user/filters-sorting.md) · [search](user/search.md)
 - Планирование: [calendar](user/calendar.md) · [tasks](user/tasks.md)
 - Обмен и инструменты: [import-export](user/import-export.md) · [extensions](user/extensions.md)
 - Настройка: [settings](user/settings.md) · [profile-access](user/profile-access.md) · [postgresql](user/postgresql.md) · [postgresql-server](user/postgresql-server.md) · [install-update](user/install-update.md)
