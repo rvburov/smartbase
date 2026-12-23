@@ -13,9 +13,9 @@ namespace SmartBase.Views.ConstructorDb.Calendar;
 /// <c>VirtualRowList</c> таблицы, но для календаря и с мультибазой.
 ///
 /// Два режима (выбор по суммарному числу событий дня, считается в конструкторе):
-///  • <b>InMemory</b> (≤ <see cref="MemCap"/> или активен поиск): события дня грузятся сразу
+///  • <b>InMemory</b> (≤ <see cref="MemCap"/>): события дня грузятся сразу
 ///    (быстро) и сливаются по времени между БД — точный порядок «Расписания», как прежде.
-///    Покрывает все реальные дни. Поиск фильтрует по заголовку с ограничением скана.
+///    Покрывает все реальные дни.
 ///  • <b>Offset</b> (&gt; <see cref="MemCap"/>): экстремальный день (миллионы). Источники идут
 ///    КОНКАТЕНАЦИЕЙ (по dbId, с префикс-суммами), страница грузится offset'ом на изолированном
 ///    подключении в фоне; до прихода данных — заглушки «Загрузка…». Позволяет мгновенно прыгнуть
@@ -25,7 +25,7 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
 {
     private const int PageSize = 200;
     private const int MaxPages = 40;      // 40 × 200 = 8000 строк в кеше
-    private const int MemCap   = 10000;   // ≤ этого (без поиска) — грузим весь день сразу (слияние по времени)
+    private const int MemCap   = 10000;   // ≤ этого — грузим весь день сразу (слияние по времени)
 
     private sealed class Src
     {
@@ -67,9 +67,6 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
     // Обновляется точечной правкой (ApplyDeltaAsync) актуальным выделением.
     private HashSet<(int DbId, int RecId, int FieldId)>? _preselect;
 
-    // Search-режим: список построен из результатов поиска — точечная правка не применима.
-    private readonly bool _searchMode;
-
     /// <param name="counts">Число событий дня по источникам, позиционно к <paramref name="dbs"/>.
     /// Считаются АСИНХРОННО до построения списка (см. ListView.LoadFrom): холодный COUNT по дню
     /// с миллионами событий занимает секунды и не должен блокировать UI-поток (например, старт
@@ -102,27 +99,6 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
             _srcs = srcs;                                    // огромный день → offset-режим
             for (var i = 0; i < srcs.Count; i++) _srcIndexByDbId[srcs[i].DbId] = i;
         }
-    }
-
-    /// <summary>Search-режим: строки из ГОТОВЫХ результатов фонового поиска по дню
-    /// (SearchCalendarEventsAsync; DbId у событий уже проставлен) в порядке «Расписания».</summary>
-    public CalendarDayVirtualList(List<CalendarRecord> found, bool isPast,
-                                  HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection = null)
-    {
-        _preselect  = preserveSelection is { Count: > 0 } ? preserveSelection : null;
-        _searchMode = true;
-        _isPast = isPast;
-        _all = found
-            .OrderByDescending(e => e.AllDay)
-            .ThenBy(e => e.StartDt).ThenBy(e => e.DbId).ThenBy(e => e.Id ?? 0).ThenBy(e => e.FieldId)
-            .Select(e =>
-            {
-                var item = new EventListItem(e, isPast);
-                ApplyPreselect(item, e);
-                return item;
-            })
-            .ToList();
-        _total = _all.Count;
     }
 
     // Грузит весь день сразу через пейджер (слияние по времени между БД); зовется только
@@ -189,14 +165,13 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
     /// пересоздания: реализованные строки переживают правку — день обновляется в том же кадре,
     /// без волны «Загрузка…» (пересоздание offset-режима на гигантском дне превращало весь
     /// экран в заглушки и теряло выделение/якорь). Записи вне окна дня игнорируются (перенос
-    /// на другую дату). false — мутация невозможна (поиск, удаляемая строка не в кеше, много
+    /// на другую дату). false — мутация невозможна (удаляемая строка не в кеше, много
     /// вставок) — вызывающий делает тихую пересборку.
     /// </summary>
     public async Task<bool> ApplyDeltaAsync(IReadOnlyList<CalendarRecord> removed,
                                             IReadOnlyList<CalendarRecord> added,
                                             bool selectAddedOnly = false)
     {
-        if (_searchMode) return false;
         bool InDay(CalendarRecord r) => r.StartDt >= _dayStart && r.StartDt < _dayEnd;
         var removedIn = removed.Where(InDay).ToList();
         var addedIn   = added.Where(InDay).ToList();

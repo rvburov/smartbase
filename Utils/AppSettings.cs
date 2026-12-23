@@ -462,12 +462,16 @@ public static class AppSettings
     // переключение вида. Строковые значения отдаются как есть — что из них допустимо,
     // решает сервис.
     //
-    // Стандарты подобраны так, чтобы «ничего не настраивал» = сегодняшнее поведение.
+    // Стандарты подобраны так, чтобы «ничего не настраивал» = сегодняшнее поведение (кроме
+    // плотности строк таблицы, см. ниже).
     public const string ConstructorNewFieldTypeDefault       = "text";
     public const bool   ConstructorOpenNewRecordDefault      = false;     // «+» создает, не открывая панель
     public const bool   ConstructorConfirmDeleteDefault      = true;
     public const string ConstructorNewCollectionColorDefault = "#007AFF"; // тот же синий, что зашит в CreateCollection
-    public const int    ConstructorRowHeightDefault          = 36;        // = токен RowHeightTable
+    // Плотность строк таблицы: с 24.12.2026 стандарт — «Компактная» (28) по решению хозяина. Кто
+    // раньше выбрал «Стандартную», в app.db ничего не записал (стандарт не хранится) и тоже
+    // получает компактную; выбравшие «Просторную» сохраняют ее.
+    public const int    ConstructorRowHeightDefault          = 28;        // = токен RowHeightTable
     public const int    ConstructorColWidthDefault           = 160;       // = прежняя константа MinColWidth
     public const bool   ConstructorColResizeDefault          = false;
     public const bool   ConstructorRowResizeDefault          = false;
@@ -479,9 +483,10 @@ public static class AppSettings
     public const bool   ConstructorExpandCellEditorDefault   = true;      // поле правки ячейки растет под текст
     public const bool   ConstructorPasteGrowsTableDefault    = false;     // вставка за край таблицы отбрасывается
     public const int    ConstructorPollSecondsDefault        = 3;         // = прежний ForegroundMs
-    // «Список» и «Карточки»: стандарт — вид, каким он был до настроек (строка 38, три свойства,
-    // средняя карточка, значки перед значениями).
-    public const int    ConstructorListRowHeightDefault      = 38;
+    // «Список» и «Карточки»: стандарт — вид, каким он был до настроек (три свойства, средняя
+    // карточка, значки перед значениями). Строка списка — той же высоты, что строка таблицы:
+    // 28 («Компактная», как у таблицы с 24.12.2026).
+    public const int    ConstructorListRowHeightDefault      = 28;
     public const int    ConstructorListPropertiesDefault     = 3;
     public const bool   ConstructorListDescriptionDefault    = false;
     public const bool   ConstructorListStripesDefault        = false;
@@ -494,7 +499,9 @@ public static class AppSettings
     // app.db не должно давать ни нулевой строки, ни опроса раз в сутки.
     public static readonly int[] ConstructorRowHeights   = [28, 36, 44];
     public static readonly int[] ConstructorPollSeconds  = [3, 10, 30];
-    public static readonly int[] ConstructorListRowHeights = [30, 38, 48];
+    // Высоты строки списка — те же, что у таблицы: список и таблица одной коллекции выглядят одной
+    // плотности.
+    public static readonly int[] ConstructorListRowHeights = [28, 36, 44];
     public static readonly string[] ConstructorCardSizes  = ["small", "medium", "large"];
     // Ширины столбца — тоже закрытый список, и по той же причине, что высоты: панель предлагает
     // ровно их, а значение вне списка встало бы в выпадающем списке первым пунктом, продолжая
@@ -682,8 +689,16 @@ public static class AppSettings
         else _store?.Set(key, on.ToString());
     }
 
-    public static int LoadConstructorListRowHeight() =>
-        LoadConstructorChoice(KeyConstructorListRowHeight, ConstructorListRowHeights, ConstructorListRowHeightDefault);
+    public static int LoadConstructorListRowHeight()
+    {
+        // До 24.12.2026 у списка были свои высоты 30, 38 и 48: выбранный вариант остается тем же
+        // вариантом с высотой таблицы.
+        if (int.TryParse(_store?.Get(KeyConstructorListRowHeight), NumberStyles.Integer, CultureInfo.InvariantCulture, out var old)
+            && Array.IndexOf(LegacyListRowHeights, old) is var i and >= 0)
+            return ConstructorListRowHeights[i];
+        return LoadConstructorChoice(KeyConstructorListRowHeight, ConstructorListRowHeights, ConstructorListRowHeightDefault);
+    }
+    private static readonly int[] LegacyListRowHeights = [30, 38, 48];
     public static void SaveConstructorListRowHeight(int height) =>
         SaveConstructorInt(KeyConstructorListRowHeight, height, ConstructorListRowHeightDefault);
 

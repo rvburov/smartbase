@@ -142,8 +142,6 @@ public partial class JournalView : UserControl
         return true;
     }
 
-    private string _lastSearch = "";
-
     /// <summary>
     /// Открывает «Журнал» (ВСЯ история данных, без ограничений по датам) через полную
     /// виртуализацию: карта ленты строится из счетчиков по дням (В ФОНЕ на изолированных
@@ -151,7 +149,7 @@ public partial class JournalView : UserControl
     /// всем строкам ленты, события подгружаются страницами по требованию с «Загрузка…»
     /// (см. <see cref="JournalVirtualList"/>).
     ///
-    /// Первый показ / смена поиска — «свежая» загрузка: видна «Загрузка…», после построения —
+    /// Первый показ — «свежая» загрузка: видна «Загрузка…», после построения —
     /// прокрутка к сегодня. Иначе — ТИХОЕ обновление (создание/правка/удаление события,
     /// переключение коллекций): старая лента остается на экране, пока строится новая, позиция
     /// прокрутки сохраняется; к дате созданной/измененной записи (<paramref name="anchorDate"/>)
@@ -163,20 +161,18 @@ public partial class JournalView : UserControl
     private string _countsKey = "";
 
     public void LoadFrom(IReadOnlyList<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
-                         string search, CalendarRecord? anchorRecord = null,
+                         CalendarRecord? anchorRecord = null,
                          IReadOnlyList<(CalendarRecord Rec, int Delta)>? delta = null,
-                         bool selectAddedOnly = false, bool toToday = false)
+                         bool selectAddedOnly = false, bool toToday = false, bool revealAnchor = false)
     {
         var gen = ++_loadGeneration;
-        search ??= "";
         var sorted = dbs.OrderBy(d => d.dbId).ToList();
         // Сигнатура кеша счетчиков: набор БД И их активных коллекций — смена любого делает
         // кеш чужим (ключ только по DbId позволял правке сразу после переключения коллекции
         // в сайдбаре применить кеш, посчитанный для другого набора).
         var key = string.Join("|", sorted.Select(d =>
             $"{d.dbId}:{(d.active is null ? "*" : string.Join(",", d.active.OrderBy(x => x)))}"));
-        var fresh  = _list is null || !string.Equals(search, _lastSearch, StringComparison.Ordinal);
-        _lastSearch = search;
+        var fresh  = _list is null;
 
         var oldOffset = _scroll.Offset.Y;
 
@@ -189,9 +185,11 @@ public partial class JournalView : UserControl
 
         // Созданная/измененная запись тоже выделяется — визуально видно ее в списке
         // (при создании она еще не была выделена, добавляем ее ключ явно).
-        if (!fresh && anchorRecord is { Id: int anchorId })
+        if ((!fresh || revealAnchor) && anchorRecord is { Id: int anchorId })
             (preserveSelection ??= new HashSet<(int, int, int)>())
                 .Add((anchorRecord.DbId, anchorId, anchorRecord.FieldId));
+        // Запись, найденная поиском по данным: лента едет к ней, а не к сегодня.
+        if (revealAnchor) { toToday = false; if (fresh) oldOffset = 0; }
 
         // Дублирование: выделение ПЕРЕХОДИТ с оригиналов на копии (только добавленные записи).
         if (selectAddedOnly && delta is not null)
@@ -201,8 +199,8 @@ public partial class JournalView : UserControl
                 .ToHashSet();
 
         // Дельта правит кеш счетчиков ТОЧЕЧНО (−1 старый день, +1 новый) и ДО выбора пути
-        // загрузки: правка при активном поиске тоже меняет счетчики — кеш остается источником
-        // правды (БД уже изменена) и годится при выходе из поиска. Незнакомая БД — пересчет.
+        // загрузки: кеш остается источником правды (БД уже изменена) и годится для тихой
+        // пересборки. Незнакомая БД — пересчет.
         if (delta is not null && _countsCache is not null && _countsKey == key)
             foreach (var (rec, d) in delta)
             {
@@ -218,7 +216,7 @@ public partial class JournalView : UserControl
         // на больших базах занимает секунды, в течение которых лента показывала бы УСТАРЕВШУЮ
         // запись (ее можно было снова открыть и править). Кеш уже поправлен дельтой выше —
         // правим ленту в этом же кадре.
-        if (!fresh && search.Length == 0 && delta is not null &&
+        if (!fresh && delta is not null &&
             _countsCache is not null && _countsKey == key)
         {
             _ = ApplyDeltaOrRebuildAsync(gen, sorted, delta, preserveSelection,
@@ -226,7 +224,7 @@ public partial class JournalView : UserControl
             return;
         }
 
-        // Пересборка БЕЗ дельты того же поиска (смена коллекций, возврат в вид, внешняя правка):
+        // Пересборка БЕЗ дельты (смена коллекций, возврат в вид, внешняя правка):
         // что изменилось — неизвестно, кеш недействителен целиком (иначе правка, пришедшая во
         // время пересчета, применила бы устаревшие счетчики).
         if (!fresh && delta is null) _countsCache = null;
@@ -237,8 +235,8 @@ public partial class JournalView : UserControl
             RowsList.ItemsSource   = null;
             LoadingHint.IsVisible  = true;
         }
-        _ = LoadCountsThenBuildAsync(gen, sorted, key, search,
-                                     fresh, anchorRecord, oldOffset, preserveSelection, toToday);
+        _ = LoadCountsThenBuildAsync(gen, sorted, key,
+                                     fresh && !revealAnchor, anchorRecord, oldOffset, preserveSelection, toToday);
     }
 
     // Точечная правка: сперва пробуем мутировать ТЕКУЩИЙ список НА МЕСТЕ (страницы и кеши
@@ -279,7 +277,7 @@ public partial class JournalView : UserControl
 
     private async Task LoadCountsThenBuildAsync(
         int gen, List<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs, string key,
-        string search, bool fresh, CalendarRecord? anchorRecord, double oldOffset,
+        bool fresh, CalendarRecord? anchorRecord, double oldOffset,
         HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection, bool toToday = false)
     {
         var rangeStart = JournalVirtualList.RangeStart;
@@ -287,24 +285,10 @@ public partial class JournalView : UserControl
         JournalVirtualList list;
         try
         {
-            if (search.Length > 0)
-            {
-                // Поиск — фоновым SQL по ВСЕЙ истории (LIKE на изолированных подключениях):
-                // счетчики дней не нужны, находит в любом году.
-                var found = new List<CalendarRecord>();
-                foreach (var (dbId, repo, active) in dbs)
-                {
-                    var part = await repo.SearchCalendarEventsAsync(rangeStart, rangeEnd, active, search, 1000);
-                    foreach (var ev in part) ev.DbId = dbId;
-                    found.AddRange(part);
-                }
-                if (gen != _loadGeneration) return;
-                list = new JournalVirtualList(found, preserveSelection);
-            }
-            else if (_countsCache is not null && _countsKey == key)
+            if (_countsCache is not null && _countsKey == key)
             {
                 // Кеш счетчиков валиден (дельты держали его актуальным): пересборка без
-                // GROUP BY по всей истории — например, мгновенный выход из поиска.
+                // GROUP BY по всей истории — например, мгновенный возврат в вид.
                 var shaped = _countsCache.Select(m => m.Select(kv => (kv.Key, kv.Value)).ToList()).ToList();
                 list = new JournalVirtualList(dbs, shaped, preserveSelection);
             }
@@ -315,7 +299,7 @@ public partial class JournalView : UserControl
                 using var slow = Logging.Diag.Measure("счетчики журнала календаря", Logging.Diag.UiOpen, $"баз {dbs.Count}");
                 foreach (var (_, repo, active) in dbs)
                     counts.Add(await repo.LoadCalendarDayCountsAsync(rangeStart, rangeEnd, active));
-                if (gen != _loadGeneration) { slow.Discard(); return; }   // пока считали — сменили поиск/коллекции
+                if (gen != _loadGeneration) { slow.Discard(); return; }   // пока считали — сменили коллекции
                 // Кеш для мгновенных точечных обновлений (см. дельта-путь в LoadFrom).
                 _countsCache = counts.Select(l => l.ToDictionary(t => t.Day, t => t.Count)).ToList();
                 _countsKey   = key;

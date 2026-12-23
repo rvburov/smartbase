@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
+using Avalonia.Rendering;
 using SmartBase.Controls.Behaviors;
 using SmartBase.Core.Models;
 
@@ -14,12 +15,10 @@ namespace SmartBase.Views.ConstructorDb;
 /// <c>номер % Columns</c>. Высота поля — все ряды коллекции, а дочерних элементов только видимые.
 /// Прокрутка меняет номер у вышедших за экран элементов, остальные не перекладываются заново.
 ///
-/// Линии — разделитель под строкой списка и рамку карточки — рисует само поле поверх записей, как
-/// таблица свои: в один экранный пиксель (<see cref="LineMetrics.PhysTarget"/>) по сетке пикселей
-/// экрана при любом масштабе приложения и мониторе. Рамка (Border) записи задает только цвет
-/// (BorderBrush из стилей: обычный, выделенный, под указателем), своей толщины у нее нет: при
-/// масштабе 90 % или 125 % граница записи попадает между пикселями, и линия Border расплывалась бы
-/// на два пикселя.
+/// Линии — разделитель под строкой списка и рамку карточки — рисует сама запись
+/// (<see cref="ViewRecordBox"/>) в своих координатах. Общий слой линий во всю высоту поля, как было
+/// раньше, на большой коллекции ошибался: глубоко внизу его координаты — миллионы точек, а
+/// рисование идет в числах одинарной точности, и рамка уезжала от фона карточки на пиксель и больше.
 /// </summary>
 internal sealed class ViewWindowPanel : Panel
 {
@@ -30,14 +29,6 @@ internal sealed class ViewWindowPanel : Panel
 
     public static void SetIndex(Control control, int index) => control.SetValue(IndexProperty, index);
     public static int GetIndex(Control control) => control.GetValue(IndexProperty);
-
-    private readonly LinesLayer _lines;
-
-    public ViewWindowPanel()
-    {
-        _lines = new LinesLayer(this) { IsHitTestVisible = false, ZIndex = int.MaxValue };
-        Children.Add(_lines);
-    }
 
     public double Pitch { get; private set; } = 38;
     public int Columns { get; private set; } = 1;
@@ -55,16 +46,16 @@ internal sealed class ViewWindowPanel : Panel
         InvalidateMeasure();
     }
 
-    /// <summary>Убрать все записи; слой линий остается.</summary>
-    public void ClearRecords()
-    {
-        Children.Clear();
-        Children.Add(_lines);
-    }
+    /// <summary>Убрать все записи.</summary>
+    public void ClearRecords() => Children.Clear();
 
-    /// <summary>Перерисовать линии: прокрутка сдвинула поле относительно пикселей экрана или у
-    /// записи сменился цвет рамки.</summary>
-    public void InvalidateLines() => _lines.InvalidateVisual();
+    /// <summary>Перерисовать линии записей: прокрутка сдвинула поле относительно пикселей экрана —
+    /// линии снова встают на пиксели.</summary>
+    public void InvalidateLines()
+    {
+        foreach (var child in Children)
+            if (child.IsVisible) child.InvalidateVisual();
+    }
 
     private double Slot(double width) => double.IsInfinity(width) ? 0 : width / Columns;
 
@@ -72,7 +63,7 @@ internal sealed class ViewWindowPanel : Panel
     {
         var slot = new Size(Slot(availableSize.Width), Pitch);
         foreach (var child in Children)
-            if (child.IsVisible && !ReferenceEquals(child, _lines)) child.Measure(slot);
+            if (child.IsVisible) child.Measure(slot);
         return new Size(double.IsInfinity(availableSize.Width) ? 0 : availableSize.Width, Lines * Pitch);
     }
 
@@ -82,121 +73,184 @@ internal sealed class ViewWindowPanel : Panel
         foreach (var child in Children)
         {
             if (!child.IsVisible) continue;
-            if (ReferenceEquals(child, _lines))
-            {
-                child.Arrange(new Rect(finalSize));
-                continue;
-            }
             var index = GetIndex(child);
             child.Arrange(new Rect(index % Columns * width, index / Columns * Pitch, width, Pitch));
         }
-        _lines.InvalidateVisual();
+        InvalidateLines();
         return finalSize;
     }
+}
 
-    /// <summary>Слой поверх записей: линии по сетке пикселей экрана.</summary>
-    private sealed class LinesLayer : Control
+/// <summary>
+/// Рамка записи «Списка» и «Карточек» (и плитки «Новая запись»). Фон и линию рисует сама, по сетке
+/// пикселей экрана: линия — в один экранный пиксель (<see cref="LineMetrics.PhysTarget"/>) при
+/// любом масштабе приложения и мониторе, а у карточки фон (цвет записи, наведение, выделение)
+/// залит ровно до ее рамки, по тому же скруглению, и за рамку не выходит. Своей толщины линии у
+/// рамки нет: при масштабе 90 % или 125 % граница записи попадает между пикселями, и линия Border
+/// расплывалась бы на два. Это не Border (его отрисовку не заменить), но стили у нее — от Border:
+/// <c>Border.viewRow</c> и <c>Border.viewCard</c> задают Background, BorderBrush, CornerRadius и
+/// Padding — те же свойства, что у Border.
+/// </summary>
+internal sealed class ViewRecordBox : Decorator, ICustomHitTest
+{
+    public static readonly StyledProperty<IBrush?> BackgroundProperty = Border.BackgroundProperty.AddOwner<ViewRecordBox>();
+    public static readonly StyledProperty<IBrush?> BorderBrushProperty = Border.BorderBrushProperty.AddOwner<ViewRecordBox>();
+    public static readonly StyledProperty<CornerRadius> CornerRadiusProperty = Border.CornerRadiusProperty.AddOwner<ViewRecordBox>();
+
+    static ViewRecordBox() => AffectsRender<ViewRecordBox>(BackgroundProperty, BorderBrushProperty, CornerRadiusProperty);
+
+    protected override Type StyleKeyOverride => typeof(Border);
+
+    public IBrush? Background { get => GetValue(BackgroundProperty); set => SetValue(BackgroundProperty, value); }
+    public IBrush? BorderBrush { get => GetValue(BorderBrushProperty); set => SetValue(BorderBrushProperty, value); }
+    public CornerRadius CornerRadius { get => GetValue(CornerRadiusProperty); set => SetValue(CornerRadiusProperty, value); }
+
+    public ViewRecordBox()
     {
-        private readonly ViewWindowPanel owner;
-
-        public LinesLayer(ViewWindowPanel owner)
-        {
-            this.owner = owner;
-            // Кисти темы меняют цвет на месте: нарисованное раньше осталось бы прежнего цвета.
-            ActualThemeVariantChanged += (_, _) => InvalidateVisual();
-        }
-
-        public override void Render(DrawingContext context)
-        {
-            if (TopLevel.GetTopLevel(this) is not { } top || this.TransformToVisual(top) is not { } m) return;
-            var rs = top.RenderScaling;
-            // Сколько пикселей экрана в единице поля (масштаб приложения и монитора) и где начало поля.
-            var (sx, sy) = (m.M11 * rs, m.M22 * rs);
-            var (ox, oy) = (m.M31 * rs, m.M32 * rs);
-            if (sx <= 0 || sy <= 0) return;
-            double SnapX(double x) => (Math.Round(ox + x * sx) - ox) / sx;
-            double SnapY(double y) => (Math.Round(oy + y * sy) - oy) / sy;
-            var physical = LineMetrics.PhysTarget(rs);
-            var (tx, ty) = (physical / sx, physical / sy);
-            var outline = owner.Outline;
-            foreach (var child in owner.Children)
-            {
-                if (!child.IsVisible || child is not Border { BorderBrush: { } brush } box) continue;
-                var r = box.Bounds;
-                if (outline is not { } radius)
-                {
-                    var bottom = SnapY(r.Bottom);
-                    context.FillRectangle(brush, new Rect(r.X, bottom - ty, r.Width, ty));
-                    continue;
-                }
-                // Рамка внутри границ карточки (Margin задает промежуток): середина линии — на
-                // середине пикселя, тогда линия ровно в пиксель.
-                var (left, right) = (SnapX(r.X), SnapX(r.Right));
-                var (upper, lower) = (SnapY(r.Y), SnapY(r.Bottom));
-                var rect = new Rect(left + tx / 2, upper + ty / 2, Math.Max(0, right - left - tx), Math.Max(0, lower - upper - ty));
-                context.DrawRectangle(null, new Pen(brush, tx), rect, radius.TopLeft, radius.TopLeft);
-            }
-        }
+        // Кисти темы меняют цвет на месте: нарисованное раньше осталось бы прежнего цвета.
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
     }
+
+    // Запись ловит указатель всей своей площадью, а не только там, где залит фон.
+    public bool HitTest(Point point) => new Rect(Bounds.Size).Contains(point);
+
+    public override void Render(DrawingContext context)
+    {
+        var (w, h) = (Bounds.Width, Bounds.Height);
+        if (w <= 0 || h <= 0) return;
+        // Сколько пикселей экрана в единице рамки (масштаб приложения и монитора) и где ее начало.
+        // Координаты — свои, маленькие: глубина прокрутки на точность не влияет.
+        var (sx, sy, ox, oy, rs) = (1d, 1d, 0d, 0d, 1d);
+        if (TopLevel.GetTopLevel(this) is { } top && this.TransformToVisual(top) is { } m && m.M11 > 0 && m.M22 > 0)
+        {
+            rs = top.RenderScaling;
+            (sx, sy, ox, oy) = (m.M11 * rs, m.M22 * rs, m.M31 * rs, m.M32 * rs);
+        }
+        // Внутрь рамки: левый и верхний край — к следующему пикселю, правый и нижний — к
+        // предыдущему, чтобы линия не выходила за границы записи (у карточки — за обрезку).
+        double Up(double v, double o, double k) => (Math.Ceiling(o + v * k - 1e-3) - o) / k;
+        double Down(double v, double o, double k) => (Math.Floor(o + v * k + 1e-3) - o) / k;
+        var physical = LineMetrics.PhysTarget(rs);
+        var (tx, ty) = (physical / sx, physical / sy);
+        var line = BorderBrush;
+        if ((Parent as ViewWindowPanel)?.Outline is not { } radius)
+        {
+            if (Background is { } fill) context.FillRectangle(fill, new Rect(0, 0, w, h));
+            if (line is not null)
+            {
+                var bottom = Down(h, oy, sy);
+                context.FillRectangle(line, new Rect(0, bottom - ty, w, ty));
+            }
+            return;
+        }
+        var (left, right) = (Up(0, ox, sx), Down(w, ox, sx));
+        var (upper, lower) = (Up(0, oy, sy), Down(h, oy, sy));
+        // Середина линии — на середине пикселя, тогда линия ровно в пиксель; фон — по той же
+        // кривой, половину линии снаружи закрывает сама линия.
+        var rect = new Rect(left + tx / 2, upper + ty / 2, Math.Max(0, right - left - tx), Math.Max(0, lower - upper - ty));
+        var r = radius.TopLeft;
+        if (Background is { } back) context.DrawRectangle(back, null, rect, r, r);
+        if (line is not null) context.DrawRectangle(null, new Pen(line, tx), rect, r, r);
+    }
+}
+
+/// <summary>Сдвиг столбцов свойств «Списка» по горизонтали — один на все строки вида. Задает его
+/// полоса прокрутки под списком (<see cref="ConstructorListView"/>), строки читают при размещении.</summary>
+internal sealed class ViewRowScroll
+{
+    public double Offset { get; set; }
 }
 
 /// <summary>
 /// Строка «Списка»: название, затем свойства столбцами. Ширины свойств у всех строк вида одни
 /// (<see cref="Widths"/>), поэтому столбцы ровные. Узкая панель (открыта страница записи) сначала
-/// сжимает название до 140, затем свойства — поровну по доле, но не уже 64.
+/// сжимает название до <see cref="TitleMin"/>; дальше название закреплено слева, а свойства своей
+/// ширины уходят под него и прокручиваются полосой под списком (<see cref="ViewRowScroll"/>).
+/// Раньше свойства сжимались до 64, а название — до нуля, и при сужении строка теряла главное.
 /// </summary>
 internal sealed class ViewRowPanel : Panel
 {
-    public const double Gap = 16, TitleMin = 140, CellMin = 64;
+    public const double Gap = 16, TitleMin = 140;
 
-    public IReadOnlyList<double> Widths { get; init; } = [];
+    private readonly IReadOnlyList<double> _widths;
+    private readonly ViewRowScroll _scroll;
+    private readonly Control _title;
+    private readonly Strip _strip;
 
-    private double[] Columns(double width)
+    public ViewRowPanel(Control title, IEnumerable<Control> cells, IReadOnlyList<double> widths, ViewRowScroll scroll)
     {
-        var count = Math.Min(Widths.Count, Math.Max(0, Children.Count - 1));
-        var result = new double[count + 1];
-        var gaps = count * Gap;
-        var wanted = 0d;
-        for (var i = 0; i < count; i++) wanted += Widths[i];
-        if (double.IsInfinity(width) || width - gaps - wanted >= TitleMin)
-        {
-            for (var i = 0; i < count; i++) result[i + 1] = Widths[i];
-            result[0] = double.IsInfinity(width) ? TitleMin : width - gaps - wanted;
-            return result;
-        }
-        var room = Math.Max(0, width - gaps - TitleMin);
-        var scale = wanted > 0 ? room / wanted : 0;
-        var used = 0d;
-        for (var i = 0; i < count; i++) used += result[i + 1] = Math.Max(CellMin, Widths[i] * scale);
-        result[0] = Math.Max(0, width - gaps - used);
-        return result;
+        _widths = widths;
+        _scroll = scroll;
+        _title = title;
+        _strip = new Strip(this) { ClipToBounds = true };
+        foreach (var cell in cells) _strip.Children.Add(cell);
+        Children.Add(_title);
+        Children.Add(_strip);
+    }
+
+    /// <summary>Ширина свойств со своими промежутками — без названия.</summary>
+    public static double CellsWidth(IReadOnlyList<double> widths) => widths.Sum() + widths.Count * Gap;
+
+    /// <summary>Ширина строки, при которой названию остается <see cref="TitleMin"/>, а свойствам —
+    /// их ширины. Строка уже — свойства прокручиваются.</summary>
+    public static double ContentWidth(IReadOnlyList<double> widths) => TitleMin + CellsWidth(widths);
+
+    /// <summary>Свойства сдвинули полосой — переложить только их.</summary>
+    public void InvalidateCells() => _strip.InvalidateArrange();
+
+    private double TitleWidth(double width)
+    {
+        if (double.IsInfinity(width)) return TitleMin;
+        if (_widths.Count == 0) return Math.Max(0, width);
+        return Math.Max(Math.Min(TitleMin, Math.Max(0, width)), width - CellsWidth(_widths));
     }
 
     protected override Size MeasureOverride(Size availableSize)
     {
-        var columns = Columns(availableSize.Width);
-        var height = 0d;
-        for (var i = 0; i < Children.Count; i++)
-        {
-            var width = i < columns.Length ? columns[i] : 0;
-            Children[i].Measure(new Size(width, availableSize.Height));
-            height = Math.Max(height, Children[i].DesiredSize.Height);
-        }
-        var total = columns.Sum() + (columns.Length - 1) * Gap;
-        return new Size(double.IsInfinity(availableSize.Width) ? total : availableSize.Width, height);
+        var title = TitleWidth(availableSize.Width);
+        _title.Measure(new Size(title, availableSize.Height));
+        var rest = double.IsInfinity(availableSize.Width) ? CellsWidth(_widths) : Math.Max(0, availableSize.Width - title);
+        _strip.Measure(new Size(Math.Max(0, rest - (_widths.Count > 0 ? Gap : 0)), availableSize.Height));
+        var height = Math.Max(_title.DesiredSize.Height, _strip.DesiredSize.Height);
+        return new Size(double.IsInfinity(availableSize.Width) ? title + CellsWidth(_widths) : availableSize.Width, height);
     }
 
     protected override Size ArrangeOverride(Size finalSize)
     {
-        var columns = Columns(finalSize.Width);
-        var x = 0d;
-        for (var i = 0; i < Children.Count; i++)
-        {
-            var width = i < columns.Length ? columns[i] : 0;
-            Children[i].Arrange(new Rect(x, 0, width, finalSize.Height));
-            x += width + Gap;
-        }
+        var title = TitleWidth(finalSize.Width);
+        _title.Arrange(new Rect(0, 0, title, finalSize.Height));
+        var left = title + (_widths.Count > 0 ? Gap : 0);
+        _strip.Arrange(new Rect(left, 0, Math.Max(0, finalSize.Width - left), finalSize.Height));
         return finalSize;
+    }
+
+    // Свойства за названием: свои ширины, сдвиг — общий у всех строк, все, что левее начала полосы,
+    // обрезано (под название не залезает).
+    private sealed class Strip(ViewRowPanel owner) : Panel
+    {
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            var height = 0d;
+            for (var i = 0; i < Children.Count; i++)
+            {
+                Children[i].Measure(new Size(i < owner._widths.Count ? owner._widths[i] : 0, availableSize.Height));
+                height = Math.Max(height, Children[i].DesiredSize.Height);
+            }
+            return new Size(double.IsInfinity(availableSize.Width) ? 0 : availableSize.Width, height);
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var total = Math.Max(0, CellsWidth(owner._widths) - Gap);
+            var x = -Math.Clamp(owner._scroll.Offset, 0, Math.Max(0, total - finalSize.Width));
+            for (var i = 0; i < Children.Count; i++)
+            {
+                var width = i < owner._widths.Count ? owner._widths[i] : 0;
+                Children[i].Arrange(new Rect(x, 0, width, finalSize.Height));
+                x += width + Gap;
+            }
+            return finalSize;
+        }
     }
 }
 

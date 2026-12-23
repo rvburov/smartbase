@@ -66,8 +66,9 @@ public sealed class PropertyPointerEventArgs(PropertyHit hit, PointerPressedEven
 /// серой подложке, иконка типа и подпись, ручка ⋮ между колонками, значение по типу — так же, как
 /// выглядели контролы в карточках (TextBox, ComboBox, галочка, дата, файл, связь, мультисписок в
 /// плоском режиме). Геометрия — один в один с прежней карточкой: Border.proprow (рамка 1, отступы
-/// 10,3, скругление 8, высота 40, зазор 6), колонка названий заданной ширины, ручка 18, значение
-/// правее ручки с отступом 2,5 (положение округляется как раскладка Avalonia). Цена кадра зависит
+/// 10,3, скругление 8, высота 40, зазор 6 — у стандартной плотности строк, см. <see cref="Density"/>),
+/// колонка названий заданной ширины, ручка 18, значение правее ручки с отступом 2,5 (положение
+/// округляется как раскладка Avalonia). Цена кадра зависит
 /// только от числа карточек в окне; тысяча свойств стоит столько же, сколько двадцать.
 ///
 /// Настоящие редакторы (те же контролы, что раньше стояли в карточках) панель
@@ -80,14 +81,24 @@ public sealed class PropertyPointerEventArgs(PropertyHit hit, PointerPressedEven
 public sealed class PropertySurface : Control, IEditorSurface
 {
     // Геометрия карточки (DIP) — как у Border.proprow и ItemsControl с полями 16,16,16,10.
-    public const double CardHeight   = 40;
-    public const double CardGap      = 6;
-    public const double Pitch        = CardHeight + CardGap;
+    // Высота карточки, зазор и отступ по вертикали идут за настройкой «Плотность строк таблицы»:
+    // карточка на 4 выше строки таблицы. Компактная (строка 28) — 32, зазор 4, без отступа сверху
+    // и снизу, чтобы мультисписок и связь (30) вошли; стандартная (36) — 40, 6 и 3, как было до
+    // настройки; просторная (44) — 48, 8 и 3.
+    public static (double Height, double Gap, double PadV) Density(int rowHeight) => rowHeight switch
+    {
+        <= 28 => (32, 4, 0),
+        >= 44 => (48, 8, 3),
+        _     => (40, 6, 3),
+    };
+    public double CardHeight { get; private set; } = 40;
+    public double CardGap    { get; private set; } = 6;
+    public double PadV       { get; private set; } = 3;    // Padding карточки по вертикали
+    public double Pitch      => CardHeight + CardGap;
     public const double MarginTop    = 16;
     public const double MarginSide   = 16;
     public const double MarginBottom = 10;
     public const double Pad          = 10;   // Padding карточки по горизонтали
-    public const double PadV         = 3;    // Padding карточки по вертикали
     public const double BorderWidth  = 1;
     public const double Radius       = 8;
     public const double GripWidth    = 18;
@@ -218,7 +229,7 @@ public sealed class PropertySurface : Control, IEditorSurface
     public Rect CardRect(int index) => new(MarginSide, MarginTop + index * Pitch - _offsetY, CardWidth, CardHeight);
 
     /// <summary>Область содержимого карточки (внутри рамки и отступов).</summary>
-    private static Rect ContentRect(Rect card) =>
+    private Rect ContentRect(Rect card) =>
         new(card.X + BorderWidth + Pad, card.Y + BorderWidth + PadV,
             Math.Max(0, card.Width - 2 * (BorderWidth + Pad)), Math.Max(0, card.Height - 2 * (BorderWidth + PadV)));
 
@@ -363,6 +374,8 @@ public sealed class PropertySurface : Control, IEditorSurface
         FontScale.Changed         += OnMetricsChanged;
         ActualThemeVariantChanged += OnThemeChanged;
         FileProbe.Resolved        += RequestInvalidate;
+        ConstructorSettings.Changed += ApplyDensity;
+        ApplyDensity();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -371,11 +384,24 @@ public sealed class PropertySurface : Control, IEditorSurface
         FontScale.Changed         -= OnMetricsChanged;
         ActualThemeVariantChanged -= OnThemeChanged;
         FileProbe.Resolved        -= RequestInvalidate;
+        ConstructorSettings.Changed -= ApplyDensity;
         base.OnDetachedFromVisualTree(e);
         CancelDrag();
     }
 
     private void OnThemeChanged(object? sender, EventArgs e) => OnMetricsChanged();
+
+    // Плотность поменяли в настройках — карточки перестраиваются на месте, список пересчитывает
+    // протяженность.
+    private void ApplyDensity()
+    {
+        var (height, gap, padV) = Density(ConstructorSettings.RowHeight);
+        if (height == CardHeight && gap == CardGap && padV == PadV) return;
+        CardHeight = height; CardGap = gap; PadV = padV;
+        ClampOffset();
+        ExtentChanged?.Invoke(this, EventArgs.Empty);
+        RaiseViewChanged();
+    }
 
     private void OnMetricsChanged()
     {

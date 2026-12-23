@@ -37,9 +37,9 @@ public sealed class CollectionViewLayoutTests
     }
 
     [Theory]
-    [InlineData(30, false, 30)]
-    [InlineData(38, false, 38)]
-    [InlineData(48, true, 62)]
+    [InlineData(28, false, 28)]
+    [InlineData(36, false, 36)]
+    [InlineData(44, true, 58)]
     public void List_row_height_is_density_plus_description(int density, bool description, double expected)
     {
         Assert.Equal(expected, CollectionViewLayout.ListRowHeight(density, description));

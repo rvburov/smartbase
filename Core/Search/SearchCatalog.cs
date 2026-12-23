@@ -3,9 +3,13 @@ using SmartBase.Utils;
 
 namespace SmartBase.Core.Search;
 
-/// <summary>Свойство коллекции для поиска: тип, настройка показа и пункты списка.</summary>
+/// <summary>Свойство коллекции для поиска: тип, настройка показа и пункты списка. Роли в
+/// разделах: дата начала события календаря (<see cref="IsCalStart"/>), исполнитель задачи
+/// (<see cref="IsTaskExec"/>) и ее стадия (<see cref="IsTaskStatus"/>) — по ним у записи значки
+/// «Календаря» и «Задач».</summary>
 public sealed record SearchFieldSource(int Id, string Name, string FieldType, string ConfigJson, bool IsDescription,
-                                       IReadOnlyList<string> Options)
+                                       IReadOnlyList<string> Options, bool IsCalStart = false, bool IsTaskExec = false,
+                                       bool IsTaskStatus = false)
 {
     private NumberFormat? _number;
     private string? _separator;
@@ -181,7 +185,36 @@ public sealed class SearchCatalog
             BaseName = place.Base.Name, Groups = place.Groups, Collection = place.Collection.Name,
             CollectionId = row.CollectionId,
             Order = ((long)place.Order << 32) + Math.Max(0, row.Position),
+            Calendar = CalendarMark(place.Collection, row),
+            Task = TaskMark(place.Collection, row),
         };
+    }
+
+    // Событие календаря — запись с датой в поле начала события; день и время — первой такой даты
+    // по порядку свойств, как ее показывает календарь.
+    private static SearchCalendarMark? CalendarMark(SearchCollectionSource collection, SearchRecordRow row)
+    {
+        foreach (var field in collection.Fields)
+        {
+            if (!field.IsCalStart || !row.Values.TryGetValue(field.Id, out var value)) continue;
+            if (DateValue.TryParse(value, out var date))
+                return new SearchCalendarMark(field.Id, date.Start, date.Start.ToString("dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return null;
+    }
+
+    // Задача — запись с исполнителем; в подсказке фамилия первого исполнителя и стадия задачи.
+    private static SearchTaskMark? TaskMark(SearchCollectionSource collection, SearchRecordRow row)
+    {
+        foreach (var field in collection.Fields)
+        {
+            if (!field.IsTaskExec || !row.Values.TryGetValue(field.Id, out var value) || string.IsNullOrWhiteSpace(value)) continue;
+            var surname = value.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0];
+            var stage = collection.Fields.FirstOrDefault(f => f.IsTaskStatus) is { } status
+                        && row.Values.TryGetValue(status.Id, out var shown) && !string.IsNullOrWhiteSpace(shown) ? shown.Trim() : null;
+            return new SearchTaskMark(field.Id, stage is null ? surname : surname + ", " + stage);
+        }
+        return null;
     }
 
     // Значение свойства записи, как его видит человек: дата «05.12.2026 11:00», число в формате

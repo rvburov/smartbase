@@ -642,6 +642,16 @@ export const tokens = {
       "dark": "#A2B0C5"
     },
     {
+      "key": "ColorOverlay",
+      "value": "#5216202F",
+      "label": "Затемнение под поиском",
+      "source": "Assets/Styles/Colors.axaml",
+      "cssValue": "#16202F52",
+      "programDark": "#1E263585",
+      "light": "#16202F52",
+      "dark": "#1E263585"
+    },
+    {
       "key": "ColorScrollbarTrack",
       "value": "#F8F8F8",
       "label": "Полоса прокрутки: дорожка",
@@ -870,10 +880,10 @@ export const tokens = {
     },
     {
       "key": "RowHeightTable",
-      "value": "36",
+      "value": "28",
       "label": "RowHeightTable",
       "source": "Assets/Styles/Controls.axaml",
-      "cssValue": "36px"
+      "cssValue": "28px"
     },
     {
       "key": "PopupContentWidth",
@@ -1183,6 +1193,7 @@ export const tokens = {
     "ColorPaneEdge": "#13243957",
     "ColorPaneShadow": "#101F3346",
     "ColorPaneGrip": "#64768D",
+    "ColorOverlay": "#5216202F",
     "ColorScrollbarTrack": "#F8F8F8",
     "ColorScrollbarThumb": "#C1C1C1",
     "ColorScrollbarThumbHover": "#A0A0A0",
@@ -1228,7 +1239,7 @@ export const tokens = {
     "BorderLineTopLeft": "1,1,0,0",
     "BorderLinePopup": "1",
     "RowHeightStandard": "36",
-    "RowHeightTable": "36",
+    "RowHeightTable": "28",
     "PopupContentWidth": "240",
     "PopupListHeight": "232",
     "PopupListMinHeight": "120",
@@ -1327,6 +1338,7 @@ export const tokens = {
     "ColorPaneEdge": "Color",
     "ColorPaneShadow": "Color",
     "ColorPaneGrip": "Color",
+    "ColorOverlay": "Color",
     "ColorScrollbarTrack": "Color",
     "ColorScrollbarThumb": "Color",
     "ColorScrollbarThumbHover": "Color",
@@ -1471,6 +1483,7 @@ export const tokens = {
     "ColorPaneEdge": "Assets/Styles/Colors.axaml",
     "ColorPaneShadow": "Assets/Styles/Colors.axaml",
     "ColorPaneGrip": "Assets/Styles/Colors.axaml",
+    "ColorOverlay": "Assets/Styles/Colors.axaml",
     "ColorScrollbarTrack": "Assets/Styles/Colors.axaml",
     "ColorScrollbarThumb": "Assets/Styles/Colors.axaml",
     "ColorScrollbarThumbHover": "Assets/Styles/Colors.axaml",
@@ -1616,6 +1629,7 @@ export const tokens = {
       "ColorPaneEdge": "#24395713",
       "ColorPaneShadow": "#1F334610",
       "ColorPaneGrip": "#64768D",
+      "ColorOverlay": "#16202F52",
       "ColorScrollbarTrack": "#F8F8F8",
       "ColorScrollbarThumb": "#C1C1C1",
       "ColorScrollbarThumbHover": "#A0A0A0",
@@ -1696,6 +1710,7 @@ export const tokens = {
       "ColorPaneEdge": "#EDF4FF16",
       "ColorPaneShadow": "#10182626",
       "ColorPaneGrip": "#A2B0C5",
+      "ColorOverlay": "#1E263585",
       "ColorScrollbarTrack": "#313844",
       "ColorScrollbarThumb": "#637187",
       "ColorScrollbarThumbHover": "#7A89A1",
@@ -1719,7 +1734,6 @@ export const tokens = {
       "combo-glyph": "#CC000000",
       "canvas": "#DDE5EF",
       "frame-line": "#6F8197",
-      "overlay": "#5216202F",
       "syntax-selection": "#5576B8FF"
     },
     "dark": {
@@ -1728,7 +1742,6 @@ export const tokens = {
       "combo-glyph": "#CCFFFFFF",
       "canvas": "#232831",
       "frame-line": "#5C687C",
-      "overlay": "#851E2635",
       "syntax-selection": "#4081B0FF"
     }
   },
@@ -1810,7 +1823,7 @@ export const tokens = {
     "pane-grip": "ColorPaneGrip",
     "canvas": "canvas",
     "frame-line": "frame-line",
-    "overlay": "overlay",
+    "overlay": "ColorOverlay",
     "syntax-selection": "syntax-selection",
     "weekend": "ColorWeekend",
     "drag-handle": "ColorDragHandle",
@@ -2416,9 +2429,9 @@ export const tokens = {
     "Views/MainWindow.axaml"
   ],
   "sourceHashes": {
-    "Assets/Styles/Colors.axaml": "bd9d3e497104bb6f2344ce4f354d09904a6c2aefedecb1f231fc645fa759593e",
+    "Assets/Styles/Colors.axaml": "bf1e6a36bb8fa58eddef185471102d586366c19607863b5c91063b184edeeec3",
     "Assets/Styles/Typography.axaml": "5d4ef55a95556fb813b8236480d68bcdfea8466e88bbd8bc375bb14a83b3f961",
-    "Assets/Styles/Controls.axaml": "f85e0a65c3661acb58bf83c85f02ff17ca1fd3ee2dcb1f8b1199b323ad8a71fc",
+    "Assets/Styles/Controls.axaml": "4faea8cd7f1bca9552baae63ca2d1fb9165895c2129e2baeef9afb37003eef07",
     "Assets/Styles/WindowMetrics.axaml": "d60ab555982f3cb9334a29f9b0afdfd92c5b1995bfaffa0b74588ac32e896067",
     "Assets/Styles/Icons.axaml": "df07a28b9089fa45b5b946572fe9d73dbef650d4dcb45e9a0bd94b34009b7d3b",
     "Assets/Styles/SettingRows.axaml": "13fca1d00a579d635938162ee629d826551887fb32cb0bd3b9597289de405c36",
@@ -2432,14 +2445,14 @@ export const tokens = {
     "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
     "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
     "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
-    "Views/MainWindow.axaml": "b34137301aae3527f11496f0f3bbeb3b0a41e4b62031688f547605a3304859f1"
+    "Views/MainWindow.axaml": "714dd002de0aeb3d05b817734728e8656a1ab5af9fe9040c893eb11fa1929312"
   },
   "metadata": {
     "schemaVersion": 3,
     "units": "Avalonia DIP; 1 DIP = 1 CSS px at scale 1",
     "generator": "mockup/scripts/sync-tokens.py",
     "generatorSha256": "590ccac4a8ba26056afbf00c6d34923b763e4259e50808ebbe05d98325442881",
-    "tokensSha256": "9675f2a0ae52b724add885e3f57b0c1e79e4b8897079b39d512bf271d20d78e7",
-    "sourceDigest": "ba77b6f6b6277434d5d5fdbe7b28d73c198fa3df2bce9d942670a6b618c06c93"
+    "tokensSha256": "79a73eef21f51f41fbcbc2d48f4b38f4ed473862de958c8c763189dd26f458e3",
+    "sourceDigest": "0e74ee2eaf951a666a587008d194b2f6df01bb198b1212fd24ef5ca741d0bc98"
   }
 };

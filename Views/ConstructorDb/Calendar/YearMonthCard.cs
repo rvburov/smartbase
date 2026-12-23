@@ -139,6 +139,18 @@ internal sealed class YearMonthCard : Control
         Cursor = null;
     }
 
+    /// <summary>Раскрыть список событий дня, как нажатием по его числу (событие, найденное поиском
+    /// по данным). false — дня в этом месяце нет или он не нажимается (выходной пятидневки).</summary>
+    public bool TapDay(DateTime date)
+    {
+        if (date.Year != _year || date.Month != _month) return false;
+        var first = new DateTime(_year, _month, 1);
+        var i = date.Day - 1 + ((int)first.DayOfWeek + 6) % 7;
+        if (i is < 0 or > 41 || !Clickable(DayAt(i))) return false;
+        DayTapped?.Invoke(this, CellRect(i), DayAt(i).Date);
+        return true;
+    }
+
     /// <summary>Нажатие по числу — на весь прямоугольник ячейки, как прежняя рамка нажатия.</summary>
     public void OnTapped(Point p)
     {

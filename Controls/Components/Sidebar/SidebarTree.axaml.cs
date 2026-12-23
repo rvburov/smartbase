@@ -348,14 +348,11 @@ public partial class SidebarTree : UserControl
 
     // ── Найденное поиском по данным ──────────────────────────────────────────────
 
-    private (int DbId, string Type, int Id)? _found;
-    private IDisposable? _foundTimer;
-
     /// <summary>
     /// Показать группу или коллекцию, найденную поиском по данным: раскрыть ее родителей (у
-    /// группы — и ее саму), прокрутить к строке и подсветить строку на 1,8 с. Коллекцию это не
-    /// открывает — открывает вызывающий, как щелчок по строке. Скрытая в разделе коллекция в
-    /// дереве не показана — тогда false.
+    /// группы — и ее саму), выделить строку, как щелчком по ней, и прокрутить к ней. Коллекцию
+    /// это не открывает — открывает вызывающий, как щелчок по строке. Скрытая в разделе коллекция
+    /// в дереве не показана — тогда false.
     /// </summary>
     public bool Reveal(int dbId, string nodeType, int id)
     {
@@ -363,23 +360,15 @@ public partial class SidebarTree : UserControl
         if (target is null) return false;
         ExpandAncestors(_roots, target);
         if (target.IsGroup) target.IsExpanded = true;
-        _found = (dbId, nodeType, id);
+        _selectedNodes.Clear();
+        _selectedNodes.Add(target);
         RebuildRows();
         var index = -1;
         for (var i = 0; i < _rows.Count; i++)
             if (ReferenceEquals(_rows[i].Node, target)) { index = i; break; }
         if (index >= 0) Dispatcher.UIThread.Post(() => RowsHost.ScrollIntoView(index), DispatcherPriority.Background);
-        _foundTimer?.Dispose();
-        _foundTimer = DispatcherTimer.RunOnce(() =>
-        {
-            _found = null;
-            foreach (var row in _rows) row.Found = false;
-        }, TimeSpan.FromSeconds(1.8));
         return true;
     }
-
-    private bool IsFound(SidebarNode n) =>
-        _found is { } f && n.DbId == f.DbId && n.NodeType == f.Type && n.Id == f.Id;
 
     // ── Плоский список видимых строк ─────────────────────────────────────────────
 
@@ -478,7 +467,7 @@ public partial class SidebarTree : UserControl
     {
         foreach (var n in nodes)
         {
-            var row = new SidebarRow(n, depth, _mode, IsChecked(n), _selectedNodes.Contains(n)) { Found = IsFound(n) };
+            var row = new SidebarRow(n, depth, _mode, IsChecked(n), _selectedNodes.Contains(n));
             if (n.IsDatabase && !n.IsPending && _dbStatus.TryGetValue(n.DbId, out var status))
                 row.SetStatus(status, false);
             into.Add(row);
@@ -2987,7 +2976,6 @@ public partial class SidebarRow : ObservableObject
     private static readonly IBrush CollIcon     = Brush("BrushLink",         "#005FB8");
     private static readonly IBrush AccentLight = Brush("BrushAccentLight",   "#E5F0FF");
     private static readonly IBrush Hover       = Brush("BrushHover",         "#F2F2F2");
-    private static readonly IBrush Highlight   = Brush("BrushHighlight",     "#FFF0C5");
     private static readonly IBrush Secondary   = Brush("BrushSecondaryText", "#8E8E93");
     private static readonly IBrush Primary     = Brush("BrushPrimaryText",   "#1C1C1E");
     private static readonly IBrush Red         = Brush("BrushRed",           "#FF3B30");
@@ -3012,9 +3000,6 @@ public partial class SidebarRow : ObservableObject
     [ObservableProperty] private bool _hovered;
     [ObservableProperty] private bool _checked;
     [ObservableProperty] private bool _selected;
-    // Найдена поиском по данным: строка недолго подсвечена (поверх выделения — найденное
-    // обычно тут же и открыто, а голубая подложка спрятала бы подсветку).
-    [ObservableProperty] private bool _found;
 
     // Ширина, ОДИНАКОВАЯ у всех строк списка (ее считает SidebarTree.MeasureRowWidth).
     // Нужна из-за виртуализации: экстент горизонтальной прокрутки панель считает по
@@ -3056,7 +3041,6 @@ public partial class SidebarRow : ObservableObject
         Mode          = fresh.Mode;
         Checked       = fresh.Checked;
         Selected      = fresh.Selected;
-        Found         = fresh.Found;
         Status        = fresh.Status;
         StatusFailed  = fresh.StatusFailed;
         _isFirstRow   = isFirstRow;
@@ -3074,7 +3058,7 @@ public partial class SidebarRow : ObservableObject
     public IBrush StatusBrush => StatusFailed ? Red : Secondary;
 
     // Строка повторяет СТРУКТУРУ строки таблицы: контент = высота ячейки (токен RowHeightTable —
-    // 36 стандартно, 28 или 44 по настройке «Плотность строк таблицы»), а линия-разделитель
+    // 28 стандартно, 36 или 44 по настройке «Плотность строк таблицы»), а линия-разделитель
     // ДОБАВЛЯЕТСЯ снизу отдельным элементом толщиной SeparatorThickness (тот же
     // зум-компенсированный токен, что у линий сетки таблицы = ровно 1 физ. пиксель). Итог: шаг строки
     // данных = высота ячейки + линия, ровно как у таблицы (высота строки задает только ячейки, линия
@@ -3135,12 +3119,10 @@ public partial class SidebarRow : ObservableObject
     public IBrush NameBrush => Node.IsPending ? Secondary : Selected ? SelectedText : Primary;
 
     public IBrush RowBackground =>
-        Found    ? Highlight   :
         Selected ? AccentLight :
         Hovered  ? Hover       : Brushes.Transparent;
 
     partial void OnHoveredChanged(bool value)  => OnPropertyChanged(nameof(RowBackground));
-    partial void OnFoundChanged(bool value)    => OnPropertyChanged(nameof(RowBackground));
     partial void OnStatusChanged(string? value)
     {
         OnPropertyChanged(nameof(HasStatus));

@@ -258,6 +258,26 @@ public partial class ConstructorControllerView : UserControl
         if (_repository is { } source) _ = OpenAsync(source, collectionId);
     }
 
+    // Запись, найденная поиском по данным: выделяется в виде коллекции, когда та откроется.
+    private (ConstructorRepository Repository, int CollectionId, int RecordId, Action? Hidden, DateTime Until)? _foundRecord;
+
+    /// <summary>Показать запись, найденную поиском по данным, в виде ее коллекции: выделена, как
+    /// щелчком, и на экране. Заказывается до открытия коллекции (<see cref="OpenFrom"/>): вид
+    /// выделит запись, когда покажет коллекцию. <paramref name="hidden"/> — записи в виде не
+    /// видно: ее скрывает отбор таблицы или «Отображение».</summary>
+    public void RevealRecord(ConstructorRepository repository, int collectionId, int recordId, Action? hidden = null) =>
+        _foundRecord = (repository, collectionId, recordId, hidden, DateTime.UtcNow.AddSeconds(10));
+
+    private void TryRevealFoundRecord()
+    {
+        if (_foundRecord is not { } found) return;
+        if (DateTime.UtcNow > found.Until) { _foundRecord = null; return; }
+        if (!ReferenceEquals(found.Repository, _repository) || found.CollectionId != _currentCollectionId) return;
+        _foundRecord = null;
+        if (RecordsShown) ListViewCtrl.ShowRecord(found.RecordId, found.Hidden);
+        else TableViewCtrl.ShowRecord(found.RecordId, found.Hidden);
+    }
+
     // Новая коллекция открывается сразу: название (из дерева) в заголовке, вид на месте, а пока
     // коллекция читается в фоне, в его строках, рядах или карточках стоит «Загрузка…». Таблица
     // строит столбцы по снимку коллекции — до него она пуста, а «Список» и «Карточки» читают
@@ -440,6 +460,7 @@ public partial class ConstructorControllerView : UserControl
         {
             ListViewCtrl.Load(source, collection, snapshot, mode, countHint: known > 0 ? known : null);
             if (!wasRecords && selection.Count > 0) ListViewCtrl.Select(selection);
+            TryRevealFoundRecord();
             return;
         }
 
@@ -459,6 +480,7 @@ public partial class ConstructorControllerView : UserControl
         ListViewCtrl.Clear();
         TableViewCtrl.Load(source, collection, snapshot);
         if (wasRecords && selection.Count > 0) TableViewCtrl.SelectRecords(selection);
+        TryRevealFoundRecord();
     }
 
     private int _switchGeneration;

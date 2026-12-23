@@ -32,7 +32,10 @@ const primaryScreens = [
 const screenCatalog = screens.screenCatalog || primaryScreens;
 const state = { key:'screen/constructor', scale:'fit', sidebar:true, modalReturn:null, edits:{}, restoring:false, rendering:false, viewDispose:null, modalDispose:null };
 
-function fields(root) { return [...root.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(element=>!['password','file'].includes(element.type)&&!element.matches('[data-secret],[data-control="FreeTextBox"],[data-sb-calendar-view],[data-sb-collection-view],.sb-view-properties input,[data-navigation],[data-setting="ScaleSlider"],.sb-titlebar *')); }
+// Значения записей (ячейки таблицы и поля страницы записи) живут в данных разделов (screens.js), а не в
+// снимке полей: снимок по номеру поля вписал бы значения одной записи в другую и вернул бы старые.
+// В сохраненный HTML записи уходят отдельно — script#prototype-records.
+function fields(root) { return [...root.querySelectorAll('input,select,textarea,[contenteditable="true"]')].filter(element=>!['password','file'].includes(element.type)&&!element.matches('[data-secret],[data-control="FreeTextBox"],[data-sb-calendar-view],[data-sb-collection-view],.sb-view-properties input,[data-navigation],[data-setting="ScaleSlider"],.sb-titlebar *,[data-cell],[data-record-field]')); }
 function fieldKey(element,index) { return element.id?'id:'+element.id:element.dataset.control?'control:'+element.dataset.control:element.name?'name:'+element.name:'index:'+index; }
 function remember() {
   if(state.restoring||state.rendering)return;
@@ -163,6 +166,7 @@ async function saveHTML() {
   clone.querySelector('#modal-layer').replaceChildren();clone.querySelector('#modal-layer').hidden=true;
   clone.querySelector('#css-source').textContent=$('css-source').value;
   clone.querySelector('#prototype-edits').textContent=JSON.stringify(state.edits).replace(/</g,'\\u003c');
+  clone.querySelector('#prototype-records').textContent=JSON.stringify(screens.recordData()).replace(/</g,'\\u003c');
   clone.querySelector('#workbench-status').textContent='';
   for(const element of clone.querySelectorAll('script'))element.textContent=element.textContent.replace(/<\/script/gi,'<\\/script');
   for(const element of clone.querySelectorAll('style'))element.textContent=element.textContent.replace(/<\/style/gi,'<\\/style');
@@ -175,6 +179,7 @@ async function saveHTML() {
 function init() {
   fillPicker();
   try {state.edits=JSON.parse($('prototype-edits').textContent)||{};}catch{state.edits={};}
+  try {screens.loadRecordData(JSON.parse($('prototype-records')?.textContent||'null'));}catch{}
   const initial=location.hash.replace(/^#\/?/,'');
   state.key=initial||document.body.dataset.initialView||'screen/constructor';
   $('css-source').value=$('design-overrides').textContent;
@@ -224,6 +229,6 @@ function init() {
   // Значок окна хранится один раз — в ссылке на значок страницы.
   for(const image of document.querySelectorAll('[data-app-icon]'))appIcon(image);
   // Страница просмотра навешивается на уже собранный экран и работает через его поля.
-  startPanes();startTableMenu();startDialogFocus();startViewer();startWindow();startSyntax();startTitlebar({open:reopen});
+  startPanes();startTableMenu();startDialogFocus();startViewer();startWindow();startSyntax();startTitlebar({open:reopen,where:()=>state.key});
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();

@@ -81,7 +81,8 @@
   всегда), подтверждение удаления (`constructorConfirmDelete`, стандарт true; предупреждения
   `RelationDeleteImpact` и `RoleLossWarning` ему НЕ подчиняются), цвет новой коллекции
   (`constructorNewCollectionColor`, стандарт `#007AFF` + палитра `AppPalette`), плотность строк
-  (`constructorRowHeight`: 28/36/44), стандартная ширина столбца (`constructorColWidth`,
+  (`constructorRowHeight`: 28/36/44, стандарт 28 — «Компактная» с 24.12.2026; ей же следуют карточки
+  свойств страницы записи: 32/40/48, зазор 4/6/8), стандартная ширина столбца (`constructorColWidth`,
   100–400, стандарт 160 = прежняя константа `MinColWidth`), ручные размеры у новых коллекций
   (`constructorColResize` / `constructorRowResize` — их отдает `GetUiSettings` коллекции без
   своей записи, ровно как `constructorView`), открытие записи двойным кликом
@@ -100,7 +101,7 @@
   JSON — см. [ConstructorFilterMemory](../../../Utils/ConstructorFilterMemory.cs), 20 коллекций
   и не более 100 значений на столбец). Выключение «запоминать» стирает запомненное.
   Восемь пунктов «Списка» и «Карточек» (там же, после «Досоздавать строки и столбцы»):
-  плотность строк списка (`constructorListRowHeight`: 30/38/48, стандарт 38), предел свойств
+  плотность строк списка (`constructorListRowHeight`: 28/36/44 — высоты строки таблицы, стандарт 28; прежние 30/38/48 читаются как тот же вариант), предел свойств
   строки (`constructorListProperties`: 3/5 — `CollectionViewProperties.ListLimits`), описание под
   названием (`constructorListDescription`), чередование фона (`constructorListStripes`), размер
   карточки (`constructorCardSize`: `small`/`medium`/`large`, стандарт `medium`; ширина, строки

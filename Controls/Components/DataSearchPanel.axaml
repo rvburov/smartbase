@@ -3,11 +3,13 @@
              x:Class="SmartBase.Controls.Components.DataSearchPanel"
              IsVisible="False">
 
-    <!-- Поиск по данным: панель поверх полосы заголовка и рабочей области (как быстрый переход
-         в редакторах кода). Слой во все окно, но без подложки — мимо панели нажатия идут дальше,
-         а окно закрывает поиск по такому нажатию (MainWindow.DataSearch.cs). Панель следует
-         масштабу интерфейса, как прочие всплывающие окна. Ищет только по данным: группы,
-         коллекции, свойства и записи (Core/Search, docs/developer/features/data-search.md).
+    <!-- Поиск по данным: список найденного под полем поиска полосы заголовка (через 4), поверх
+         затемненной рабочей области. Запрос набирается в самом поле полосы (AppTitleBar),
+         панель к нему подключена (Attach). Слой во все окно, но без подложки — мимо панели
+         нажатия идут дальше, а окно закрывает поиск по такому нажатию
+         (MainWindow.DataSearch.cs). Панель следует масштабу интерфейса, как прочие всплывающие
+         окна. Ищет только по данным: группы, коллекции, свойства и записи (Core/Search,
+         docs/developer/features/data-search.md).
          Вид согласован в макете: mockup/js/titlebar.js и mockup/styles/components/titlebar.css. -->
     <UserControl.Styles>
         <Style Selector="Border.searchBox">
@@ -16,22 +18,6 @@
             <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
             <Setter Property="CornerRadius"    Value="{StaticResource RadiusMedium}" />
             <Setter Property="BoxShadow"       Value="{DynamicResource ShadowPopup}" />
-        </Style>
-
-        <!-- Поле запроса без своей рамки: рамку дает сама панель. -->
-        <Style Selector="TextBox.searchInput">
-            <Setter Property="Background"               Value="Transparent" />
-            <Setter Property="BorderThickness"          Value="0" />
-            <Setter Property="Padding"                  Value="4,0" />
-            <Setter Property="MinHeight"                Value="0" />
-            <Setter Property="FontSize"                 Value="{DynamicResource FontSizeH3}" />
-            <Setter Property="Foreground"               Value="{StaticResource BrushPrimaryText}" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
-        </Style>
-        <Style Selector="TextBox.searchInput /template/ TextBlock#PART_Watermark">
-            <Setter Property="Foreground"        Value="{StaticResource BrushSecondaryText}" />
-            <Setter Property="FontSize"          Value="{DynamicResource FontSizeH3}" />
-            <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
         <!-- Разделы поиска: где искать. Выбранный — синяя рамка, голубой фон, синяя подпись. -->
@@ -89,6 +75,18 @@
             <Setter Property="Background" Value="{StaticResource BrushAccentLight}" />
         </Style>
 
+        <!-- Значок раздела у записи: «Календарь», «Задачи», «Конструктор» цветами панели разделов,
+             знак 14 в квадрате 20; щелчок открывает запись в этом разделе. -->
+        <Style Selector="Border.searchMark">
+            <Setter Property="Width"        Value="20" />
+            <Setter Property="Height"       Value="20" />
+            <Setter Property="CornerRadius" Value="{StaticResource RadiusMedium}" />
+            <Setter Property="Background"   Value="Transparent" />
+        </Style>
+        <Style Selector="Border.searchMark:pointerover">
+            <Setter Property="Background" Value="{StaticResource BrushHover}" />
+        </Style>
+
         <!-- Знак запроса: моноширинная плашка, как код. -->
         <Style Selector="Border.token">
             <Setter Property="Padding"           Value="6,1" />
@@ -103,10 +101,12 @@
             <Setter Property="LineHeight" Value="16" />
         </Style>
 
-        <!-- Клавиша в подвале. -->
+        <!-- Клавиша в подвале: плашка высотой 16, стрелки — квадратные 16 × 16 со значком 12. -->
         <Style Selector="Border.key">
             <Setter Property="Padding"         Value="4,0" />
-            <Setter Property="Margin"          Value="6,0,2,0" />
+            <Setter Property="MinWidth"        Value="16" />
+            <Setter Property="Height"          Value="16" />
+            <Setter Property="Margin"          Value="12,0,4,0" />
             <Setter Property="BorderBrush"     Value="{StaticResource BrushLineStrong}" />
             <Setter Property="BorderThickness" Value="{DynamicResource BorderLine}" />
             <Setter Property="CornerRadius"    Value="{StaticResource RadiusXS}" />
@@ -114,39 +114,28 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <Style Selector="Border.key.next">
-            <Setter Property="Margin" Value="0,0,2,0" />
+            <Setter Property="Margin" Value="-1,0,4,0" />
+        </Style>
+        <Style Selector="Border.key.arrow">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Width"   Value="16" />
         </Style>
         <Style Selector="Border.key > TextBlock">
-            <Setter Property="FontSize" Value="{DynamicResource FontSizeSmall}" />
+            <Setter Property="FontSize"          Value="{DynamicResource FontSizeSmall}" />
+            <Setter Property="Foreground"        Value="{StaticResource BrushPrimaryText}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
         </Style>
     </UserControl.Styles>
 
     <Panel>
+        <!-- Верх списка — под полем поиска через 4: поле 30 по центру полосы 40 кончается на 35. -->
         <LayoutTransformControl x:Name="ZoomHost" HorizontalAlignment="Center" VerticalAlignment="Top"
-                                Margin="0,3,0,0">
+                                Margin="0,39,0,0">
             <Border x:Name="Box" Classes="searchBox" Width="640" KeyboardNavigation.TabNavigation="Cycle">
                 <!-- Внутренняя рамка срезает подвал по скруглению; тень у внешней не срезается. -->
                 <Border CornerRadius="7" ClipToBounds="True">
                 <DockPanel>
-                    <!-- Поле запроса: значок и строка ввода крупным шрифтом. -->
-                    <Border DockPanel.Dock="Top" Height="36" Padding="11,0,6,0"
-                            BorderBrush="{StaticResource BrushSeparator}"
-                            BorderThickness="{DynamicResource BorderLineBottom}">
-                        <Grid ColumnDefinitions="Auto,*">
-                            <Viewbox Width="{StaticResource IconSizeSmall}" Height="{StaticResource IconSizeSmall}"
-                                     VerticalAlignment="Center" Margin="0,0,6,0">
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="{StaticResource IconSearch}"
-                                          Stroke="{StaticResource BrushSecondaryText}"
-                                          StrokeThickness="{StaticResource IconStrokeSmall}"
-                                          StrokeLineCap="Round" StrokeJoin="Round" />
-                                </Canvas>
-                            </Viewbox>
-                            <TextBox Grid.Column="1" x:Name="Query" Classes="searchInput borderless"
-                                     Watermark="Найти группу, коллекцию, свойство или запись" />
-                        </Grid>
-                    </Border>
-
                     <!-- Где искать: «Все» и виды данных с числом найденного. -->
                     <Border DockPanel.Dock="Top" Padding="10,7"
                             BorderBrush="{StaticResource BrushSeparator}"

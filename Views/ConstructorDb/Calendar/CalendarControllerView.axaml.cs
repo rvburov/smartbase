@@ -25,7 +25,6 @@ public partial class CalendarControllerView : UserControl
     private bool _weekCentered;
     // Активные коллекции по БД (DbId → набор id). null до первого SetActiveIds.
     private Dictionary<int, HashSet<int>>? _activeByDb;
-    private string _searchQuery = "";
     // Созданная/измененная запись (или последняя копия после дублирования): Журнал и Расписание
     // после обновления остаются на месте, а к САМОЙ записи (с центрированием) едут, только если
     // ее строка сейчас не видна. Одноразовая — сбрасывается в RefreshCurrent.
@@ -41,6 +40,10 @@ public partial class CalendarControllerView : UserControl
     // (выделение переходит с оригиналов), перенесенную или измененную, как после нажатия по ней.
     // Одноразовое, как дельта.
     private List<CalendarRecord>? _selectAfter;
+    // Событие, найденное поиском по данным: Расписание и Журнал едут к нему и при свежей загрузке,
+    // Год раскрывает его день.
+    private bool _revealAnchor;
+    private DateTime? _openDayAfter;
 
     // Сетка (День/Неделя/Месяц/Год): окно читается В ФОНЕ (изолированные подключения) с
     // ограничением GridDayCap timed-событий на день — день-гигант (миллионы записей) не морозит
@@ -64,7 +67,7 @@ public partial class CalendarControllerView : UserControl
     // (TryApplyGridDelta): создание/изменение/удаление/дубль и перенос/растяжение в Дне/Неделе
     // правят его и перерисовывают вид без чтения окна из БД (полная загрузка окна с
     // днем-гигантом — секунды фоном с оверлеем «Загрузка…», правка же видна в том же кадре).
-    // null — базиса нет (был поиск: список отфильтрован, к нему дельта неприменима).
+    // null — базиса нет (загрузка еще не применена).
     private List<CalendarRecord>? _gridRecords;
     private Dictionary<DateOnly, int>? _gridTotals;   // карта счетчиков окна (только Месяц/Год)
     // Точные агрегаты групп Диаграммы (фаза 2): счетчик/охват по всем событиям окна.
@@ -208,7 +211,6 @@ public partial class CalendarControllerView : UserControl
         };
         NavbarControl.AddClicked    += (_, _) => _ = OpenAddDialog(_currentDate);
         NavbarControl.ViewChanged   += (_, idx) => SwitchView(idx);
-        NavbarControl.SearchChanged += (_, q) => { _searchQuery = q; RefreshCurrent(); };
 
         SwitchView(AppSettings.LoadCalendarView());   // стартовый вид из настроек (стандарт — Месяц)
     }
@@ -373,6 +375,31 @@ public partial class CalendarControllerView : UserControl
     // Вид, скрытый в «Отображаемых видах», так не открывается: клик ничего не делает. Открыть
     // его значило бы показать вид, которого нет в переключателе, а перейти вместо него в вид
     // по умолчанию — увести клик туда, куда его не направляли.
+    /// <summary>
+    /// Показать событие, найденное поиском по данным: его дата — в открытом виде, событие выделено,
+    /// как щелчком по нему; в «Годе» событий нет — раскрывается список его дня. Коллекция события
+    /// выключена в боковой панели или база не подключена к календарю — событие не показывается, а
+    /// ответ объясняет почему: запись откроется в конструкторе, отбор не меняется.
+    /// </summary>
+    public string? RevealEvent(int dbId, int recordId, int fieldId, DateTime start, int collectionId)
+    {
+        if (_dbs.All(d => d.DbId != dbId))
+            return "База записи не подключена к календарю: запись открыта в конструкторе.";
+        if (_activeByDb is not null && _activeByDb.TryGetValue(dbId, out var active) && !active.Contains(collectionId))
+            return "В календаре коллекция записи выключена: запись открыта в конструкторе.";
+        var record = new CalendarRecord
+        {
+            DbId = dbId, Id = recordId, FieldId = fieldId, StartDt = start, EndDt = start, CollectionId = collectionId,
+        };
+        _currentDate   = start.Date;
+        _journalAnchor = record;
+        _selectAfter   = [record];
+        _revealAnchor  = true;
+        _openDayAfter  = _currentViewIndex == 5 ? start.Date : null;
+        RefreshCurrent();
+        return null;
+    }
+
     private void DrillDown(int idx, DateTime date)
     {
         if (!NavbarControl.HasView(idx)) return;
@@ -450,6 +477,7 @@ public partial class CalendarControllerView : UserControl
             _refreshDeferred      = true;
             _deferredScrollToNow |= scrollToNow;
             _journalAnchor = null; _journalDelta = null; _journalSelectAddedOnly = false; _selectAfter = null;
+            _revealAnchor = false; _openDayAfter = null;
             return;
         }
         scrollToNow         |= _deferredScrollToNow;
@@ -476,6 +504,7 @@ public partial class CalendarControllerView : UserControl
         var delta  = _journalDelta;  _journalDelta  = null;
         var selectAdded = _journalSelectAddedOnly; _journalSelectAddedOnly = false;
         var selectAfter = _selectAfter; _selectAfter = null;
+        var reveal      = _revealAnchor; _revealAnchor = false;
 
         // Расписание и Журнал — полная виртуализация: событий в окне могут быть миллионы, поэтому
         // список знает лишь их ЧИСЛО (полоса прокрутки на весь объем), а страницы тянет по
@@ -491,10 +520,10 @@ public partial class CalendarControllerView : UserControl
                  (ISet<int>?)(_activeByDb is not null && _activeByDb.TryGetValue(d.DbId, out var s) ? s : null)))
                 .ToList();
             if (_currentViewIndex == 0)
-                ListViewCtrl.LoadFrom(sources, startDt, endDt, _currentDate, _searchQuery,
-                                      anchor, delta, selectAdded);
+                ListViewCtrl.LoadFrom(sources, startDt, endDt, _currentDate,
+                                      anchor, delta, selectAdded, revealAnchor: reveal);
             else   // вся история, без окна дат; при переходе в вид — к сегодня
-                JournalViewCtrl.LoadFrom(sources, _searchQuery, anchor, delta, selectAdded, toToday: scrollToNow);
+                JournalViewCtrl.LoadFrom(sources, anchor, delta, selectAdded, toToday: scrollToNow, revealAnchor: reveal);
             return;
         }
 
@@ -510,7 +539,7 @@ public partial class CalendarControllerView : UserControl
         // секунды); теплые окна применяются без мигания.
         var gen = ++_gridGen;
         _ = ShowGridLoadingLater(gen);
-        _ = LoadGridAsync(gen, _currentViewIndex, startDt, endDt, _currentDate, _searchQuery, scrollToNow, selectAfter);
+        _ = LoadGridAsync(gen, _currentViewIndex, startDt, endDt, _currentDate, scrollToNow, selectAfter);
     }
 
     // Плашка «в календаре нечего показывать»: ни в одной смонтированной базе нет поля-даты с
@@ -530,13 +559,12 @@ public partial class CalendarControllerView : UserControl
 
     // Точечная правка сетки НА МЕСТЕ: мутирует снимок последней загрузки и перерисовывает
     // текущий вид без чтения окна из БД. false — снимок не соответствует текущему окну/виду
-    // (навигация, загрузка в полете, поиск) — вызывающий делает обычную фоновую загрузку.
+    // (навигация, загрузка в полете) — вызывающий делает обычную фоновую загрузку.
     private bool TryApplyGridDelta(IReadOnlyList<(CalendarRecord Rec, int Delta)> delta,
                                    DateTime startDt, DateTime endDt, List<CalendarRecord>? select)
     {
         if (_gridRecords is null || _gridAppliedGen != _gridGen) return false;
         if (_gridViewApplied != _currentViewIndex || _gridStart != startDt || _gridEnd != endDt) return false;
-        if (!string.IsNullOrEmpty(_searchQuery)) return false;
 
         foreach (var (rec, d) in delta)
         {
@@ -598,25 +626,23 @@ public partial class CalendarControllerView : UserControl
     // («+N еще»/числа на днях): ее GROUP BY на окне с днем-гигантом — секунды, поэтому она
     // доезжает фоном и ТИХО уточняет уже показанную сетку.
     private async Task LoadGridAsync(long gen, int viewIdx, DateTime startDt, DateTime endDt,
-                                     DateTime currentDate, string query, bool scrollToNow,
+                                     DateTime currentDate, bool scrollToNow,
                                      List<CalendarRecord>? selectAfter = null)
     {
         var records   = new List<CalendarRecord>();
-        var hasSearch = !string.IsNullOrEmpty(query);
-        // Год без поиска ВСЕ события окна не читает: числам достаточно карты счетчиков
+        // Год ВСЕ события окна не читает: числам достаточно карты счетчиков
         // (фаза 2), а список дня попап грузит ПО ТРЕБОВАНИЮ (DayEventsProvider). Чтение всех
         // событий года (сотни тысяч строк, ~0.7–1.5 с) было последним местом сетки, где
         // оверлей «Загрузка…» еще успевал появиться при листании. Исключение — МНОГОДНЕВНЫЕ
         // события: карта считает событие по дню НАЧАЛА, поэтому запись на три года
         // подсвечивала одно число вместо всего диапазона. Их читаем отдельно (их мало),
         // вид разложит по дням сам — остальное по-прежнему приходит картой.
-        var spanningOnly = viewIdx == 5 && !hasSearch;
+        var spanningOnly = viewIdx == 5;
         string? loadingPath = null;   // путь читаемой БД — для сигнала монитору при сбое
         // Порог медленности: чтение окна календаря по всем базам дольше Diag.UiOpen — в журнал.
         // Замер — до показа окна (фаза 1); уточнения фазы 2 меряются отдельно. Загрузку, которую
         // обогнала новая (другой вид или дата), не пишем: ее результат выброшен.
-        var context = $"вид {viewIdx}, {startDt:yyyy-MM-dd} — {endDt:yyyy-MM-dd}, баз {_dbs.Count}" +
-                      (hasSearch ? ", с поиском" : "");
+        var context = $"вид {viewIdx}, {startDt:yyyy-MM-dd} — {endDt:yyyy-MM-dd}, баз {_dbs.Count}";
         using var slow = Logging.Diag.Measure("загрузка календаря", Logging.Diag.UiOpen, context);
         var clock = new ReadClock();
         var available = new HashSet<int>();
@@ -663,11 +689,6 @@ public partial class CalendarControllerView : UserControl
             return;
         }
 
-        // Поиск фильтрует прочитанное (как раньше); карта счетчиков к отфильтрованному
-        // неприменима — «+N еще» при поиске считается от фактически показанного.
-        if (hasSearch)
-            records = records.Where(r => r.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
-
         if (groups is not null)
         {
             var collections = new List<(int, DbCollection)>();
@@ -680,9 +701,8 @@ public partial class CalendarControllerView : UserControl
         _gridAppliedGen = gen;
         GridLoadingOverlay.IsVisible = false;
 
-        // Снимок — базис точечных правок (TryApplyGridDelta); при поиске список отфильтрован
-        // и базисом не годится (правка при активном поиске пойдет полной загрузкой).
-        _gridRecords     = hasSearch ? null : records;
+        // Снимок — базис точечных правок (TryApplyGridDelta).
+        _gridRecords     = records;
         _gridTotals      = null;
         _diagramStats    = null;
         _gridStart       = startDt;
@@ -697,10 +717,8 @@ public partial class CalendarControllerView : UserControl
         // Фаза 2 Диаграммы: точные агрегаты групп (счетчик, «+N еще», охват суммарного
         // бара по ВСЕМ событиям окна, а не по обрезанным cap'ом) — индексные сканы,
         // на больших окнах секунды, поэтому фоном и тихо, как карта счетчиков Месяца/Года.
-        // При поиске не считаются — счетчики идут от фактически показанного.
         if (viewIdx == 6)
         {
-            if (hasSearch) return;
             using var statsSlow = Logging.Diag.Measure("агрегаты диаграммы", Logging.Diag.UiQuery, context);
             var stats = new Dictionary<(int DbId, int ColId), DiagramGroupStat>();
             try
@@ -722,9 +740,9 @@ public partial class CalendarControllerView : UserControl
             return;
         }
 
-        // Фаза 2: карта счетчиков — только Месяц/Год и не при поиске. До ее прихода «+N еще»
+        // Фаза 2: карта счетчиков — только Месяц/Год. До ее прихода «+N еще»
         // считается от фактически полученного; по приходе — тихое повторное применение.
-        if (hasSearch || viewIdx is not (4 or 5)) return;
+        if (viewIdx is not (4 or 5)) return;
         // Карта уточняет уже показанную сетку, но у Года числа дней и есть содержимое — человек
         // их ждет: порог фильтра, а не фоновый.
         using var countsSlow = Logging.Diag.Measure("счетчики дней календаря", Logging.Diag.UiQuery, context);
@@ -805,10 +823,16 @@ public partial class CalendarControllerView : UserControl
             case 2: DayViewCtrl.Refresh(records, DateOnly.FromDateTime(currentDate), select: select); break;
             case 3: WeekViewCtrl.Refresh(records, WeekDays(), scrollToNow, select); break;
             case 4: MonthViewCtrl.Refresh(records, currentDate, totals, select); break;
-            case 5: YearViewCtrl.Refresh(records, currentDate.Year, totals); break;
+            case 5:
+                YearViewCtrl.Refresh(records, currentDate.Year, totals);
+                if (_openDayAfter is { } day)
+                {
+                    _openDayAfter = null;
+                    Dispatcher.UIThread.Post(() => YearViewCtrl.OpenDay(day), DispatcherPriority.Background);
+                }
+                break;
             case 6: DiagramViewCtrl.Refresh(records, currentDate, scrollToNow,
                                             _diagramCollections,
-                                            hideEmptyGroups: !string.IsNullOrEmpty(_searchQuery),
                                             stats: _diagramStats, select: select); break;
         }
     }

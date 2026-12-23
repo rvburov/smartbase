@@ -226,7 +226,7 @@ const rows = {
     },
     {
       "title": "Плотность строк таблицы",
-      "desc": "Высота строки таблицы и дерева коллекций в панели слева — они выровнены друг с другом и меняются вместе, в том числе в «Календаре» и «Задачах» (дерево там то же самое). Своя высота строки, заданная перетягиванием, сохраняется за коллекцией.",
+      "desc": "Высота строки таблицы и дерева коллекций в панели слева — они выровнены друг с другом и меняются вместе, в том числе в «Календаре» и «Задачах» (дерево там то же самое). Ей же следуют свойства на странице записи. Своя высота строки, заданная перетягиванием, сохраняется за коллекцией.",
       "id": "ConstructorRowHeightCombo",
       "type": "ComboBox"
     },
@@ -262,7 +262,7 @@ const rows = {
     },
     {
       "title": "Плотность строк списка",
-      "desc": "Высота строки в виде «Список»: компактная — 30 пикселей, стандартная — 38, просторная — 48. Высота одна на все строки, поэтому и большая коллекция листается быстро.",
+      "desc": "Высота строки в виде «Список» — такая же, как у строки таблицы: компактная — 28 пикселей, стандартная — 36, просторная — 44. Высота одна на все строки, поэтому и большая коллекция листается быстро.",
       "id": "ConstructorListDensityCombo",
       "type": "ComboBox"
     },
@@ -368,7 +368,7 @@ const options = {
   ConstructorDescriptionCombo: ['В редакторе разметки','В готовом виде'],
   ConstructorPollCombo: ['Часто (3 секунды)','Умеренно (10 секунд)','Редко (30 секунд)'],
 };
-const values = {StartupModuleCombo:'Конструктор базы данных', CalendarViewCombo:'Месяц', CalendarDurationCombo:'1 час', ConstructorRowHeightCombo:'Стандартная', ConstructorListDensityCombo:'Стандартная', ConstructorCardSizeCombo:'Средняя', ConstructorColWidthCombo:'160 пикселей (стандарт)'};
+const values = {StartupModuleCombo:'Конструктор базы данных', CalendarViewCombo:'Месяц', CalendarDurationCombo:'1 час', ConstructorRowHeightCombo:'Компактная', ConstructorListDensityCombo:'Компактная', ConstructorCardSizeCombo:'Средняя', ConstructorColWidthCombo:'160 пикселей (стандарт)'};
 const checked = new Set(['NotificationsToggle','TasksShowDoneToggle','ConstructorConfirmDeleteToggle','ConstructorExpandCellEditorToggle']);
 // Действующее значение пункта, пока открыта страница: его читает экран конструктора (список и карточки).
 export function settingValue(id) {

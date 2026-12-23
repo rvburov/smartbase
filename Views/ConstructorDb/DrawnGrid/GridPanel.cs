@@ -93,6 +93,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     private bool    _syncingBars;
     private double? _pendingOffsetY;
     private int?    _pendingScrollRecord;   // прокрутка к записи, заказанная, пока список считался в фоне
+    private bool    _pendingScrollCenter;
+    private Action? _pendingScrollMissing;
     private CancellationTokenSource? _rowSettings;
     private object? _rowsRetry;             // ждет паузы перед повтором неудавшегося чтения строк
     private int     _rowsAttempt;           // отказов чтения строк подряд
@@ -293,6 +295,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         _sortKey       = sortKey;
         _sortAsc       = sortAsc;
         _pendingScrollRecord = null;
+        _pendingScrollMissing = null;
         UpdateNumWidth(relayout: false);
 
         Surface.ColumnGripsEnabled = _manualCol;
@@ -342,6 +345,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         _sortKey      = null;
         _pendingOffsetY      = null;
         _pendingScrollRecord = null;
+        _pendingScrollMissing = null;
         _relLinks.Clear();
         _selectedRecords.Clear();
         _selectedRecordSet.Clear();
@@ -800,8 +804,10 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         RowsChanged?.Invoke(this, EventArgs.Empty);
         if (_pendingScrollRecord is int rid && !QueryPending)
         {
-            _pendingScrollRecord = null;
-            ScrollToRecord(rid);
+            var missing = _pendingScrollMissing;
+            _pendingScrollRecord  = null;
+            _pendingScrollMissing = null;
+            ScrollToRecord(rid, _pendingScrollCenter, missing);
         }
     }
 
@@ -1161,22 +1167,26 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     /// <summary>Прокрутить к колонке «+» (после добавления свойства).</summary>
     public void ScrollToAddPropertyColumn() => Surface.OffsetX = double.MaxValue;
 
-    /// <summary>Показать запись и строку «+» под ней (после создания записи в конце). Строка в кеше —
-    /// сразу; иначе ее индекс в срезе считается в фоне.</summary>
-    public void ScrollToRecord(int recordId)
+    /// <summary>Показать запись (после создания записи в конце — и строку «+» под ней; найденную
+    /// поиском по данным — по центру, <paramref name="center"/>). Строка в кеше — сразу; иначе ее
+    /// индекс в срезе считается одним запросом по индексу в фоне, таблица его не ждет.
+    /// <paramref name="missing"/> — записи в срезе нет: ее скрывает отбор или «Отображение».</summary>
+    public void ScrollToRecord(int recordId, bool center = false, Action? missing = null)
     {
         if (_rows is null || _repo is null) return;
         // Новый список еще считается (запись создана при отборе или сортировке) — прокрутка к ней
         // выполнится, когда он подключится: в прежнем списке ее нет.
         if (QueryPending)
         {
-            _pendingScrollRecord = recordId;
+            _pendingScrollRecord  = recordId;
+            _pendingScrollCenter  = center;
+            _pendingScrollMissing = missing;
             return;
         }
         var rows = _rows;
         if (rows.FindCachedByRecordId(recordId) is { } cached)
         {
-            ScrollToIndex(cached.RowNumber - 1);
+            ScrollToIndex(cached.RowNumber - 1, center);
             return;
         }
         var sorted = rows.Source as SortedRowSource;
@@ -1184,26 +1194,39 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         {
             var i = 0;
             for (; i < list.Ids.Count; i++) if (list.Ids[i] == recordId) break;
-            if (i < list.Ids.Count) ScrollToIndex(i);
+            if (i < list.Ids.Count) ScrollToIndex(i, center);
+            else missing?.Invoke();
             return;
         }
         _ = _repo.RankRecordsAsync(_collectionId, [recordId], _hiddenRecords, sorted?.FieldId, sorted?.Asc ?? true)
                  .ContinueWith(t =>
                  {
-                     if (t.IsCompletedSuccessfully && t.Result.TryGetValue(recordId, out var index))
-                         Dispatcher.UIThread.Post(() => { if (ReferenceEquals(_rows, rows)) ScrollToIndex(index); });
+                     if (!t.IsCompletedSuccessfully) return;
+                     var found = t.Result.TryGetValue(recordId, out var index);
+                     Dispatcher.UIThread.Post(() =>
+                     {
+                         if (!ReferenceEquals(_rows, rows)) return;
+                         if (found) ScrollToIndex(index, center);
+                         else missing?.Invoke();
+                     });
                  });
     }
 
     // Строка в окне минимальным сдвигом; затем видна и строка «+» (как ScrollIntoView(AddRowItem) у
-    // нынешней таблицы — новая запись в конце остается с кнопкой добавления в кадре).
-    private void ScrollToIndex(int index)
+    // нынешней таблицы — новая запись в конце остается с кнопкой добавления в кадре). center — строка
+    // по середине окна (найденная поиском по данным).
+    private void ScrollToIndex(int index, bool center = false)
     {
         if (_rows is null || index < 0 || index >= _rows.Count) return;
         var layout = Surface.RowLayout;
         var top    = layout.Top(index);
         var bottom = layout.Bottom(index);
         var view   = Surface.ViewportHeight;
+        if (center)
+        {
+            Surface.OffsetY = Math.Clamp(top - Math.Max(0, (view - (bottom - top)) / 2), 0, MaxOffsetY);
+            return;
+        }
         if (top < Surface.OffsetY) Surface.OffsetY = top;
         else if (bottom > Surface.OffsetY + view) Surface.OffsetY = bottom - view;
         var addTop = layout.Top(_rows.Count - 1);

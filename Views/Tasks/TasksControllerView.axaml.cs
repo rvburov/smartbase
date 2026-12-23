@@ -11,8 +11,9 @@ namespace SmartBase.Views.Tasks;
 
 // Оркестратор раздела «Задачи» (упрощенный CalendarControllerView): агрегат задач по
 // ОТМЕЧЕННЫМ коллекциям всех допущенных БД, сгруппированный по коллекциям (заголовок
-// коллекции + ее задачи); поиск и сортировка — в памяти по загруженному (читается не
-// более TaskLoadCap на БД).
+// коллекции + ее задачи); фильтр и сортировка — в памяти по загруженному (читается не
+// более TaskLoadCap на БД). Своего поиска по тексту у раздела нет: задачи находит общий поиск
+// по данным на полосе заголовка.
 //
 // «Открытой коллекции» здесь нет: клик по строке сайдбара — та же галочка, что и в
 // календаре. Раньше клик сужал список до одной коллекции, и галочки остальных ни на что
@@ -25,7 +26,7 @@ public partial class TasksControllerView : UserControl
     /// <summary>
     /// Сколько задач раздел читает с одной БД. Тот же порог, что у «Расписания» и «Журнала»
     /// календаря (<c>MemCap</c>): до него набор держится в памяти целиком — а значит порядок по
-    /// сроку, поиск и все шесть счетчиков фильтра остаются точными и считаются одним проходом.
+    /// сроку и все шесть счетчиков фильтра остаются точными и считаются одним проходом.
     ///
     /// Прежняя тысяча была здесь не порогом памяти, а произволом: задачей стала КАЖДАЯ запись
     /// коллекции с полем-исполнителем, и крышка уперлась в размер коллекции, а не в число дел.
@@ -39,7 +40,6 @@ public partial class TasksControllerView : UserControl
 
     private readonly List<(int DbId, string Name, ConstructorRepository Repo)> _dbs = [];
     private Dictionary<int, HashSet<int>>? _activeByDb;
-    private string _searchQuery = "";
     private TaskFilter _filter = TaskFilter.All;
     // Стадии группы фильтра — объединение пунктов поля «Статус» отмеченных коллекций всех баз;
     // снимаются в UpdateChrome вместе с коллекциями.
@@ -56,19 +56,19 @@ public partial class TasksControllerView : UserControl
     private List<TaskFilter> Filters => TaskFilters.WithStages(_stages);
 
     // Вид репозитория для пункта фильтра: правила показа уходят в SQL теми же флагами, какими
-    // их читает проход по памяти (TaskFilters.Matches).
-    private static ConstructorRepository.TaskView ViewFor(TaskFilter f, string search,
+    // их читает проход по памяти (TaskFilters.Matches). Отбора по тексту раздел не задает.
+    private static ConstructorRepository.TaskView ViewFor(TaskFilter f,
                                                           IReadOnlyCollection<string> me, DateTime now) =>
-        new(f.Kind.ToString(), search, me, now, f.StageName,
+        new(f.Kind.ToString(), "", me, now, f.StageName,
             HideDone: !Rules.ShowDone, OverdueNextDay: Rules.OverdueNextDay);
     private List<TaskRecord> _loaded = [];
     // Коллекции для заголовков групп: (DbId, ColId) → место в сайдбаре, цвет и название.
-    // Снимается при загрузке — ApplyToList зовется и на каждый символ поиска.
+    // Снимается при загрузке — ApplyToList зовется и на каждую смену фильтра.
     private Dictionary<(int DbId, int ColId), (int Order, string Color, string Name)> _collections = [];
     // Размеры и форма коллекций ПО БАЗЕ: сколько задач, сколько выполнено, сколько со сроком и
     // можно ли читать коллекцию страницами. Снимается тем же заходом, что и сам список.
-    // Заголовок группы называет эти числа, а не пересчитывает показанное (но только при пустом
-    // поиске и фильтре «Все задачи»), и по ним же собирается виртуальный список.
+    // Заголовок группы называет эти числа, а не пересчитывает показанное (но только при
+    // фильтре «Все задачи»), и по ним же собирается виртуальный список.
     private Dictionary<(int DbId, int ColId), ConstructorRepository.TaskCollectionStats> _stats = [];
     private long _gen;   // поколение загрузки: устаревшие результаты не применяются
 
@@ -123,7 +123,6 @@ public partial class TasksControllerView : UserControl
     {
         SetDatabaseList(databases);
 
-        NavbarControl.SearchChanged += (_, q) => { _searchQuery = q; ApplyToList(); };
         NavbarControl.FilterChanged += (_, f) =>
         {
             _filter = f;
@@ -186,6 +185,44 @@ public partial class TasksControllerView : UserControl
     }
 
     public void Refresh() => RefreshCurrent();
+
+    // Задача, найденная поиском по данным, пока раздел читается: показывается, когда список готов.
+    private (TaskKey Key, int CollectionId, Action<string> Hidden)? _foundTask;
+    private int _loadsRunning;   // чтений раздела в полете: найденная задача ждет последнего
+
+    /// <summary>
+    /// Показать задачу, найденную поиском по данным: выделена, как щелчком, и на экране. Раздел еще
+    /// читается — задача покажется, когда список будет готов. Не видна в разделе (коллекция не
+    /// отмечена, задачу скрывает фильтр) — <paramref name="hidden"/> получает пояснение, а
+    /// вызывающий откроет запись в конструкторе; фильтр не меняется.
+    /// </summary>
+    public void RevealTask(int dbId, int recordId, int execFieldId, int collectionId, Action<string> hidden)
+    {
+        _foundTask = (new TaskKey(dbId, recordId, execFieldId), collectionId, hidden);
+        if (_loadsRunning == 0 && !_loadDeferred) TryRevealFoundTask();
+    }
+
+    private void TryRevealFoundTask()
+    {
+        if (_foundTask is not { } found) return;
+        _foundTask = null;
+        var key = found.Key;
+        if (_dbs.All(d => d.DbId != key.DbId))
+        {
+            found.Hidden("База записи не подключена к задачам: запись открыта в конструкторе.");
+            return;
+        }
+        if (_activeByDb is not null && _activeByDb.TryGetValue(key.DbId, out var active) && !active.Contains(found.CollectionId))
+        {
+            found.Hidden("В задачах коллекция записи выключена: запись открыта в конструкторе.");
+            return;
+        }
+        if (TaskList.ShowTask(key)) return;
+        var task = _loaded.FirstOrDefault(t => TaskSelection.KeyOf(t) == key);
+        found.Hidden(task is not null && !TaskFilters.Matches(task, _filter, DateTime.Now, CurrentUser.DisplayName, Rules)
+            ? $"Задача скрыта отбором \u00ab{_filter.Label}\u00bb: запись открыта в конструкторе, отбор не изменен."
+            : "Задача не показана в списке задач: запись открыта в конструкторе.");
+    }
 
     /// <summary>
     /// Открыть карточку задачи по клику на уведомлении. Задачу перечитываем из базы, а не
@@ -266,6 +303,19 @@ public partial class TasksControllerView : UserControl
 
     private async Task LoadAsync(bool quiet = false)
     {
+        _loadsRunning++;
+        try { await LoadCoreAsync(quiet); }
+        finally
+        {
+            _loadsRunning--;
+            // Найденная поиском задача ждала список: он готов (или чтение не удалось — тогда
+            // задачи нет, и запись откроется в конструкторе).
+            if (_foundTask is not null && _loadsRunning == 0 && !_loadDeferred) TryRevealFoundTask();
+        }
+    }
+
+    private async Task LoadCoreAsync(bool quiet)
+    {
         DataStamp = ChangeBus.Now();
         var gen       = ++_gen;
         _viewGen++;
@@ -324,7 +374,7 @@ public partial class TasksControllerView : UserControl
 
     // Размеры коллекций читаются ВСЕГДА (счет по индексам — дешево), а сплошной прочит карточек
     // делается, только пока раздел помещается в память. Дальше он не нужен вовсе: страницами
-    // читается ЛЮБОЙ вид — и поиск, и каждый из пяти фильтров, — а прочитанные «на всякий
+    // читается ЛЮБОЙ вид — каждый из фильтров, — а прочитанные «на всякий
     // случай» десять тысяч строк с коррелированными подзапросами были самым дорогим, что
     // раздел делал при открытии И при каждой правке задачи.
     private async Task<(List<TaskRecord> Tasks,
@@ -439,20 +489,13 @@ public partial class TasksControllerView : UserControl
         return options.Contains(wanted) ? wanted : options[0];
     }
 
-    // Поиск и сортировка — в памяти. Задачи разложены по коллекциям (порядок групп — как в
+    // Фильтр и сортировка — в памяти. Задачи разложены по коллекциям (порядок групп — как в
     // сайдбаре), внутри группы: срок ↑, «без даты» в конец, тай-брейк по Id.
     private void ApplyToList()
     {
-        IEnumerable<TaskRecord> items = _loaded;
-        if (!string.IsNullOrWhiteSpace(_searchQuery))
-        {
-            var q = _searchQuery.Trim();
-            items = items.Where(t => t.Title.Contains(q, StringComparison.CurrentCultureIgnoreCase));
-        }
-
-        // Счетчики фильтра — по набору ПОСЛЕ поиска, но ДО самого фильтра: цифра рядом с
+        // Счетчики фильтра — по всему набору, но ДО самого фильтра: цифра рядом с
         // пунктом равна тому, что покажет его выбор, и остальные пункты видны как есть.
-        var found = items.ToList();
+        var found = _loaded;
         var now   = DateTime.Now;
         var me    = CurrentUser.DisplayName;
         RefreshFilterCounts(found, now, me);
@@ -460,7 +503,7 @@ public partial class TasksControllerView : UserControl
         var shown = found.Where(t => TaskFilters.Matches(t, _filter, now, me, Rules));
 
         // Раздел не помещается в память — показываем его страницами. Это касается ЛЮБОГО вида:
-        // и поиск, и каждый из пяти фильтров уходят в SQL тем же условием, каким описаны в
+        // каждый из фильтров уходит в SQL тем же условием, каким описаны в
         // TaskFilters, поэтому недостижимых задач в разделе не остается.
         if (SectionTotal() > TaskLoadCap) { ShowVirtual(now); return; }
 
@@ -495,7 +538,6 @@ public partial class TasksControllerView : UserControl
         var totals  = filters.ToDictionary(f => f, _ => 0);
         // Считать точнее потолка пилюли незачем: на единицу больше — уже «999+».
         var cap     = Controls.Components.TaskFilterItem.CountCap + 1;
-        var search  = (_searchQuery ?? "").Trim();
         // Пилюли досчитываются фоном рядом с уже показанным списком — порог фоновый.
         using var slow = Logging.Diag.Measure("счетчики фильтров «Задач»", Logging.Diag.Background, $"баз {_dbs.Count}");
 
@@ -503,7 +545,7 @@ public partial class TasksControllerView : UserControl
         {
             var byCol = StatsOfDb(d.DbId);
             var meVariants = MeVariants(d.DbId, me);
-            var views      = filters.Select(f => ViewFor(f, search, meVariants, now)).ToList();
+            var views      = filters.Select(f => ViewFor(f, meVariants, now)).ToList();
             return byCol.Count == 0 ? Task.FromResult<Dictionary<string, int>?>(null)
                 : SectionRead.RunAsync(d.Repo, d.Name, () => d.Repo.CountTaskViewsAsync(byCol, views, cap));
         }).ToArray();
@@ -557,21 +599,20 @@ public partial class TasksControllerView : UserControl
 
     // Группы собираются не из задач, а из РАЗМЕРОВ групп в текущем виде: карточки виртуальный
     // список дочитает сам. Для вида «Все задачи» размеры уже известны из общего счета коллекций,
-    // и запросов не будет вовсе; поиск и фильтры требуют по запросу на коллекцию — они идут
+    // и запросов не будет вовсе; фильтры требуют по запросу на коллекцию — они идут
     // фоном, а прежний список все это время остается на экране.
     private async Task ShowVirtualAsync(long gen, DateTime now)
     {
-        var search  = (_searchQuery ?? "").Trim();
         var me      = CurrentUser.DisplayName;
         var entries = new List<(int Order, TaskVirtualList.Entry Entry)>();
-        // Порог медленности: размеры групп вида (фильтр, поиск) — человек ждет список.
+        // Порог медленности: размеры групп вида (фильтр) — человек ждет список.
         using var slow = Logging.Diag.Measure("вид раздела «Задачи»", Logging.Diag.UiQuery,
-                                              $"{_filter.Key}{(search.Length > 0 ? ", с поиском" : "")}, баз {_dbs.Count}");
+                                              $"{_filter.Key}, баз {_dbs.Count}");
 
         var jobs = _dbs.Select(d =>
         {
             var byCol = StatsOfDb(d.DbId);
-            var view = ViewFor(_filter, search, MeVariants(d.DbId, me), now);
+            var view = ViewFor(_filter, MeVariants(d.DbId, me), now);
             var work = byCol.Count == 0 ? null : SectionRead.RunAsync(d.Repo, d.Name,
                 () => d.Repo.CountTaskViewAsync(byCol, view));
             return (d.DbId, d.Repo, byCol, view, work);
@@ -618,7 +659,6 @@ public partial class TasksControllerView : UserControl
 
     private string NoTasksHint()
     {
-        if (!string.IsNullOrWhiteSpace(_searchQuery)) return "Ничего не найдено";
         if (_filter != TaskFilter.All) return $"Нет задач: {_filter.Label.ToLowerInvariant()}";
         var noneChecked = _activeByDb is not null && _activeByDb.Count > 0 &&
                           _activeByDb.Values.All(ids => ids.Count == 0);

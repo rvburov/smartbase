@@ -19,8 +19,7 @@ public partial class NavbarTasks : UserControl
     /// <summary>Человек выбрал вид (ключ каталога). Подписчиков пока нет: вид у раздела один.
     /// Ключ, а не позиция в списке: позиция сдвигается, когда вид перед ней скрывают.</summary>
     public event EventHandler<string>? ViewChanged;
-    public event EventHandler<string>? SearchChanged;
-    /// <summary>Выбран быстрый фильтр (пункт выпадающего списка рядом с поиском).</summary>
+    /// <summary>Выбран быстрый фильтр (пункт выпадающего списка рядом с видом).</summary>
     public event EventHandler<TaskFilter>? FilterChanged;
 
     // Гасит FilterChanged, когда выбор ставит код, а не человек (рассинхрон с контроллером).
@@ -45,9 +44,6 @@ public partial class NavbarTasks : UserControl
         // Стартовый вид из настроек; если он скрыт — показываем первый видимый.
         _views = new ViewSwitcher(ViewSelector, ViewCatalog.ScopeTasks, AppSettings.LoadTasksView);
         _views.Changed += key => ViewChanged?.Invoke(this, key);
-
-        SearchBox.TextChanged += (_, _) =>
-            SearchChanged?.Invoke(this, SearchBox.Text ?? "");
 
         FilterSelector.ItemsSource   = _filterItems;
         FilterSelector.SelectedIndex = 0;

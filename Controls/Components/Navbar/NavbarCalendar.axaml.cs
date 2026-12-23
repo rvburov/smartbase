@@ -21,7 +21,6 @@ public partial class NavbarCalendar : UserControl
     public event EventHandler? NextClicked;
     public event EventHandler? AddClicked;
     public event EventHandler<int>? ViewChanged;
-    public event EventHandler<string>? SearchChanged;
 
     public NavbarCalendar()
     {
@@ -37,9 +36,6 @@ public partial class NavbarCalendar : UserControl
         PrevBtn.Click  += (_, _) => PrevClicked?.Invoke(this, EventArgs.Empty);
         NextBtn.Click  += (_, _) => NextClicked?.Invoke(this, EventArgs.Empty);
         AddBtn.Click   += (_, _) => AddClicked?.Invoke(this, EventArgs.Empty);
-
-        SearchBox.TextChanged += (_, _) =>
-            SearchChanged?.Invoke(this, SearchBox.Text ?? "");
     }
 
     public void SetTitle(string text, Avalonia.Media.IBrush? color = null)

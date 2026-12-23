@@ -33,8 +33,8 @@ const counted = (count, one, few, many) => `${count} ${plural(count, one, few, m
 export const kinds = [
   { key: 'group', title: 'Группы', icon: 'IconFolder', where: 'по названию' },
   { key: 'collection', title: 'Коллекции', icon: 'IconCollection', where: 'по названию' },
-  { key: 'property', title: 'Свойства', icon: 'IconSliders', where: 'по названию и типу: «Дата», «Файл», «Пользователь»…' },
-  { key: 'record', title: 'Записи', icon: 'IconFileText', where: 'по названию и значениям всех свойств: текст, числа, даты, статусы, люди, файлы и описание' },
+  { key: 'property', title: 'Свойства', icon: 'IconSliders', where: 'по названию и типу («Дата», «Файл», «Пользователь»…)' },
+  { key: 'record', title: 'Записи', icon: 'IconFileText', where: 'по названию и значениям всех свойств (текст, числа, даты, статусы, люди, файлы и описание)' },
 ];
 
 // Где искать: место в дереве. Значение — часть названия группы или коллекции.
@@ -61,6 +61,18 @@ function valueText(row, key) {
   if (key === 'description') return stripMarkdown(row.description);
   if (key === 'date') return [row.date, row.time].filter(Boolean).join(' ');
   return row[key] == null ? '' : String(row[key]);
+}
+
+// События календаря и задачи — те же записи коллекций: событие — запись с датой календаря, задача —
+// запись с исполнителем. Значки разделов в строке найденного говорят, где еще живет запись; в
+// подсказке значка — дата события, фамилия исполнителя и стадия задачи.
+function marksOf(row) {
+  const date = /^\d{1,2}\.\d{1,2}\.\d{4}/.exec(row.date || '')?.[0];
+  const executor = String(row.executor || '').trim();
+  return {
+    calendar: date || '',
+    task: executor ? [executor.split(/\s+/)[0], row.status].filter(Boolean).join(', ') : '',
+  };
 }
 
 // Данные — живое дерево макета (screens.js liveData): правка записи сразу видна в поиске.
@@ -101,7 +113,7 @@ export function buildIndex(data) {
           items.push({
             kind: 'record', id: 'record-' + row.id, recordId: row.id, title: valueText(row, 'title'), icon: 'IconFileText',
             ...place, path: [group.name, collection.name], fields, values: Object.fromEntries(fields.map(field => [field.key, field.text])),
-            reveal: { type: 'record', id: row.id },
+            marks: marksOf(row), reveal: { type: 'record', id: row.id },
           });
         }
       }

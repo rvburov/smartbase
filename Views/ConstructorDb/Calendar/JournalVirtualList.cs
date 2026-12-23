@@ -18,14 +18,13 @@ namespace SmartBase.Views.ConstructorDb.Calendar;
 /// по времени; источники-БД конкатенацией по DbId в virtual-режиме).
 ///
 /// Режимы: InMemory (все события окна ≤ <see cref="MemCap"/> — грузятся сразу, слияние по
-/// времени между БД) / Virtual (миллионы — страницы offset'ом в фоне) / Search (готовые
-/// результаты фонового SQL-поиска по всему окну — см. SearchCalendarEventsAsync).
+/// времени между БД) / Virtual (миллионы — страницы offset'ом в фоне).
 /// </summary>
 internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyCollectionChanged
 {
     private const int PageSize   = 200;
     private const int MaxPages   = 40;      // 40 × 200 = 8000 строк в кеше
-    private const int MemCap     = 10000;   // ≤ этого (без поиска) — весь журнал сразу в памяти
+    private const int MemCap     = 10000;   // ≤ этого — весь журнал сразу в памяти
 
     private sealed class Src
     {
@@ -67,7 +66,7 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
 
     /// <summary>Границы «без ограничений»: лента покрывает ВСЮ историю данных. Карта строится из
     /// счетчиков по дням, поэтому фактические границы — первый/последний день с событиями;
-    /// сентинелы нужны только запросам (счетчики/диапазон/поиск).</summary>
+    /// сентинелы нужны только запросам (счетчики/диапазон).</summary>
     internal static readonly DateTime RangeStart = new(1, 1, 1);
     internal static readonly DateTime RangeEnd   = new(9999, 1, 1);
 
@@ -99,23 +98,6 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
         if (totalEvents <= MemCap) _all = BuildInMemory();
         else                       BuildDayMap(byDay);
 
-        (_count, _todayHeaderRow) = FinishInit();
-    }
-
-    /// <summary>Search-режим: строки из ГОТОВЫХ результатов фонового поиска по окну
-    /// (SearchCalendarEventsAsync; DbId у событий уже проставлен).</summary>
-    public JournalVirtualList(List<CalendarRecord> found,
-                              HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection = null)
-    {
-        _preselect = preserveSelection is { Count: > 0 } ? preserveSelection : null;
-        _srcs = new List<Src>();
-        var groups = found
-            .OrderBy(e => e.StartDt.Date)
-            .ThenByDescending(e => e.AllDay)
-            .ThenBy(e => e.StartDt).ThenBy(e => e.DbId).ThenBy(e => e.Id ?? 0).ThenBy(e => e.FieldId)
-            .GroupBy(e => e.StartDt.Date)
-            .Select(g => (Date: g.Key, Events: g.ToList()));
-        _all = FlattenGroups(groups);
         (_count, _todayHeaderRow) = FinishInit();
     }
 
@@ -706,7 +688,7 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
     /// реализованные страницы, слитые дни и посекундные карты переживают правку — лента
     /// обновляется в том же кадре, без волны «Загрузка…» и без перечитывания видимых дней
     /// по одному (на разреженной истории пересоздание списка стоило секунды после каждого
-    /// удаления). false — мутация невозможна (InMemory/поиск, день пересек порог слияния,
+    /// удаления). false — мутация невозможна (InMemory, день пересек порог слияния,
     /// удаляемая строка не реализована) — вызывающий пересоберет список по кешу счетчиков.
     /// </summary>
     public async Task<bool> ApplyDeltaAsync(IReadOnlyList<CalendarRecord> removed,

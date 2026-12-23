@@ -16,10 +16,11 @@
          поле записей (ViewWindowPanel) сразу высотой во всю коллекцию, а созданы и разложены только
          видимые записи.
 
-         Запись — рамка (Border), а не кнопка: щелчок выделяет запись без анимации нажатия, а
-         Ctrl и Shift при щелчке работают как у столбца «№» таблицы. Линии (разделитель строки,
-         рамка карточки) рисует поле записей по сетке пикселей экрана, как таблица: на любом
-         масштабе и мониторе они в один экранный пиксель. Рамка здесь задает только их цвет. -->
+         Запись — рамка (ViewRecordBox, стили — как у Border), а не кнопка: щелчок выделяет запись
+         без анимации нажатия, а Ctrl и Shift при щелчке работают как у столбца «№» таблицы. Линии
+         (разделитель строки, рамка карточки) запись рисует сама по сетке пикселей экрана, как
+         таблица: на любом масштабе и мониторе они в один экранный пиксель, а фон карточки залит
+         ровно до рамки. Стили здесь задают только цвета. -->
     <UserControl.Styles>
         <Style Selector="Border.viewRow">
             <Setter Property="Background"        Value="Transparent" />
@@ -73,12 +74,17 @@
         </Style>
     </UserControl.Styles>
 
-    <ScrollViewer x:Name="ListScroll"
-                  VerticalScrollBarVisibility="Auto"
-                  HorizontalScrollBarVisibility="Disabled">
-        <Panel x:Name="ViewHost">
-            <local:ViewWindowPanel x:Name="RecordsPanel" />
-        </Panel>
-    </ScrollViewer>
+    <!-- Полоса под списком листает свойства «Списка», когда они не помещаются; название записи
+         закреплено слева (ViewRowPanel). У карточек ее нет: карточки встают в ряд по ширине. -->
+    <Grid RowDefinitions="*,Auto">
+        <ScrollViewer x:Name="ListScroll"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <Panel x:Name="ViewHost">
+                <local:ViewWindowPanel x:Name="RecordsPanel" />
+            </Panel>
+        </ScrollViewer>
+        <ScrollBar Grid.Row="1" x:Name="RowScrollBar" Orientation="Horizontal" IsVisible="False" />
+    </Grid>
 
 </UserControl>

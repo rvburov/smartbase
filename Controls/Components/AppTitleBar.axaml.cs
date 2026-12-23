@@ -30,8 +30,8 @@ public enum TitleBarChrome
 /// </summary>
 public partial class AppTitleBar : UserControl
 {
-    // Место под кнопки окна Windows, пока их ширина не измерена: 3 × 45 и два зазора по 2.
-    public const double DefaultCaptionButtonsWidth = 139;
+    // Место под кнопки окна Windows, пока их ширина не измерена: 3 × 46 и зазор 2.
+    public const double DefaultCaptionButtonsWidth = 140;
     // Отступ значка от края окна; в macOS — после светофора.
     private const double StartInset    = 12;
     private const double MacStartInset = 80;
@@ -41,15 +41,26 @@ public partial class AppTitleBar : UserControl
     private double _captionButtonsWidth = DefaultCaptionButtonsWidth;
     private double _iconScaling;
 
-    /// <summary>Нажали на поле поиска.</summary>
+    /// <summary>Поле поиска получило фокус или его нажали: под ним раскрывается список найденного.</summary>
     public event EventHandler? SearchRequested;
 
     public AppTitleBar()
     {
         InitializeComponent();
         PointerPressed += OnBarPressed;
+        // Курсор в поле (щелчок, Tab, Ctrl+Shift+F) открывает список; щелчок по полю, в котором
+        // курсор уже стоит, а список закрыт, — тоже.
+        SearchBox.GotFocus += (_, _) => { UpdateSearchKeys(); SearchRequested?.Invoke(this, EventArgs.Empty); };
+        SearchBox.LostFocus += (_, _) => UpdateSearchKeys();
+        SearchBox.AddHandler(PointerPressedEvent, (_, _) =>
+        {
+            if (SearchBox.IsFocused) SearchRequested?.Invoke(this, EventArgs.Empty);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
         ApplyChrome();
     }
+
+    /// <summary>Поле поиска: в нем набирают запрос, список найденного — под ним (DataSearchPanel).</summary>
+    public TextBox Search => SearchBox;
 
     /// <summary>Чьи кнопки окна на полосе: от этого место под них, значок с названием и
     /// перетаскивание окна.</summary>
@@ -75,9 +86,6 @@ public partial class AppTitleBar : UserControl
             ApplyChrome();
         }
     }
-
-    /// <summary>Открыта ли панель поиска: она ложится на поле поиска, и поле на это время прячется.</summary>
-    public void SetSearchOpen(bool open) => SearchTrigger.Opacity = open ? 0 : 1;
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
@@ -108,6 +116,8 @@ public partial class AppTitleBar : UserControl
         StartPart.IsVisible = _chrome != TitleBarChrome.None;
         StartPart.Margin = new Thickness(_chrome == TitleBarChrome.Mac ? MacStartInset : StartInset, 0, 0, 0);
         EndPart.Margin = new Thickness(0, 0, EndInset + (_chrome == TitleBarChrome.Windows ? _captionButtonsWidth : 0), 0);
+        // Черта после «+» отделяет масштаб от кнопок окна — они справа только в Windows.
+        CaptionRule.IsVisible = _chrome == TitleBarChrome.Windows;
     }
 
     // Подписи и состояние кнопок: тема, масштаб, клавиши (их можно переназначить в настройках).
@@ -115,10 +125,8 @@ public partial class AppTitleBar : UserControl
     {
         static string Keys(string id) => ShortcutSettings.PrimaryGesture(id)?.Display() is { Length: > 0 } keys ? $" ({keys})" : "";
 
-        var search = ShortcutSettings.PrimaryGesture("app.dataSearch")?.Display() ?? "";
-        SearchKeys.Text = search;
-        SearchKeys.IsVisible = search.Length > 0;
-        ToolTip.SetTip(SearchTrigger, "Поиск по данным" + Keys("app.dataSearch"));
+        SearchKeys.Text = ShortcutSettings.PrimaryGesture("app.dataSearch")?.Display() ?? "";
+        UpdateSearchKeys();
 
         var dark = AppTheme.IsDark;
         if (this.TryFindResource(dark ? "IconMoon" : "IconSun", out var icon) && icon is Geometry geometry) ThemeIcon.Data = geometry;
@@ -132,6 +140,9 @@ public partial class AppTitleBar : UserControl
         ToolTip.SetTip(ZoomInButton,    "Увеличить масштаб" + Keys("app.zoomIn"));
         ToolTip.SetTip(ZoomValueButton, "Вернуть 100\u00a0%" + Keys("app.zoomReset"));
     }
+
+    // Подсказка клавиш в поле — только пока в нем нет курсора: дальше там набирают запрос.
+    private void UpdateSearchKeys() => SearchKeys.IsVisible = !SearchBox.IsFocused && SearchKeys.Text is { Length: > 0 };
 
     // Значок программы — кадр Assets/Branding/icon.ico по плотности экрана: 16 точек на обычном,
     // 32 — на плотном, как у системного заголовка. Кадры в файле — PNG.
@@ -175,7 +186,6 @@ public partial class AppTitleBar : UserControl
 
     // ── Действия ─────────────────────────────────────────────────────────────
 
-    private void OnSearchClick(object? sender, RoutedEventArgs e) => SearchRequested?.Invoke(this, EventArgs.Empty);
     private void OnThemeClick(object? sender, RoutedEventArgs e)  => AppTheme.Set(!AppTheme.IsDark);
     private void OnZoomOutClick(object? sender, RoutedEventArgs e) => Scaling.ZoomOut();
     private void OnZoomInClick(object? sender, RoutedEventArgs e)  => Scaling.ZoomIn();

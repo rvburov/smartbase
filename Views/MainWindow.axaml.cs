@@ -84,6 +84,8 @@ public partial class MainWindow : Window
     public MainWindow(Workspace workspace)
     {
         InitializeComponent();
+        // Окно сузили — коллекция не уходит в ноль: сначала уступает страница записи, потом сайдбар.
+        RootGrid.SizeChanged += (_, _) => FitColumns();
 
         _workspace   = workspace;
         _mountQueue  = new MountQueue(workspace);
@@ -1575,6 +1577,11 @@ public partial class MainWindow : Window
 
     private const double SidebarMin = 180;
     private const double SidebarMax = 500;
+    // Наименьшая ширина коллекции между сайдбаром и страницей записи — та же, что у страницы
+    // записи. Ручки сайдбара и записи дальше не тянутся, а узкое окно сначала сужает страницу
+    // записи, потом сайдбар (до их наименьших ширин). Раньше коллекция сжималась в ноль, а
+    // колонки правее уезжали за край окна вместе с содержимым записи.
+    private const double ContentMin = AppSettings.RecordPanelWidthMin;
 
     // Колонки RootGrid (см. MainWindow.axaml).
     private const int ColRail    = 0;
@@ -1632,7 +1639,58 @@ public partial class MainWindow : Window
         ResizeGrip.IsVisible       = _sidebarOpen;
         // Правой панели — только когда контент и панель открыты одновременно (граница между ними).
         RecordResizeGrip.IsVisible = beside;
+        FitColumns();
         ConstructorModule.RedrawOpenRecord();
+    }
+
+    // Коллекция открыта (колонка «*»): прочие колонки — в пикселях.
+    private bool CollectionShown => _activeModule != "constructor" || _collectionOpen;
+    private bool RecordBeside => CollectionShown && _activeModule == "constructor" && _recordPanelLogicalOpen;
+
+    // Сумма пиксельных колонок, кроме сайдбара и записи: поля, ActivityBar, линия и зазоры.
+    private double FixedColumnsWidth()
+    {
+        var cols = RootGrid.ColumnDefinitions;
+        var sum = 0d;
+        for (var i = 0; i < cols.Count; i++)
+            if (i != ColSidebar && i != ColContent && i != ColRecord && cols[i].Width.IsAbsolute) sum += cols[i].Width.Value;
+        return sum;
+    }
+
+    // Ширины сайдбара и страницы записи — запомненные (их задал человек), но так, чтобы коллекции
+    // осталось не меньше ContentMin: сначала уступает страница записи, потом сайдбар. Запомненные
+    // ширины не меняются: окно снова расширили — панели вернулись к своим.
+    private void FitColumns()
+    {
+        var total = RootGrid.Bounds.Width;
+        if (total <= 0 || !CollectionShown) return;
+        var cols = RootGrid.ColumnDefinitions;
+        var sidebar = _sidebarOpen ? _lastSidebarWidth : 0;
+        double record = RecordBeside ? _recordPanelWidth : 0;
+        var over = FixedColumnsWidth() + sidebar + record + ContentMin - total;
+        if (over > 0 && RecordBeside)
+        {
+            var cut = Math.Min(over, record - AppSettings.RecordPanelWidthMin);
+            if (cut > 0) { record -= cut; over -= cut; }
+        }
+        if (over > 0 && _sidebarOpen)
+        {
+            var cut = Math.Min(over, sidebar - SidebarMin);
+            if (cut > 0) sidebar -= cut;
+        }
+        if (_sidebarOpen && cols[ColSidebar].Width.Value != sidebar) cols[ColSidebar].Width = new GridLength(sidebar);
+        if (RecordBeside && cols[ColRecord].Width.Value != record) cols[ColRecord].Width = new GridLength(record);
+    }
+
+    // Сколько может занять сайдбар или страница записи при нынешней ширине другой панели, чтобы
+    // коллекции осталось ContentMin.
+    private double RoomFor(int column)
+    {
+        var cols = RootGrid.ColumnDefinitions;
+        var other = column == ColSidebar
+            ? (RecordBeside ? cols[ColRecord].Width.Value : 0)
+            : (_sidebarOpen ? cols[ColSidebar].Width.Value : 0);
+        return RootGrid.Bounds.Width - FixedColumnsWidth() - other - ContentMin;
     }
 
     // ── Перетаскивание ручки-блока для изменения ширины сайдбара ─────────────────
@@ -1656,7 +1714,7 @@ public partial class MainWindow : Window
         if (!_gripDragging) return;
 
         var dx       = e.GetPosition(RootGrid).X - _gripStartX;
-        var newWidth = Math.Clamp(_gripStartWidth + dx, SidebarMin, SidebarMax);
+        var newWidth = Math.Clamp(_gripStartWidth + dx, SidebarMin, Math.Max(SidebarMin, Math.Min(SidebarMax, RoomFor(ColSidebar))));
 
         var col = RootGrid.ColumnDefinitions[ColSidebar];
         col.Width = new Avalonia.Controls.GridLength(newWidth, Avalonia.Controls.GridUnitType.Pixel);
@@ -1880,7 +1938,7 @@ public partial class MainWindow : Window
         var newWidth = Math.Clamp(
             _recordGripStartWidth - dx,
             AppSettings.RecordPanelWidthMin,
-            AppSettings.RecordPanelWidthMax);
+            Math.Max(AppSettings.RecordPanelWidthMin, Math.Min(AppSettings.RecordPanelWidthMax, RoomFor(ColRecord))));
 
         var col = RootGrid.ColumnDefinitions[ColRecord];
         col.Width = new Avalonia.Controls.GridLength(newWidth, Avalonia.Controls.GridUnitType.Pixel);

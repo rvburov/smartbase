@@ -12,7 +12,7 @@
 
     </UserControl.Styles>
 
-    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto"
+    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto"
           Margin="16,0"
           VerticalAlignment="Center">
 
@@ -93,20 +93,8 @@
                    FontWeight="{StaticResource FontWeightBold}"
  />
 
-        <!-- Поиск (однострочный): без фиксированной высоты (MinHeight + рост под шрифт) и
-             без вертикальной прокрутки — иначе при крупном шрифте текст переполняет поле и
-             вылезает кнопка-стрелка скроллбара. -->
-        <TextBox Grid.Column="5" x:Name="SearchBox"
-                 Width="200" MinHeight="30" Margin="0,0,8,0"
-                 VerticalAlignment="Center"
-                 VerticalContentAlignment="Center"
-                 Watermark="Поиск..."
-                 CornerRadius="{StaticResource RadiusPill}"
-                 Background="{StaticResource BrushField}"
-                 ScrollViewer.VerticalScrollBarVisibility="Disabled" />
-
         <!-- Вид (Месяц/Неделя/День…) -->
-        <ComboBox Grid.Column="6" x:Name="ViewSelector"
+        <ComboBox Grid.Column="5" x:Name="ViewSelector"
                   VerticalAlignment="Center"
                   Width="140" Height="30"
                   Background="{StaticResource BrushField}"

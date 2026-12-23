@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using Avalonia.LogicalTree;
@@ -166,11 +167,12 @@ internal static class CollectionViewChecks
                     $"предел 3: видны первые три по порядку столбцов — {string.Join(", ", view.Probe.Shown)}");
                 Expect((await Marks()).List!.Count == 4, "выбор в базе не урезан пределом");
                 ConstructorSettings.SetListDescription(true);
-                Expect(await WaitAsync(() => !view.Probe.Busy && view.Probe.Pitch == 52), $"описание под названием: строка 52 (сейчас {view.Probe.Pitch})");
+                Expect(await WaitAsync(() => !view.Probe.Busy && view.Probe.Pitch == AppSettings.ConstructorListRowHeightDefault + 14),
+                    $"описание под названием: строка {AppSettings.ConstructorListRowHeightDefault + 14} (сейчас {view.Probe.Pitch})");
                 Expect(Math.Abs(FirstVisible(scroll, view) - before) <= 1, "строка выше — место в списке то же");
                 ExpectFixedHeights(view, "viewRow");
                 ConstructorSettings.SetListDescription(false);
-                await WaitAsync(() => !view.Probe.Busy && view.Probe.Pitch == 38);
+                await WaitAsync(() => !view.Probe.Busy && view.Probe.Pitch == AppSettings.ConstructorListRowHeightDefault);
 
                 // Окно выбора: правка видна сразу, пишется в базу, место не сбрасывается.
                 var offset = scroll.Offset;
@@ -180,6 +182,11 @@ internal static class CollectionViewChecks
                 Expect(Math.Abs(scroll.Offset.Y - offset.Y) < 1, "прокрутка не сбросилась");
                 view.ResetProperties();
                 Expect(await WaitForAsync(async () => (await Marks()).List is null), "«Сбросить» снимает выбор в базе");
+
+                // Узкое окно: название закреплено слева, свойства своей ширины листает полоса под
+                // списком. Раньше свойства сжимались, а название уходило в ноль.
+                probe.Step = "список: узкое окно";
+                await RowScrollAsync(window, view);
 
                 // ── Карточки ─────────────────────────────────────────────────────
                 Console.WriteLine("Карточки:");
@@ -197,6 +204,7 @@ internal static class CollectionViewChecks
                 (blank, loading) = await ScrollAsync(scroll, view);
                 Expect(blank == 0, $"быстрая прокрутка карточек: пустых мест нет (было {blank}, «Загрузка…» — до {loading})");
                 Expect(view.Probe.End == records && view.Probe.Visible > 0, "дошли до последней карточки");
+                await FillInsideFrameAsync(window, view, "в конце большой коллекции");
 
                 probe.Step = "карточки: настройки, свойства, ширина";
                 await JumpAsync(scroll, view, 0.3);
@@ -373,7 +381,7 @@ internal static class CollectionViewChecks
             Expect(await WaitAsync(() => list.IsVisible && list.Probe is { Busy: false, Total: 200, Loading: 0 }), "список «Прогрева» открыт");
             await Task.Delay(50);
 
-            List<Border> Items(string kind) => list.GetVisualDescendants().OfType<Border>()
+            List<ViewRecordBox> Items(string kind) => list.GetVisualDescendants().OfType<ViewRecordBox>()
                 .Where(b => b.IsVisible && b.Classes.Contains(kind) && !b.Classes.Contains("add") && b.Tag is int)
                 .OrderBy(b => b.Bounds.Y).ThenBy(b => b.Bounds.X).ToList();
             Point Center(Control c) => c.TranslatePoint(new Point(c.Bounds.Width / 2, c.Bounds.Height / 2), host)!.Value;
@@ -386,7 +394,7 @@ internal static class CollectionViewChecks
                 host.MouseUp(at, button, keys);
                 await Task.Delay(30);
             }
-            int Id(Border b) => (int)b.Tag!;
+            int Id(ViewRecordBox b) => (int)b.Tag!;
 
             Expect(!list.GetVisualDescendants().OfType<Button>().Any(b => b.Classes.Contains("viewRow") || b.Classes.Contains("viewCard")),
                 "записи — рамки, а не кнопки: у нажатия нет анимации сужения");
@@ -449,7 +457,7 @@ internal static class CollectionViewChecks
                     await WaitAsync(() => !list.Probe.Busy && list.Probe.End == list.Probe.Total);
                 }
                 await Task.Delay(50);
-                var add = list.GetVisualDescendants().OfType<Border>().Single(b => b.IsVisible && b.Classes.Contains("add"));
+                var add = list.GetVisualDescendants().OfType<ViewRecordBox>().Single(b => b.IsVisible && b.Classes.Contains("add"));
                 var before = (Offset: scroll.Offset.Y, Total: list.Probe.Total);
                 var addAt = add.TranslatePoint(default, list)!.Value;
                 var (fewest, blank) = (int.MaxValue, 0);
@@ -519,9 +527,90 @@ internal static class CollectionViewChecks
                 $"{when}: создано {created}, видно {visible} из {view.Probe.Total} (предел {limit})");
         }
 
+        // Полоса свойств «Списка» в узком окне: видна, название закреплено слева шириной TitleMin,
+        // свойства уходят под полосу и обрезаны слева от нее; в широком окне полосы снова нет.
+        async Task RowScrollAsync(Window window, ConstructorListView view)
+        {
+            var bar = view.FindControl<ScrollBar>("RowScrollBar")!;
+            Expect(!bar.IsVisible, "в широком окне полосы под списком нет");
+            var width = window.Width;
+            window.Width = 480;
+            Expect(await WaitAsync(() => bar.IsVisible && bar.Maximum > 0 && !view.Probe.Busy), $"узкое окно — полоса под списком (сдвиг до {bar.Maximum:0})");
+            ViewRowPanel First() => view.GetVisualDescendants().OfType<ViewRecordBox>()
+                .Where(b => b.IsVisible && b.Classes.Contains("viewRow") && b.Tag is int && b.Child is ViewRowPanel)
+                .OrderBy(b => b.Bounds.Y).Select(b => (ViewRowPanel)b.Child!).First();
+            Control Title(ViewRowPanel row) => (Control)row.Children[0];
+            Control Cell(ViewRowPanel row) => ((Panel)row.Children[1]).Children[0];
+            double X(Control c) => c.TranslatePoint(default, view)!.Value.X;
+            var row = First();
+            var (title, cell) = (X(Title(row)), X(Cell(row)));
+            Expect(Math.Abs(Title(row).Bounds.Width - ViewRowPanel.TitleMin) < 0.5 && Title(row) is ViewText { Text.Length: > 0 },
+                $"название видно и закреплено шириной {ViewRowPanel.TitleMin} (сейчас {Title(row).Bounds.Width:0.#})");
+            bar.Value = bar.Maximum;
+            await Task.Delay(50);
+            row = First();
+            Expect(Math.Abs(X(Title(row)) - title) < 0.5, $"полоса не двигает название ({title:0.#} → {X(Title(row)):0.#})");
+            Expect(Math.Abs(X(Cell(row)) - (cell - bar.Maximum)) < 0.5 && ((Panel)row.Children[1]).ClipToBounds,
+                $"свойства сдвинуты на {bar.Maximum:0} и обрезаны у названия ({cell:0.#} → {X(Cell(row)):0.#})");
+            window.Width = width;
+            Expect(await WaitAsync(() => !bar.IsVisible && !view.Probe.Busy), "широкое окно — полосы снова нет");
+            row = First();
+            Expect(Math.Abs(X(Cell(row)) - cell) < 0.5 || X(Cell(row)) > cell, "свойства вернулись на место");
+        }
+
+        // Фон выделенной карточки не выходит за ее рамку: снаружи рамки — фон списка, первая
+        // точка не цвета фона — линия рамки, а не заливка выделения.
+        async Task FillInsideFrameAsync(Window window, ConstructorListView view, string when)
+        {
+            var card = view.GetVisualDescendants().OfType<ViewRecordBox>()
+                .Where(b => b.IsVisible && b.Classes.Contains("viewCard") && !b.Classes.Contains("add") && b.Tag is int)
+                .Where(b => b.TranslatePoint(default, view) is { } at && at.Y >= 0 && at.Y + b.Bounds.Height <= view.Bounds.Height)
+                .OrderBy(b => b.Bounds.Y).ThenBy(b => b.Bounds.X).FirstOrDefault();
+            Expect(card is not null, $"{when}: карточка на экране");
+            if (card is null) return;
+            var center = card.TranslatePoint(new Point(card.Bounds.Width / 2, card.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(center, MouseButton.Left);
+            window.MouseUp(center, MouseButton.Left);
+            Expect(await WaitAsync(() => card.Classes.Contains("selected")), $"{when}: карточка выделена");
+            await Task.Delay(50);
+            using var frame = window.CaptureRenderedFrame()!;
+            using var locked = frame.Lock();
+            var stride = locked.RowBytes;
+            var pixels = new byte[stride * locked.Size.Height];
+            System.Runtime.InteropServices.Marshal.Copy(locked.Address, pixels, 0, pixels.Length);
+            var scale = locked.Size.Width / window.Bounds.Width;
+            Color At(int x, int y) { var i = y * stride + x * 4; return Color.FromRgb(pixels[i + 2], pixels[i + 1], pixels[i]); }
+            int Diff(Color a, Color b) => Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+            var back = (AppTheme.Brush("BrushBg") as ISolidColorBrush)!.Color;
+            var line = (AppTheme.Brush("BrushAccent") as ISolidColorBrush)!.Color;
+            var fill = (AppTheme.Brush("BrushAccentLight") as ISolidColorBrush)!.Color;
+            PixelPoint Px(Point p) => card.TranslatePoint(p, window) is { } q ? new PixelPoint((int)Math.Floor(q.X * scale), (int)Math.Floor(q.Y * scale)) : default;
+            var (w, h) = (card.Bounds.Width, card.Bounds.Height);
+            foreach (var (label, from, to) in new[]
+            {
+                ("слева", Px(new Point(-4, h / 2)), Px(new Point(6, h / 2))),
+                ("справа", Px(new Point(w + 4, h / 2)), Px(new Point(w - 6, h / 2))),
+                ("сверху", Px(new Point(w / 2, -4)), Px(new Point(w / 2, 6))),
+                ("снизу", Px(new Point(w / 2, h + 4)), Px(new Point(w / 2, h - 6))),
+            })
+            {
+                var steps = Math.Max(Math.Abs(to.X - from.X), Math.Abs(to.Y - from.Y));
+                Color? first = null;
+                for (var k = 0; k <= steps && first is null; k++)
+                {
+                    var x = from.X + Math.Sign(to.X - from.X) * k;
+                    var y = from.Y + Math.Sign(to.Y - from.Y) * k;
+                    var c = At(x, y);
+                    if (Diff(c, back) > 12) first = c;
+                }
+                Expect(first is { } f && Diff(f, line) < Diff(f, fill),
+                    $"{when}, {label}: снаружи рамки фон списка, первой идет линия рамки, а не заливка ({first})");
+            }
+        }
+
         void ExpectFixedHeights(ConstructorListView view, string kind)
         {
-            var heights = view.GetVisualDescendants().OfType<Border>()
+            var heights = view.GetVisualDescendants().OfType<ViewRecordBox>()
                 .Where(b => b.IsVisible && b.Classes.Contains(kind) && !b.Classes.Contains("add"))
                 .Select(b => b.Bounds.Height).Distinct().ToList();
             var expected = kind == "viewCard" ? view.Probe.Pitch - 12 : view.Probe.Pitch;
@@ -640,7 +729,7 @@ internal static class CollectionViewChecks
         PixelPoint Px(Control c, Point p) => c.TranslatePoint(p, host) is { } q
             ? new PixelPoint((int)Math.Floor(q.X * scale), (int)Math.Floor(q.Y * scale)) : default;
         var kind = mode == CollectionViewLayout.List ? "viewRow" : "viewCard";
-        var items = list.GetVisualDescendants().OfType<Border>()
+        var items = list.GetVisualDescendants().OfType<ViewRecordBox>()
             .Where(b => b.IsVisible && b.Classes.Contains(kind) && !b.Classes.Contains("add") && b.Tag is int)
             .Where(b => b.TranslatePoint(default, list) is { } at && at.Y >= 0 && at.Y + b.Bounds.Height <= list.Bounds.Height)
             .OrderBy(b => b.Bounds.Y).ThenBy(b => b.Bounds.X)

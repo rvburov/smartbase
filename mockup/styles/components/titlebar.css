@@ -5,8 +5,9 @@
    (будущий Controls/Components/TitleBar.axaml). Разметка и поведение — js/titlebar.js, язык запроса — js/search.js.
    Слой: компонент. Цвета — через переменные tokens.css. */
 
-/* Высота полосы — она же высота кнопок окна над ней (studio.css). */
-:root { --titlebar-height:32px; }
+/* Высота полосы — она же высота кнопок окна над ней (studio.css). Поле поиска и кнопки на полосе —
+   стандартной высоты 30 (ControlHeightStandard), по 5 сверху и снизу. */
+:root { --titlebar-height:40px; }
 
 /* Окно целиком: полоса заголовка и прежняя клиентская область 1331 × 813 под ней. */
 .sb-window {
@@ -24,6 +25,7 @@
 }
 /* Масштаб интерфейса (ScaleHost) меняет все под полосой, размер окна прежний. */
 .sb-window > .sb-stage {
+  isolation:isolate;
   flex:none;
   zoom:var(--app-zoom);
   width:calc(var(--window-width) / var(--app-zoom));
@@ -45,8 +47,9 @@
 .sb-titlebar-start, .sb-titlebar-end { display:flex; align-items:center; min-width:0; height:100%; }
 .sb-titlebar-start { padding-left:12px; }
 .sb-titlebar-end { justify-content:flex-end; gap:2px; padding-right:8px; }
-/* Место под кнопки окна: в Windows три кнопки по 46, в macOS светофор слева. */
-[data-os=windows] .sb-titlebar-end { padding-right:calc(3 * 46px + 8px); }
+/* Место под кнопки окна: в Windows три кнопки по 46, в macOS светофор слева. В Windows черта после «+»
+   стоит посередине между ним и кнопками окна. */
+[data-os=windows] .sb-titlebar-end { padding-right:calc(3 * 46px + 2px); }
 [data-os=mac] .sb-titlebar-start { padding-left:80px; }
 /* Значок и название программы: система их больше не рисует. В Windows — от края окна,
    в macOS — после светофора. Пустое место рядом с ними двигает окно, двойной щелчок разворачивает. */
@@ -61,57 +64,61 @@
 }
 .sb-titlebar :is(button,input) { font:inherit; }
 
-/* Поле поиска: кнопка, как командный центр VS Code. Открывает панель поиска. */
-.sb-titlebar-search {
-  display:flex;
-  align-items:center;
-  gap:8px;
-  width:100%;
-  height:24px;
-  padding:0 8px 0 10px;
-  border:1px solid var(--pane-edge);
-  border-radius:var(--radius-base);
-  background:var(--bg);
-  color:var(--muted);
-  box-shadow:0 1px 2px var(--pane-shadow);
-  cursor:pointer;
-}
-.sb-titlebar-search:hover { border-color:var(--border-strong); color:var(--text); }
-.sb-titlebar-search[aria-expanded=true] { visibility:hidden; }
+/* Поле поиска — поле ввода на всю ширину середины полосы: белое, рамка и скругление 8 — как у кнопок
+   «Создать» и «Развернуть все» (fields.css, .sb-screen-search, со своим скруглением). Щелчок ставит в него
+   курсор, рамка становится синей; поле не прячется и не меняет размер, список найденного открывается
+   под ним. Пока поле не в фокусе, справа подсказка клавиш. */
+.sb-titlebar .sb-screen-search.sb-titlebar-search { width:100%; gap:8px; padding:0 12px 0 11px; border-radius:var(--radius-medium); cursor:text; }
 .sb-titlebar-search > svg { flex:none; }
-.sb-titlebar-search-label { flex:1; min-width:0; overflow:hidden; text-align:center; text-overflow:ellipsis; white-space:nowrap; }
+.sb-titlebar-search .sb-search-input { flex:1; font:inherit; text-overflow:ellipsis; }
+.sb-titlebar-search .sb-search-input:focus-visible { outline:0; }
 .sb-titlebar-search kbd { flex:none; font:inherit; font-size:var(--font-size-small); color:var(--muted); }
+.sb-titlebar-search:focus-within kbd { display:none; }
 
+/* Кнопки темы и масштаба — 30 × 30, без рамки и фона, значки 16. Под указателем — серая подложка со
+   скруглением 8, как у кнопок «Создать» и «Развернуть все», знак темнее. Число масштаба шире кнопок;
+   щелчок по нему возвращает 100 %. */
 .sb-titlebar-button, .sb-titlebar-zoom-value {
   display:grid;
   place-items:center;
-  height:24px;
-  min-width:26px;
+  height:var(--control-height);
+  min-width:var(--control-height);
   padding:0 4px;
   border:0;
-  border-radius:var(--radius-x-s);
+  border-radius:var(--radius-medium);
   background:transparent;
   color:var(--muted);
   cursor:pointer;
 }
 .sb-titlebar-button:hover, .sb-titlebar-zoom-value:hover { background:var(--hover); color:var(--text); }
 .sb-titlebar-button:disabled { background:transparent; color:var(--color-disabled-text); cursor:default; }
-.sb-titlebar :is(button,input):focus-visible { outline:1px solid var(--accent); outline-offset:-1px; }
+.sb-titlebar button:focus-visible { outline:1px solid var(--accent); outline-offset:-1px; }
 .sb-titlebar-zoom { display:flex; align-items:center; }
 .sb-titlebar-zoom-value { min-width:46px; color:var(--text); font-variant-numeric:tabular-nums; }
-.sb-titlebar-rule { flex:none; width:1px; height:16px; margin:0 6px; background:var(--border-strong); }
+/* Черты: между темой и масштабом и после «+» перед кнопками окна. В macOS кнопки окна слева,
+   вторую черту отделять не от чего. */
+.sb-titlebar-rule { flex:none; width:1px; height:18px; margin:0 6px; background:var(--border-strong); }
+[data-os=mac] .sb-titlebar-rule-caption { display:none; }
 
-/* Панель поиска ложится поверх поля и рабочей области, как Quick Open в VS Code. */
+/* Пока открыт поиск, рабочая область под полосой затемнена, чтобы список найденного не сливался с
+   окном под ним; полоса с полем остается яркой. Щелчок по затемнению только закрывает поиск. Цвет —
+   ColorOverlay программы (--overlay). Рабочая область изолирована: ее слои не поднимаются над
+   затемнением. */
+.sb-search-scrim { position:absolute; z-index:5; inset:var(--titlebar-height) 0 0; background:var(--overlay); }
+
+/* Список найденного раскрывается под полем, через 4 от его края, поверх рабочей области. Он шире поля,
+   по центру окна, как и само поле: путь к найденному помещается справа от названия. */
 .sb-search-panel {
+  --search-top:calc((var(--titlebar-height) + var(--control-height)) / 2 + 4px);
   position:absolute;
   z-index:1;
-  top:3px;
+  top:var(--search-top);
   left:50%;
   translate:-50% 0;
   display:flex;
   flex-direction:column;
   width:min(640px, calc(100% - 24px));
-  max-height:min(580px, calc(var(--window-height) - 48px));
+  max-height:min(580px, calc(var(--window-height) - var(--search-top) - 12px));
   overflow:hidden;
   border:1px solid var(--border-strong);
   border-radius:var(--radius-medium);
@@ -121,31 +128,6 @@
   user-select:text;
 }
 .sb-search-panel[hidden] { display:none; }
-.sb-search-field {
-  flex:none;
-  display:flex;
-  align-items:center;
-  gap:6px;
-  height:36px;
-  padding:0 6px 0 11px;
-  border-bottom:1px solid var(--border);
-  color:var(--muted);
-}
-.sb-search-field > svg { flex:none; }
-.sb-search-field .sb-search-input {
-  flex:1;
-  min-width:0;
-  height:100%;
-  padding:0 4px;
-  border:0;
-  outline:0;
-  background:transparent;
-  color:var(--text);
-  font-size:var(--font-size-h3);
-}
-.sb-search-input::placeholder { color:var(--muted); opacity:1; }
-/* Фокус всегда в поле запроса: рамку дает сама панель. */
-.sb-search-field .sb-search-input:focus-visible { outline:0; }
 /* Разделы поиска: где искать. Число — сколько найдено в разделе. */
 .sb-search-scopes {
   flex:none;
@@ -177,11 +159,11 @@
 .sb-search-scope[aria-checked=true] .sb-search-scope-count { color:inherit; }
 .sb-search-scope-empty:not([aria-checked=true]) { color:var(--muted); }
 
-/* Где ищет поиск — пока запрос пуст. */
+/* Где ищет поиск — пока запрос пуст. Скругление как у кнопок и самой панели. */
 .sb-search-about {
   margin:8px 12px 2px;
   padding:9px 12px 10px;
-  border-radius:var(--radius-x-s);
+  border-radius:var(--radius-medium);
   background:var(--surface-2);
 }
 .sb-search-about strong { display:block; margin-bottom:5px; color:var(--heading); font-weight:var(--font-weight-bold); }
@@ -232,6 +214,16 @@
 .sb-search-match + .sb-search-match::before { content:'·'; margin:0 6px; }
 .sb-search-field-name { color:var(--text); }
 .sb-search-place { flex:none; max-width:220px; overflow:hidden; color:var(--muted); text-overflow:ellipsis; white-space:nowrap; }
+/* У записи справа путь, под ним значки разделов, где она живет: календарь, задачи, конструктор — в цветах
+   левой панели (stage.css). Щелчок по значку открывает запись там, подсказка говорит дату или исполнителя. */
+.sb-search-side { flex:none; display:flex; flex-direction:column; align-items:flex-end; gap:2px; min-width:0; max-width:220px; }
+.sb-search-side > .sb-search-place { max-width:100%; }
+.sb-search-marks { display:flex; gap:2px; }
+.sb-search-mark { display:grid; place-items:center; width:20px; height:20px; border-radius:var(--radius-medium); color:var(--icon-tint); }
+.sb-search-mark:hover { background:var(--hover); }
+.sb-search-mark[data-search-open=calendar] { --icon-tint:var(--warning); }
+.sb-search-mark[data-search-open=task] { --icon-tint:var(--success); }
+.sb-search-mark[data-search-open=constructor] { --icon-tint:var(--link); }
 .sb-search-refine { flex:none; width:200px; color:var(--text); }
 .sb-search-token {
   flex:none;
@@ -247,6 +239,8 @@
 .sb-search-empty { display:flex; flex-direction:column; gap:4px; padding:22px 16px; color:var(--muted); text-align:center; }
 .sb-search-empty strong { color:var(--heading); font-weight:var(--font-weight-bold); }
 .sb-search-empty svg { vertical-align:-3px; }
+/* Записи еще ищутся, а группы, коллекции или свойства уже найдены: строка под найденным. */
+.sb-search-pending { padding:8px 16px 4px; color:var(--muted); text-align:center; }
 
 .sb-search-foot {
   flex:none;
@@ -261,16 +255,26 @@
   white-space:nowrap;
 }
 .sb-search-count { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-.sb-search-keys kbd {
-  margin:0 2px 0 6px;
+/* Клавиши — плашки одной высоты 16; стрелки — квадратные, со значком 12, а не знаком шрифта. */
+.sb-search-keys { flex:none; display:flex; align-items:center; gap:12px; }
+.sb-search-key { display:flex; align-items:center; gap:4px; }
+.sb-search-key kbd {
+  display:grid;
+  place-items:center;
+  box-sizing:border-box;
+  min-width:16px;
+  height:16px;
   padding:0 4px;
   border:1px solid var(--border-strong);
   border-radius:var(--radius-x-s);
   background:var(--bg);
+  color:var(--text);
   font:inherit;
   font-size:var(--font-size-small);
+  line-height:1;
 }
-.sb-search-keys kbd + kbd { margin-left:0; }
+.sb-search-key kbd + kbd { margin-left:-2px; }
+.sb-search-key .sb-search-arrow { width:16px; padding:0; }
 
 /* Найденное после перехода: свойство записи, строка дерева или заголовок столбца. */
 .sb-stage .sb-search-found { animation:sb-search-found 1.8s ease-out; }

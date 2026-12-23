@@ -12,7 +12,7 @@ namespace SmartBase.Views;
 // системным, а полоса — просто строкой с поиском, темой и масштабом.
 public partial class MainWindow
 {
-    private const double TitleBarHeight = 32;
+    private const double TitleBarHeight = 40;
     // Наименьшая высота окна без полосы (стиль Window.main): полоса займет место системного
     // заголовка, и окно с ней не должно стать ниже прежнего.
     private const double ContentMinHeight = 760;
@@ -35,7 +35,7 @@ public partial class MainWindow
 
     private void InitTitleBar()
     {
-        AppBar.SearchRequested += (_, _) => ToggleDataSearch();
+        AppBar.SearchRequested += (_, _) => OpenDataSearch();
         Opened += (_, _) => ApplyTitleBarChrome();
         ApplyTitleBarChrome();
     }
@@ -62,7 +62,7 @@ public partial class MainWindow
 
             // Развернутое окно Windows заходит за край экрана на толщину рамки: содержимое
             // отступает на нее, а место под кнопки окна растет на столько же — видимая полоса и
-            // кнопки остаются высотой 32, как у обычного окна.
+            // кнопки остаются высотой 40, как у обычного окна.
             Padding = OffScreenMargin;
             if (extended && OperatingSystem.IsWindows())
             {

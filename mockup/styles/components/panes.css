@@ -63,11 +63,10 @@
 .sb-stage.sb-panes .sb-record-pane :is(.sb-record-description,.syntax-markdown,.sb-markdown-editor) {
   background:transparent;
 }
+/* Свойства и описание делит сплошная тонкая линия, на ней — ручка: плашка 34 × 11 со скруглением 4,
+   тонкой рамкой цвета разделителя и тремя точками, как была в программе (PropsResizeGrip). */
 .sb-panes .sb-record-pane [data-split=properties] {
-  --rule:linear-gradient(var(--border),var(--border));
-  background:var(--rule) left center, var(--rule) right center;
-  background-size:calc(50% - 14px) 1px;
-  background-repeat:no-repeat;
+  background:linear-gradient(var(--border),var(--border)) 0 2px / 100% 1px no-repeat;
 }
 .sb-panes .sb-record-pane .sb-record-properties { margin-bottom:6px; padding-bottom:4px; }
 .sb-panes .sb-record-pane .sb-property-crumb { margin-top:10px; }
@@ -136,15 +135,28 @@
   pointer-events:none; transition:color .12s,transform .12s;
 }
 .sb-panes .pane-handle[aria-orientation=horizontal]::after { box-shadow:-6px 0,6px 0; }
-.sb-panes .pane-handle:is(:hover,:focus-visible,[data-dragging])::after {
+.sb-panes .pane-handle:is(:hover,:focus-visible:not([data-pointer]),[data-dragging])::after {
   color:var(--accent); transform:scale(1.25);
 }
-.sb-panes .pane-handle:focus-visible::before { outline:2px solid var(--accent); border-radius:6px; }
+/* Фокус с клавиатуры — тонкая скругленная рамка и синие точки. Ручка, взятая мышью (data-pointer,
+   js/studio/panes.js), рамки не показывает: точки синие под курсором и пока ее тянут. */
+.sb-panes .pane-handle:focus-visible:not([data-pointer])::before { outline:1px solid var(--accent); border-radius:var(--radius-pill); }
 .sb-panes .pane-handle[data-dragging] { z-index:7; }
 .sb-panes:has(.pane-handle[data-dragging]) { user-select:none; }
 @media (any-pointer:coarse) {
   .sb-panes .pane-handle::before { width:30px; height:68px; }
   .sb-panes .pane-handle[aria-orientation=horizontal]::before { width:68px; height:30px; }
+}
+/* Плашка ручки между свойствами и описанием — она же область захвата; фокус с клавиатуры — синяя рамка
+   плашки. Линия, середина плашки и точки — на одной строке пикселей: края не размываются при масштабе 100 %. */
+.sb-panes .sb-record-pane [data-split=properties]::before {
+  top:-3px; box-sizing:border-box; width:34px; height:11px;
+  border:1px solid var(--border); border-radius:var(--radius-x-s); background:var(--bg);
+}
+/* Точки поверх плашки: она лежит поверх линии отдельным слоем. */
+.sb-panes .sb-record-pane [data-split=properties]::after { position:relative; align-self:flex-start; margin-top:1px; }
+.sb-panes .sb-record-pane [data-split=properties]:focus-visible:not([data-pointer])::before {
+  outline:0; border-color:var(--accent); border-radius:var(--radius-x-s);
 }
 @media (prefers-reduced-motion:reduce) {
   .sb-panes .pane-handle::after { transition:none; }

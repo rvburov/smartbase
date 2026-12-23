@@ -16,7 +16,9 @@ using Path = Avalonia.Controls.Shapes.Path;
 namespace SmartBase.Controls.Components;
 
 /// <summary>
-/// Панель поиска по данным (полоса заголовка, Ctrl+Shift+F). Ищет группы, коллекции, свойства и
+/// Список поиска по данным под полем поиска полосы заголовка (Ctrl+Shift+F). Запрос набирается в
+/// самом поле полосы (<see cref="Attach"/>), панель показывает найденное и ведет выбор: стрелки,
+/// Enter, Tab, Esc приходят из поля. Ищет группы, коллекции, свойства и
 /// записи всех допущенных баз — и только их: настройки, команды и справка сюда не входят.
 /// <para>Строение баз (группы, коллекции, свойства) читается в фоне при каждом открытии и
 /// сравнивается в памяти на каждое нажатие. Записи ищет база (<see cref="DataSearchService"/>)
@@ -44,7 +46,9 @@ public partial class DataSearchPanel : UserControl
     private static readonly List<string> Recent = [];
 
     /// <summary>Выбрано найденное: окно открывает его там, где оно живет.</summary>
-    public event EventHandler<SearchHit>? Revealed;
+    /// <summary>Выбрали найденное: Enter, щелчок по строке (раздел — по открытому) или по значку
+    /// раздела у записи (раздел выбран явно).</summary>
+    public event EventHandler<DataSearchReveal>? Revealed;
 
     /// <summary>Панель закрылась (полоса заголовка возвращает поле поиска).</summary>
     public event EventHandler? Closed;
@@ -52,6 +56,16 @@ public partial class DataSearchPanel : UserControl
     /// <summary>Базы, по которым идет поиск: допущенные смонтированные. Спрашиваются при каждом
     /// открытии.</summary>
     public Func<IReadOnlyList<DataSearchBase>>? Sources { get; set; }
+
+    /// <summary>Где был фокус до поиска (окно помнит последний фокус вне поиска): туда он
+    /// возвращается, когда поиск закрыли.</summary>
+    public Func<IInputElement?>? FocusBefore { get; set; }
+
+    // Поле запроса — на полосе заголовка. Закрытое поле пустое («Поиск по данным»), прежний
+    // запрос возвращается при открытии выделенным.
+    private TextBox Query = null!;
+    private string _lastQuery = "";
+    private bool _writing;
 
     private IReadOnlyList<DataSearchBase> _bases = [];
     private SearchCatalog? _catalog;
@@ -107,30 +121,42 @@ public partial class DataSearchPanel : UserControl
 
         BuildScopes();
         BuildKeys();
-        Query.TextChanged += (_, _) =>
+        AddHandler(KeyDownEvent, OnPanelKeyDown, RoutingStrategies.Tunnel);
+        SizeChanged += (_, _) => UpdateBoxSize();
+    }
+
+    /// <summary>Подключить поле запроса полосы заголовка: набор в нем ищет, стрелки, Enter, Tab и
+    /// Esc ведут список.</summary>
+    public void Attach(TextBox query)
+    {
+        Query = query;
+        query.TextChanged += (_, _) =>
         {
+            if (!IsVisible || _writing) return;
             _shown.Clear();
             QueueRecords();
             QueueRender();
         };
         // Курсор, перенесенный стрелками или щелчком, меняет условие, к которому нужна подсказка.
-        Query.PropertyChanged += (_, e) =>
+        query.PropertyChanged += (_, e) =>
         {
-            if (e.Property == TextBox.CaretIndexProperty) QueueRender();
+            if (IsVisible && e.Property == TextBox.CaretIndexProperty) QueueRender();
         };
-        AddHandler(KeyDownEvent, OnPanelKeyDown, RoutingStrategies.Tunnel);
-        SizeChanged += (_, _) => UpdateBoxSize();
+        query.AddHandler(KeyDownEvent, OnPanelKeyDown, RoutingStrategies.Tunnel);
     }
 
     public bool IsOpen => IsVisible;
 
-    /// <summary>Открыть панель (или вернуть фокус в поле, если она открыта): прежний запрос
+    /// <summary>Открыть список под полем (или вернуть фокус в поле, если он открыт): прежний запрос
     /// выделен, строение баз читается заново.</summary>
     public void Open()
     {
         if (!IsVisible)
         {
-            _focusBefore = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+            _focusBefore = FocusBefore?.Invoke();
+            _writing = true;
+            Query.Text = _lastQuery;
+            _writing = false;
             IsVisible = true;
             Scaling.ScaleChanged += OnScaleChanged;
             AppTheme.Changed     += QueueRender;
@@ -146,12 +172,18 @@ public partial class DataSearchPanel : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    /// <summary>Закрыть панель. Фокус возвращается туда, где он был до открытия, если поиск закрыли
-    /// клавишей, а не уходом в другое место окна.</summary>
+    /// <summary>Закрыть список. Фокус возвращается туда, где он был до открытия, если поиск закрыли
+    /// клавишей или щелчком по затемнению, а не уходом в другое место окна; курсор в закрытом поле
+    /// не остается.</summary>
     public void Close(bool restoreFocus)
     {
         if (!IsVisible) return;
+        var inside = Query.IsKeyboardFocusWithin || Box.IsKeyboardFocusWithin;
         IsVisible = false;
+        _lastQuery = Query.Text ?? "";
+        _writing = true;
+        Query.Text = "";
+        _writing = false;
         Scaling.ScaleChanged -= OnScaleChanged;
         AppTheme.Changed     -= QueueRender;
         _recordTimer.Stop();
@@ -161,12 +193,22 @@ public partial class DataSearchPanel : UserControl
         _recordsFor = null;
         _catalogRead?.Cancel();
         Closed?.Invoke(this, EventArgs.Empty);
-        if (restoreFocus && _focusBefore is InputElement { IsEffectivelyVisible: true } before) before.Focus();
+        if (restoreFocus || inside)
+        {
+            if (_focusBefore is InputElement { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } before) before.Focus();
+            else if (inside) TopLevel.GetTopLevel(this)?.Focus();
+            // Поле на полосе видно и после закрытия: если фокус вернуть некуда, курсор из него
+            // уходит, иначе набор в закрытое поле ничего бы не искал.
+            if (Query.IsKeyboardFocusWithin) TopLevel.GetTopLevel(this)?.FocusManager?.ClearFocus();
+        }
         _focusBefore = null;
     }
 
-    /// <summary>Внутри ли панели элемент (нажатие на нем поиск не закрывает).</summary>
-    public bool Holds(Visual? visual) => visual is not null && (ReferenceEquals(visual, Box) || Box.IsVisualAncestorOf(visual));
+    /// <summary>Внутри ли поиска элемент — списка или поля на полосе (нажатие на нем поиск не
+    /// закрывает).</summary>
+    public bool Holds(Visual? visual) => visual is not null
+        && (ReferenceEquals(visual, Box) || Box.IsVisualAncestorOf(visual)
+            || ReferenceEquals(visual, Query) || Query.IsVisualAncestorOf(visual));
 
     // ── Данные ───────────────────────────────────────────────────────────────
 
@@ -326,7 +368,11 @@ public partial class DataSearchPanel : UserControl
         {
             var shownSections = found.Values.Where(s => s.Hits.Count > 0 && (_scope is null || _scope == s.Kind.Kind)).ToList();
             foreach (var section in shownSections) AddFoundSection(section);
-            if (shownSections.Count == 0) Results.Children.Add(_recordsRunning ? Searching() : Empty(total));
+            // Ответ «нет» и ожидание базы стоят по центру списка: под найденным, пока база ищет
+            // записи, или вместо него. Нижняя строка их не повторяет.
+            var waiting = _recordsRunning && _scope is null or SearchKind.Record;
+            if (shownSections.Count > 0) { if (waiting) Results.Children.Add(Pending()); }
+            else Results.Children.Add(waiting ? Searching() : Empty(total));
         }
 
         UpdateChips(effective, counts);
@@ -362,7 +408,7 @@ public partial class DataSearchPanel : UserControl
         heading.Children.Insert(0, count);
         panel.Children.Add(heading);
         foreach (var hit in section.Hits.Take(limit))
-            panel.Children.Add(AddRow(ResultRow(hit), new RowAction(RowKind.Open, Hit: hit), result: true));
+            panel.Children.Add(AddRow(ResultRow(hit, _actions.Count), new RowAction(RowKind.Open, Hit: hit), result: true));
         var rest = section.Hits.Count - limit;
         if (rest > 0)
             panel.Children.Add(AddRow(new TextBlock { Text = $"Показать еще {rest}", Foreground = Brush("BrushLink"), VerticalAlignment = VerticalAlignment.Center },
@@ -455,21 +501,28 @@ public partial class DataSearchPanel : UserControl
         return row;
     }
 
-    // Найденное: значок, название с подсветкой, вторая строка — где совпало, справа — путь в дереве.
-    private Control ResultRow(SearchHit hit)
+    // Найденное: значок, название с подсветкой, вторая строка — где совпало, справа — путь в дереве,
+    // у записи под ним — значки разделов, где она живет.
+    private Control ResultRow(SearchHit hit, int index)
     {
         var item = hit.Item;
         var row  = new DockPanel { LastChildFill = true };
         DockLeft(row, Icon(ItemIcon(item), 16, Brush("BrushSecondaryText"), new Thickness(0, 0, 10, 0)));
 
         var place = string.Join(" \u203a ", item.Path(withBase: item.Kind == SearchKind.Group || _catalog?.ManyBases == true));
+        var side = new StackPanel { Spacing = 2, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         if (place.Length > 0)
         {
             var path = Plain(place, "BrushSecondaryText");
             path.MaxWidth = PlaceWidth;
-            path.Margin = new Thickness(10, 0, 0, 0);
-            DockPanel.SetDock(path, global::Avalonia.Controls.Dock.Right);
-            row.Children.Add(path);
+            path.HorizontalAlignment = HorizontalAlignment.Right;
+            side.Children.Add(path);
+        }
+        if (item.Kind == SearchKind.Record) side.Children.Add(Marks(item, index));
+        if (side.Children.Count > 0)
+        {
+            DockPanel.SetDock(side, global::Avalonia.Controls.Dock.Right);
+            row.Children.Add(side);
         }
 
         var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
@@ -509,6 +562,34 @@ public partial class DataSearchPanel : UserControl
         return item.Info.Length > 0 ? Plain(item.Info, "BrushSecondaryText") : null;
     }
 
+    // Значки разделов записи: «Календарь» — есть дата события (в подсказке день), «Задачи» — есть
+    // исполнитель (фамилия и стадия), «Конструктор» — всегда. Щелчок открывает запись там.
+    private Control Marks(SearchItem item, int index)
+    {
+        var marks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right };
+        void Mark(string section, string icon, string brush, string tip)
+        {
+            var mark = new Border
+            {
+                Classes = { "searchMark" }, Tag = section,
+                Child = Icon(icon, 14, Brush(brush)),
+            };
+            ToolTip.SetTip(mark, tip);
+            mark.PointerPressed += (_, e) => e.Handled = true;
+            mark.PointerReleased += (_, e) =>
+            {
+                if (e.InitialPressMouseButton != MouseButton.Left || !mark.IsPointerOver) return;
+                e.Handled = true;
+                Activate(index, section);
+            };
+            marks.Children.Add(mark);
+        }
+        if (item.Calendar is { } calendar) Mark(DataSearchReveal.Calendar, "IconCalendarDate", "BrushOrange", "Календарь \u00b7 " + calendar.Text);
+        if (item.Task is { } task) Mark(DataSearchReveal.Tasks, "IconSquareCheck", "BrushGreen", "Задача \u00b7 " + task.Text);
+        Mark(DataSearchReveal.Constructor, "IconDatabaseCheck", "BrushLink", "Конструктор");
+        return marks;
+    }
+
     private static string ItemIcon(SearchItem item) => item.Kind switch
     {
         SearchKind.Group      => "IconFolder",
@@ -532,7 +613,7 @@ public partial class DataSearchPanel : UserControl
             DockLeft(line, Icon(kind.Icon, 14, Brush("BrushSecondaryText"), new Thickness(0, 1, 8, 0), VerticalAlignment.Top));
             var text = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brush("BrushSecondaryText") };
             text.Inlines!.Add(new Run(kind.Title) { Foreground = Brush("BrushPrimaryText"), FontWeight = Resource("FontWeightBold", FontWeight.SemiBold) });
-            text.Inlines.Add(new Run(" \u2014 " + kind.Where));
+            text.Inlines.Add(new Run(": " + kind.Where));
             line.Children.Add(text);
             list.Children.Add(line);
         }
@@ -547,12 +628,19 @@ public partial class DataSearchPanel : UserControl
     {
         var scope = _scope is { } kind ? SearchCatalog.Kind(kind) : null;
         var elsewhere = scope is null ? 0 : total;
-        return EmptyBlock(scope is null ? "Ничего не найдено" : $"В разделе \u00ab{scope.Title}\u00bb ничего не найдено",
+        return EmptyBlock(scope is null ? "Таких данных нет" : $"В разделе \u00ab{scope.Title}\u00bb таких данных нет",
                           elsewhere > 0 ? $"В других разделах \u2014 {elsewhere}: выберите \u00abВсе\u00bb."
                                         : "Проверьте написание или уберите часть условий.");
     }
 
-    private Control Searching() => EmptyBlock("Ищу\u2026", null);
+    private Control Searching() => EmptyBlock("Поиск\u2026", null);
+
+    // Группы, коллекции и свойства уже найдены, записи еще ищутся — строка под найденным.
+    private Control Pending() => new TextBlock
+    {
+        Text = "Поиск\u2026", Margin = new Thickness(16, 8, 16, 4), HorizontalAlignment = HorizontalAlignment.Center,
+        Foreground = Brush("BrushSecondaryText"),
+    };
 
     private Control EmptyBlock(string title, string? text)
     {
@@ -571,7 +659,8 @@ public partial class DataSearchPanel : UserControl
         return block;
     }
 
-    // Подвал: сколько найдено (в выбранном разделе — из скольких всего). «+» — записей больше предела.
+    // Подвал: только сколько найдено (в выбранном разделе — из скольких всего); «+» — записей больше
+    // предела. «Поиск…» и «Таких данных нет» стоят по центру списка, здесь их нет.
     private void UpdateCount(string text, bool effective, int total, int shown)
     {
         if (!effective)
@@ -579,15 +668,16 @@ public partial class DataSearchPanel : UserControl
             Count.Text = text.Trim().Length > 0 ? "Допишите условие или выберите подсказку" : "Введите название или любое значение записи";
             return;
         }
-        if (total == 0)
+        if (shown == 0)
         {
-            Count.Text = _recordsRunning ? "Ищу\u2026" : "Ничего не найдено";
+            Count.Text = "";
             return;
         }
-        var totalText = total + (_recordsMore ? "+" : "");
-        var shownText = shown + (_recordsMore && _scope is null or SearchKind.Record ? "+" : "");
-        Count.Text = "Найдено: " + shownText + (shownText == totalText ? "" : " из " + totalText)
-                   + (_recordsRunning ? " \u00b7 ищу записи\u2026" : "");
+        // Пока база ищет записи, общее число еще не известно: «из» не пишется.
+        var more = _recordsMore && !_recordsRunning;
+        var totalText = total + (more ? "+" : "");
+        var shownText = shown + (more && _scope is null or SearchKind.Record ? "+" : "");
+        Count.Text = "Найдено: " + shownText + (shownText == totalText || _recordsRunning ? "" : " из " + totalText);
     }
 
     // ── Разделы ──────────────────────────────────────────────────────────────
@@ -640,11 +730,13 @@ public partial class DataSearchPanel : UserControl
         {
             var current = kind == _scope;
             var count   = kind is { } k ? counts[k] : total;
+            // Числа «Все» и «Записи» известны, когда база ответила.
+            var known = effective && !(_recordsRunning && kind is null or SearchKind.Record);
             chip.Button.Classes.Set("checked", current);
-            chip.Button.Classes.Set("empty", effective && count == 0);
+            chip.Button.Classes.Set("empty", known && count == 0);
             // Как одна группа выбора: клавишей Tab попадают только на выбранный раздел.
             chip.Button.IsTabStop = current;
-            chip.Count.IsVisible  = effective;
+            chip.Count.IsVisible  = known;
             chip.Count.Text       = kind is null || kind == SearchKind.Record ? (_recordsMore ? $"{count}+" : count.ToString()) : count.ToString();
             chip.Count.Foreground = Brush(current ? "BrushAccent" : "BrushSecondaryText");
             if (chip.Icon is not null) chip.Icon.Stroke = Brush(current ? "BrushAccent" : "BrushSecondaryText");
@@ -655,15 +747,20 @@ public partial class DataSearchPanel : UserControl
 
     private void BuildKeys()
     {
-        void Key(string key, bool next = false)
+        void Key(string key)
         {
-            var box = new Border { Classes = { "key" }, Child = new TextBlock { Text = key } };
+            Keys.Children.Add(new Border { Classes = { "key" }, Child = new TextBlock { Text = key } });
+        }
+        // Стрелки — значки 12 в квадратных плашках 16 × 16, а не знаки шрифта.
+        void Arrow(string icon, bool next)
+        {
+            var box = new Border { Classes = { "key", "arrow" }, Child = Icon(icon, 12, Brush("BrushPrimaryText")) };
             if (next) box.Classes.Add("next");
             Keys.Children.Add(box);
         }
         void Text(string text) => Keys.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
-        Key("\u2191");
-        Key("\u2193", next: true);
+        Arrow("IconArrowUp", next: false);
+        Arrow("IconArrowDown", next: true);
         Text("выбрать");
         Key("Enter");
         Text("открыть");
@@ -687,7 +784,7 @@ public partial class DataSearchPanel : UserControl
         SetActive(_active < 0 ? (direction > 0 ? 0 : count - 1) : (_active + direction + count) % count, scroll: true);
     }
 
-    private void Activate(int index)
+    private void Activate(int index, string? section = null)
     {
         if (index < 0 || index >= _actions.Count) return;
         var action = _actions[index];
@@ -712,7 +809,7 @@ public partial class DataSearchPanel : UserControl
             case RowKind.Open when action.Hit is { } hit:
                 Remember(value.Trim());
                 Close(restoreFocus: false);
-                Revealed?.Invoke(this, hit);
+                Revealed?.Invoke(this, new DataSearchReveal(hit, section));
                 break;
         }
     }
@@ -766,7 +863,17 @@ public partial class DataSearchPanel : UserControl
             Move(e.Key == Key.Down ? 1 : -1);
             return;
         }
-        if (!ReferenceEquals(e.Source, Query) && !(e.Source is Visual v && Query.IsVisualAncestorOf(v))) return;
+        var inQuery = ReferenceEquals(e.Source, Query) || e.Source is Visual v && Query.IsVisualAncestorOf(v);
+        // Из разделов Tab возвращает в поле запроса: фокус не уходит из поиска.
+        if (!inQuery)
+        {
+            if (e.Key == Key.Tab && e.Source is Visual chip && Scopes.IsVisualAncestorOf(chip))
+            {
+                e.Handled = true;
+                Query.Focus(NavigationMethod.Tab);
+            }
+            return;
+        }
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
@@ -778,9 +885,10 @@ public partial class DataSearchPanel : UserControl
             // Tab принимает подсказку: выбранную, иначе первую.
             var hint = _active >= 0 && _active < _actions.Count && _actions[_active].Kind == RowKind.Replace
                 ? _active : _actions.FindIndex(a => a.Kind == RowKind.Replace);
-            if (hint < 0) return;
             e.Handled = true;
-            Activate(hint);
+            // Подсказок нет — Tab ведет к разделам списка.
+            if (hint < 0) _chips.First(c => c.Kind == _scope).Chip.Button.Focus(NavigationMethod.Tab);
+            else Activate(hint);
         }
     }
 
@@ -788,16 +896,17 @@ public partial class DataSearchPanel : UserControl
 
     private void OnScaleChanged(double _) => UpdateBoxSize();
 
-    // Ширина — до 640, но с полями 12 по краям окна; высота — до 580 и не ниже края окна. Панель
-    // под масштабом интерфейса, поэтому место окна считается в его единицах.
+    // Ширина — до 640, но с полями 12 по краям окна; высота — до 580 и до края окна с полем 12.
+    // Список под масштабом интерфейса, поэтому место окна считается в его единицах; верх — под
+    // полем полосы, которая не масштабируется.
     private void UpdateBoxSize()
     {
         var zoom = Math.Max(0.1, Scaling.Current);
         var w = Bounds.Width / zoom;
-        var h = Bounds.Height / zoom;
+        var h = (Bounds.Height - ZoomHost.Margin.Top) / zoom;
         if (w <= 0 || h <= 0) return;
         Box.Width     = Math.Max(240, Math.Min(640, w - 24));
-        Box.MaxHeight = Math.Max(200, Math.Min(580, h - 48));
+        Box.MaxHeight = Math.Max(200, Math.Min(580, h - 12));
     }
 
     // ── Мелкие строители ─────────────────────────────────────────────────────
@@ -873,4 +982,13 @@ public partial class DataSearchPanel : UserControl
         if (this.TryFindResource(key, out var value)) return value;
         return Application.Current is { } app && app.TryFindResource(key, out value) ? value : null;
     }
+}
+
+/// <summary>Выбранное найденное и раздел, в котором его открыть: null — по открытому разделу
+/// (Enter, щелчок по строке).</summary>
+public sealed record DataSearchReveal(SearchHit Hit, string? Section)
+{
+    public const string Calendar    = "calendar";
+    public const string Tasks       = "tasks";
+    public const string Constructor = "constructor";
 }

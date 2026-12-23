@@ -132,6 +132,8 @@
             <Color x:Key="ColorPaneEdge">#13243957</Color>
             <Color x:Key="ColorPaneShadow">#101F3346</Color>
             <Color x:Key="ColorPaneGrip">#64768D</Color>
+            <!-- Затемнение рабочей области под открытым поиском по данным (полоса остается яркой). -->
+            <Color x:Key="ColorOverlay">#5216202F</Color>
 
             <!-- Полоса прокрутки. -->
             <Color x:Key="ColorScrollbarTrack">#F8F8F8</Color>
@@ -223,6 +225,7 @@
             <Color x:Key="ColorPaneEdge">#16EDF4FF</Color>
             <Color x:Key="ColorPaneShadow">#26101826</Color>
             <Color x:Key="ColorPaneGrip">#A2B0C5</Color>
+            <Color x:Key="ColorOverlay">#851E2635</Color>
             <Color x:Key="ColorScrollbarTrack">#313844</Color>
             <Color x:Key="ColorScrollbarThumb">#637187</Color>
             <Color x:Key="ColorScrollbarThumbHover">#7A89A1</Color>
@@ -316,6 +319,7 @@
     <SolidColorBrush x:Key="BrushHeat4Text"                Color="{DynamicResource ColorHeat4Text}" />
     <SolidColorBrush x:Key="BrushPaneBed"                  Color="{DynamicResource ColorPaneBed}" />
     <SolidColorBrush x:Key="BrushPaneGrip"                 Color="{DynamicResource ColorPaneGrip}" />
+    <SolidColorBrush x:Key="BrushOverlay"                  Color="{DynamicResource ColorOverlay}" />
     <SolidColorBrush x:Key="BrushScrollbarTrack"           Color="{DynamicResource ColorScrollbarTrack}" />
     <SolidColorBrush x:Key="BrushScrollbarThumb"           Color="{DynamicResource ColorScrollbarThumb}" />
     <SolidColorBrush x:Key="BrushScrollbarThumbHover"      Color="{DynamicResource ColorScrollbarThumbHover}" />

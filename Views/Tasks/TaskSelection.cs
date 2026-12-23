@@ -52,6 +52,14 @@ public sealed class TaskSelection
         if (_anchor is { } k) _keys.Add(k);
     }
 
+    /// <summary>Выделить одну задачу по ключу, сняв остальные (задача, найденная поиском по данным).</summary>
+    public void SelectOnly(TaskKey key)
+    {
+        _keys.Clear();
+        _anchor = key;
+        _keys.Add(key);
+    }
+
     /// <summary>Добавить/убрать задачу из выделения (Shift+клик).</summary>
     public void Toggle(TaskRecord t)
     {

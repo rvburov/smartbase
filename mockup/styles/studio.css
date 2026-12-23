@@ -174,7 +174,7 @@ body {
 body.presenting :is(.studio-bar,.studio-footer,#css-editor,#info-panel) { display:none; }
 body.presenting #surface { padding:0; }
 body.presenting #workbench-status { bottom:15px; }
-body.presenting .sb-window { --window-width:var(--expanded-width,1331px); --window-height:var(--expanded-height,845px); }
+body.presenting .sb-window { --window-width:var(--expanded-width,1331px); --window-height:var(--expanded-height,calc(813px + var(--titlebar-height))); }
 
 /* --- Рамка окна: она вне клиентской области программы --- */
 #app-window, #splash { border:1px solid var(--frame-line); background:var(--bg); color:var(--text); }

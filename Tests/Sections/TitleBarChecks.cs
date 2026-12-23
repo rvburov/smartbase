@@ -14,6 +14,7 @@ using SmartBase.Tests.UiCatalog;
 using SmartBase.Utils;
 using SmartBase.Views;
 using SmartBase.Views.ConstructorDb;
+using SmartBase.Views.ConstructorDb.Calendar;
 using SmartBase.Views.ConstructorDb.DrawnGrid;
 using Path = System.IO.Path;
 
@@ -21,10 +22,12 @@ namespace SmartBase.Tests.Sections;
 
 /// <summary>
 /// Полоса заголовка и поиск по данным в настоящем главном окне на собственной малой базе:
-/// раскладка полосы для Windows и macOS, тема и масштаб с полосы, открытие поиска клавишей,
-/// подсказки, разделы, пустой и ненайденный запрос, переход к записи, коллекции, свойству и
-/// группе с подсветкой найденного, закрытие клавишей и щелчком мимо. Кадры — во временной
-/// папке sb-titlebar (с --frames — все, без него — только при расхождении).
+/// раскладка полосы 40 для Windows и macOS (поле поиска, кнопки 30, черты), тема и масштаб с
+/// полосы, открытие поиска клавишей и затемнение под ним, подсказки, разделы, пустой и
+/// ненайденный запрос, значки разделов у записи, переход к записи в календаре, задачах и
+/// конструкторе, к коллекции, свойству и группе с выделением найденного, закрытие клавишей и
+/// щелчком по затемнению, место коллекции между широкими сайдбаром и страницей записи. Кадры — во
+/// временной папке sb-titlebar (с --frames — все, без него — только при расхождении).
 /// </summary>
 internal static class TitleBarChecks
 {
@@ -67,40 +70,48 @@ internal static class TitleBarChecks
 
             var bar      = Find<AppTitleBar>(window, "AppBar");
             var panel    = Find<DataSearchPanel>(window, "DataSearch");
-            var trigger  = Find<Button>(bar, "SearchTrigger");
+            var query    = Find<TextBox>(bar, "SearchBox");
+            var keys     = Find<TextBlock>(bar, "SearchKeys");
             var start    = Find<Control>(bar, "StartPart");
             var end      = Find<Control>(bar, "EndPart");
-            var query    = Find<TextBox>(panel, "Query");
             var count    = Find<TextBlock>(panel, "Count");
             var scaleHost = Find<LayoutTransformControl>(window, "ScaleHost");
+            var scrim    = Find<Border>(window, "SearchScrim");
+            var rule     = Find<Border>(bar, "CaptionRule");
 
             // ── Полоса ──
-            Check(Math.Abs(bar.Bounds.Height - 32) < 0.5, $"полоса высотой 32 (есть {bar.Bounds.Height})");
-            Check(Math.Abs(scaleHost.Bounds.Top - 32) < 0.5, "рабочая область — под полосой");
-            Check(!panel.IsVisible, "поиск при запуске закрыт");
+            Check(Math.Abs(bar.Bounds.Height - 40) < 0.5, $"полоса высотой 40 (есть {bar.Bounds.Height})");
+            Check(Math.Abs(scaleHost.Bounds.Top - 40) < 0.5, "рабочая область — под полосой");
+            Check(!panel.IsVisible && !scrim.IsVisible, "поиск при запуске закрыт, затемнения нет");
             Check(bar.Chrome == TitleBarChrome.None && !start.IsVisible,
                   "без продленной клиентской области значок и название показывает система");
-            Check(Math.Abs(Center(trigger, window) - window.Bounds.Width / 2) < 1, "поле поиска — по центру окна");
-            Check(Math.Abs(trigger.Bounds.Width - 440) < 0.5, $"поле поиска шириной 440 (есть {trigger.Bounds.Width})");
-            Check(Find<TextBlock>(bar, "SearchKeys").Text == "Ctrl+Shift+F", "у поля — клавиши поиска");
-            Check(ToolTip.GetTip(trigger) as string == "Поиск по данным (Ctrl+Shift+F)", "подсказка поля поиска");
+            Check(Math.Abs(Center(query, window) - window.Bounds.Width / 2) < 1, "поле поиска — по центру окна");
+            Check(Math.Abs(query.Bounds.Width - 440) < 0.5 && Math.Abs(query.Bounds.Height - 30) < 0.5,
+                  $"поле поиска 440 × 30 (есть {query.Bounds.Width} × {query.Bounds.Height})");
+            Check(query.Watermark == "Поиск по данным" && string.IsNullOrEmpty(query.Text), "в закрытом поле подпись «Поиск по данным»");
+            Check(keys.Text == "Ctrl+Shift+F" && keys.IsVisible, "у поля — клавиши поиска");
+            var themeButton = Find<Button>(bar, "ThemeButton");
+            Check(Math.Abs(themeButton.Bounds.Width - 30) < 0.5 && Math.Abs(themeButton.Bounds.Height - 30) < 0.5,
+                  $"кнопки полосы 30 × 30 (есть {themeButton.Bounds.Width} × {themeButton.Bounds.Height})");
+            Check(!rule.IsVisible, "черты перед кнопками окна нет, пока их нет");
 
             window.ForcedTitleBarChrome = TitleBarChrome.Windows;
             Settle(window);
             Check(start.IsVisible && Find<Image>(bar, "AppIcon").Source is not null, "Windows: значок программы и название");
             Check(Math.Abs(end.Margin.Right - (8 + AppTitleBar.DefaultCaptionButtonsWidth)) < 0.5, "Windows: справа место под кнопки окна");
-            Check(Math.Abs(Center(trigger, window) - window.Bounds.Width / 2) < 1, "Windows: поле поиска по центру окна");
+            Check(Math.Abs(Center(query, window) - window.Bounds.Width / 2) < 1, "Windows: поле поиска по центру окна");
+            Check(rule.IsVisible && Math.Abs(rule.Bounds.Height - 18) < 0.5, "Windows: черта после «+» перед кнопками окна");
             Save(window, "bar-windows-light", frames, output);
 
             window.ForcedTitleBarChrome = TitleBarChrome.Mac;
             Settle(window);
             Check(Math.Abs(start.Margin.Left - 80) < 0.5 && Math.Abs(end.Margin.Right - 8) < 0.5, "macOS: место под светофор слева");
+            Check(!rule.IsVisible, "macOS: черты после «+» нет");
             Save(window, "bar-mac-light", frames, output);
             window.ForcedTitleBarChrome = TitleBarChrome.Windows;
             Settle(window);
 
             // ── Тема ──
-            var themeButton = Find<Button>(bar, "ThemeButton");
             Check(ToolTip.GetTip(themeButton) as string == "Включить темную тему", "подсказка кнопки темы в светлой теме");
             Click(themeButton);
             Settle(window, 250);
@@ -118,7 +129,7 @@ internal static class TitleBarChecks
             Settle(window, 250);
             Check(Math.Abs(Scaling.Current - 1.1) < 0.001 && Find<TextBlock>(bar, "ZoomValue").Text == "110\u00a0%",
                   "«+» увеличивает масштаб, число показывает 110 %");
-            Check(Math.Abs(bar.Bounds.Height - 32) < 0.5 && Math.Abs(trigger.Bounds.Width - 440) < 0.5, "полоса масштабу не подчиняется");
+            Check(Math.Abs(bar.Bounds.Height - 40) < 0.5 && Math.Abs(query.Bounds.Width - 440) < 0.5, "полоса масштабу не подчиняется");
             Click(Find<Button>(bar, "ZoomValueButton"));
             Settle(window);
             Check(Math.Abs(Scaling.Current - 1) < 0.001, "щелчок по числу возвращает 100 %");
@@ -131,9 +142,12 @@ internal static class TitleBarChecks
             // ── Поиск: открытие клавишей и пустой запрос ──
             window.KeyPressQwerty(PhysicalKey.F, RawInputModifiers.Control | RawInputModifiers.Shift);
             Settle(window, 300);
-            Check(panel.IsVisible && query.IsFocused, "Ctrl+Shift+F открывает поиск, фокус в поле");
-            Check(trigger.Opacity == 0, "панель ложится на поле поиска");
-            Check(Texts(panel).Contains("Поиск идет только по вашим данным") && Texts(panel).Contains("Как уточнить поиск"),
+            Check(panel.IsVisible && query.IsFocused, "Ctrl+Shift+F открывает поиск, фокус в поле полосы");
+            Check(scrim.IsVisible && !keys.IsVisible, "рабочая область затемнена, подсказки клавиш в поле нет");
+            var box = Find<Border>(panel, "Box");
+            Check(Math.Abs(box.TranslatePoint(default, window)!.Value.Y - 39) < 1, "список — под полем через 4");
+            Check(Texts(panel).Contains("Поиск идет только по вашим данным") && Texts(panel).Contains("Как уточнить поиск")
+                  && Texts(panel).Contains("Группы: по названию"),
                   "пустой запрос: где ищет поиск и как уточнить");
             Check(count.Text == "Введите название или любое значение записи", "подвал пустого запроса");
             Save(window, "search-empty-light", frames, output);
@@ -145,7 +159,11 @@ internal static class TitleBarChecks
             var found = Texts(panel);
             Check(found.Contains("План первого этапа"), "запись найдена по названию");
             Check(found.Contains("Записи"), "есть раздел «Записи»");
-            Check(count.Text?.StartsWith("Найдено: ", StringComparison.Ordinal) == true, $"подвал говорит, сколько найдено ({count.Text})");
+            Check(count.Text?.StartsWith("Найдено: ", StringComparison.Ordinal) == true && !count.Text.Contains("Ищу"),
+                  $"подвал говорит, сколько найдено ({count.Text})");
+            Check(Marks(panel).Count(m => Equals(m.Tag, "calendar")) > 0 && Marks(panel).Count(m => Equals(m.Tag, "tasks")) > 0
+                  && Marks(panel).Count(m => Equals(m.Tag, "constructor")) > 0,
+                  "у записей — значки «Календаря», «Задач» и «Конструктора»");
             Save(window, "search-results-light", frames, output);
 
             // Раздел «Записи»: только записи. Щелчок мышью, как это делает человек.
@@ -172,24 +190,62 @@ internal static class TitleBarChecks
             Type(window, query, "несуществующее слово");
             Wait(window, () => !Running(panel) && Equals(Field(panel, "_recordsFor"), "несуществующее слово"));
             Settle(window, 200);
-            Check(count.Text == "Ничего не найдено" && Texts(panel).Contains("Проверьте написание или уберите часть условий."),
-                  "ненайденный запрос объясняет, что делать");
+            Check(count.Text == "" && Texts(panel).Contains("Таких данных нет")
+                  && Texts(panel).Contains("Проверьте написание или уберите часть условий."),
+                  "ненайденный запрос: «Таких данных нет» по центру, подвал пустой");
             Save(window, "search-nothing-light", frames, output);
 
-            // ── Переход: запись и найденное свойство ──
+            // ── Переход: запись — там, где человек (календарь), и значками разделов ──
             Type(window, query, "комплектность");
             Wait(window, () => !Running(panel) && Equals(Field(panel, "_recordsFor"), "комплектность"));
             Settle(window, 200);
             window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            Wait(window, () => window.GetVisualDescendants().OfType<MonthView>().Any(view => view.IsEffectivelyVisible && Selected(view, demo.RecordId)));
+            Check(!panel.IsVisible && !scrim.IsVisible && string.IsNullOrEmpty(query.Text),
+                  "Enter открывает найденное, закрывает поиск и очищает поле");
+            Check(Equals(Field(window, "_activeModule"), "calendar"), "в календаре запись открыта событием календаря");
+            Save(window, "reveal-calendar-light", frames, output);
+
+            OpenSearch(window);
+            Check(query.Text == "комплектность", "повторное открытие возвращает прежний запрос");
+            Wait(window, () => !Running(panel) && Marks(panel).Any(m => Equals(m.Tag, "tasks")));
+            Press(window, Marks(panel).First(m => Equals(m.Tag, "tasks")));
+            Wait(window, () => Equals(Field(window, "_activeModule"), "tasks")
+                               && window.GetVisualDescendants().OfType<SmartBase.Views.Tasks.TaskListView>()
+                                   .Any(list => list.IsEffectivelyVisible && TaskSelected(list, demo.RecordId)));
+            Check(!panel.IsVisible, "значок «Задачи» открывает запись карточкой задачи");
+            Save(window, "reveal-task-light", frames, output);
+
+            OpenSearch(window);
+            Wait(window, () => !Running(panel) && Marks(panel).Any(m => Equals(m.Tag, "constructor")));
+            Press(window, Marks(panel).First(m => Equals(m.Tag, "constructor")));
             var record = Find<RecordPageView>(window, "RecordPanel");
             Wait(window, () => !panel.IsVisible && record.IsVisible && Field(record, "_vm") is { } shown
                                && Equals(Prop(shown, "RecordId"), demo.RecordId));
             Settle(window, 300);
-            Check(!panel.IsVisible && trigger.Opacity == 1, "Enter открывает найденное и закрывает поиск");
+            Check(Equals(Field(window, "_activeModule"), "constructor"), "значок «Конструктор» открывает запись в конструкторе");
             Check(record.IsVisible && Field(record, "_vm") is { } vm && Equals(Prop(vm, "RecordId"), demo.RecordId),
-                  "открыта найденная запись");
+                  "открыта страница найденной записи");
+            var grid = Find<GridPanel>(window, "RecordsGrid");
+            Wait(window, () => Prop(grid, "SelectedRecordIds") is IEnumerable<int> ids && ids.Contains(demo.RecordId));
+            Check(Prop(grid, "SelectedRecordIds") is IEnumerable<int> selected && selected.SequenceEqual([demo.RecordId]),
+                  "запись выделена в таблице, как щелчком");
             Check(Equals(Field(record, "_foundField"), demo.DescriptionFieldId), "подсвечено свойство, в котором совпало (описание)");
             Save(window, "reveal-record-light", frames, output);
+
+            // ── Место коллекции: широкие сайдбар и страница записи ──
+            var columns = Find<Grid>(window, "RootGrid").ColumnDefinitions;
+            SetField(window, "_lastSidebarWidth", 500.0);
+            SetField(window, "_recordPanelWidth", 800);
+            window.Width = 1300;
+            Settle(window, 200);
+            Call(window, "ApplyColumns");
+            Settle(window, 300);
+            Check(columns[3].ActualWidth >= 319.5, $"коллекции остается не меньше 320 (есть {columns[3].ActualWidth:0})");
+            Check(record.TranslatePoint(new Point(record.Bounds.Width, 0), window)!.Value.X <= window.Bounds.Width + 0.5,
+                  "страница записи не уходит за правый край окна");
+            window.Width = 1500;
+            Settle(window, 300);
 
             // ── Переход: коллекция ──
             OpenSearch(window);
@@ -200,7 +256,7 @@ internal static class TitleBarChecks
             Settle(window, 500);
             var sidebar = Find<SidebarTree>(window, "ConstructorSidebar");
             Check(Find<ConstructorControllerView>(window, "ConstructorModule").CurrentCollectionId == reference, "открыта найденная коллекция");
-            Check(FoundRow(sidebar) == "Справочник материалов", "строка коллекции подсвечена в дереве");
+            Check(SelectedRow(sidebar) == "Справочник материалов", "строка коллекции выделена в дереве, как щелчком");
             Save(window, "reveal-collection-light", frames, output);
 
             // ── Переход: свойство ──
@@ -221,7 +277,7 @@ internal static class TitleBarChecks
             Settle(window, 200);
             window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
             Settle(window, 300);
-            Check(FoundRow(sidebar) == "Рабочий проект", "строка группы подсвечена в дереве");
+            Check(SelectedRow(sidebar) == "Рабочий проект", "строка группы выделена в дереве, как щелчком");
 
             // ── Закрытие ──
             OpenSearch(window);
@@ -230,15 +286,24 @@ internal static class TitleBarChecks
             Check(Texts(panel).Contains("Недавние запросы") == false, "у непустого запроса недавних нет");
             window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
             Settle(window);
-            Check(!panel.IsVisible, "Escape закрывает поиск");
+            Check(!panel.IsVisible && !scrim.IsVisible, "Escape закрывает поиск и затемнение");
+            Check(string.IsNullOrEmpty(query.Text), $"после Escape поле пустое (есть «{query.Text}»)");
+            Check(!query.IsFocused, $"после Escape фокус вернулся из поля ({FocusManager(window)})");
             OpenSearch(window);
             Type(window, query, "");
             Settle(window, 200);
             Check(Texts(panel).Contains("Недавние запросы") && Texts(panel).Contains("комплектность"), "недавние запросы запомнены");
-            window.MouseDown(new Point(200, 500), MouseButton.Left);
-            window.MouseUp(new Point(200, 500), MouseButton.Left);
+            var before = Prop(grid, "SelectedRecordIds") is IEnumerable<int> was ? was.ToList() : [];
+            // Нижний левый угол таблицы — под затемнением, но вне списка найденного.
+            var under = grid.TranslatePoint(new Point(30, grid.Bounds.Height - 30), window)!.Value;
+            Check(!new Rect(box.TranslatePoint(default, window)!.Value, box.Bounds.Size).Contains(under),
+                  "точка щелчка — вне списка найденного");
+            window.MouseDown(under, MouseButton.Left);
+            window.MouseUp(under, MouseButton.Left);
             Settle(window);
-            Check(!panel.IsVisible, "щелчок мимо панели закрывает поиск");
+            Check(!panel.IsVisible && !scrim.IsVisible, "щелчок по затемнению закрывает поиск");
+            Check(Prop(grid, "SelectedRecordIds") is IEnumerable<int> after && after.SequenceEqual(before),
+                  "щелчок по затемнению не доходит до таблицы под ним");
 
             // ── Темная тема панели ──
             AppTheme.Set(true);
@@ -272,6 +337,9 @@ internal static class TitleBarChecks
             Console.WriteLine((condition ? "  OK: " : "  ПРОВАЛ: ") + message);
         }
     }
+
+    private static string FocusManager(Window window) =>
+        window.FocusManager?.GetFocusedElement() is { } focused ? focused.GetType().Name + (focused is Control { Name: { } name } ? " " + name : "") : "нет";
 
     private static double Center(Control control, Visual root) =>
         control.TranslatePoint(new Point(control.Bounds.Width / 2, 0), root)!.Value.X;
@@ -311,10 +379,33 @@ internal static class TitleBarChecks
         .Where(t => t.IsEffectivelyVisible)
         .Select(t => t.Inlines is { Count: > 0 } inlines ? string.Concat(inlines.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text)) : t.Text));
 
-    private static string? FoundRow(SidebarTree tree) =>
+    private static string? SelectedRow(SidebarTree tree) =>
         Field(tree, "_rows") is System.Collections.IEnumerable rows
-            ? rows.Cast<object>().Where(r => (bool)Prop(r, "Found")!).Select(r => Prop(r, "Name") as string).FirstOrDefault()
+            ? rows.Cast<object>().Where(r => (bool)Prop(r, "Selected")!).Select(r => Prop(r, "Name") as string).FirstOrDefault()
             : null;
+
+    // Значки разделов у найденных записей (Tag — раздел).
+    private static List<Border> Marks(DataSearchPanel panel) =>
+        panel.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("searchMark") && b.IsEffectivelyVisible).ToList();
+
+    // Выделено ли событие записи в «Месяце».
+    private static bool Selected(MonthView view, int recordId) =>
+        Field(view, "_selections") is System.Collections.IDictionary selections
+        && selections.Keys.Cast<SmartBase.Core.Models.CalendarRecord>().Any(r => r.Id == recordId);
+
+    // Выделена ли задача записи в списке задач.
+    private static bool TaskSelected(SmartBase.Views.Tasks.TaskListView list, int recordId) =>
+        Field(list, "_selection") is SmartBase.Views.Tasks.TaskSelection selection && selection.Keys.Any(k => k.RecId == recordId);
+
+    private static void SetField(object owner, string name, object value)
+    {
+        for (var type = owner.GetType(); type is not null; type = type.BaseType)
+            if (type.GetField(name, Private) is { } field) { field.SetValue(owner, value); return; }
+        throw new MissingFieldException(owner.GetType().Name, name);
+    }
+
+    private static void Call(object owner, string name) =>
+        (owner.GetType().GetMethod(name, Private) ?? throw new MissingMethodException(owner.GetType().Name, name)).Invoke(owner, null);
 
     private static object? Resource(Window window, string key) => window.TryFindResource(key, out var value) ? value : null;
 

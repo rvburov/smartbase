@@ -4,7 +4,7 @@
              Height="56"
              Background="{StaticResource BrushBg}">
 
-    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto"
+    <Grid ColumnDefinitions="Auto,*,Auto,Auto"
           Margin="16,0"
           VerticalAlignment="Center">
 
@@ -16,19 +16,8 @@
                    Foreground="{StaticResource BrushHeading}"
                    FontWeight="{StaticResource FontWeightBold}" />
 
-        <!-- Поиск (однострочный): без фиксированной высоты (MinHeight + рост под шрифт) и
-             без вертикальной прокрутки — как в навбаре календаря. -->
-        <TextBox Grid.Column="2" x:Name="SearchBox"
-                 Width="200" MinHeight="30" Margin="0,0,8,0"
-                 VerticalAlignment="Center"
-                 VerticalContentAlignment="Center"
-                 Watermark="Поиск..."
-                 CornerRadius="{StaticResource RadiusPill}"
-                 Background="{StaticResource BrushField}"
-                 ScrollViewer.VerticalScrollBarVisibility="Disabled" />
-
         <!-- Быстрый фильтр: пункт + сколько задач ему отвечает («Просрочено 2»).
-             Счетчики считает контроллер по текущему набору (отмеченные коллекции + поиск),
+             Счетчики считает контроллер по текущему набору (отмеченные коллекции),
              поэтому цифра всегда равна тому, что покажет выбор пункта.
 
              Padding: правый отступ ОТРИЦАТЕЛЬНЫЙ — пилюля счетчика подвинута вплотную к
@@ -37,7 +26,7 @@
              краем содержимого остается 10 + правый Padding. Со стандартными 8 это 18px
              пустоты после числа — здесь она лишняя, потому что пилюля и есть правый край
              строки. −4 оставляет 6px: рядом со стрелкой, но не слипается. -->
-        <ComboBox Grid.Column="3" x:Name="FilterSelector"
+        <ComboBox Grid.Column="2" x:Name="FilterSelector"
                   VerticalAlignment="Center"
                   Width="210" Height="30" Margin="0,0,8,0"
                   Padding="10,0,-4,0"
@@ -122,7 +111,7 @@
         </ComboBox>
 
         <!-- Вид (пока единственный «Список») -->
-        <ComboBox Grid.Column="4" x:Name="ViewSelector"
+        <ComboBox Grid.Column="3" x:Name="ViewSelector"
                   VerticalAlignment="Center"
                   Width="140" Height="30"
                   Background="{StaticResource BrushField}"

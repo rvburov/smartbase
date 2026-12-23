@@ -135,14 +135,13 @@ public partial class ListView : UserControl
         return true;
     }
 
-    // Поколение загрузки дня: быстрое переключение дат/поиска отменяет устаревший результат.
+    // Поколение загрузки дня: быстрое переключение дат отменяет устаревший результат.
     private int _loadGeneration;
     private DateTime? _lastDay;
-    private string    _lastSearch = "";
 
     // Кеш счетчиков дня (день → счетчики по источникам, позиционно к отсортированным dbs):
     // COUNT дня-гиганта — секунды холодным, и без кеша платится при КАЖДОМ визите дня
-    // (навигация Prev/Next/Сегодня, возврат из поиска). Дельта правит кеш точечно по дню
+    // (навигация Prev/Next/Сегодня, возврат в вид). Дельта правит кеш точечно по дню
     // НАЧАЛА записи (та же семантика, что у CountCalendarDayEvents и InDay в ApplyDeltaAsync) —
     // БД уже изменена, поэтому правленый кеш остается источником правды. Сбрасывается целиком
     // при смене набора источников/активных коллекций (сигнатура) и при пересборке БЕЗ дельты
@@ -154,32 +153,32 @@ public partial class ListView : UserControl
     /// Открывает день в «Расписании» через полную виртуализацию: события дня из
     /// <paramref name="dbs"/> (несколько БД) в окне [<paramref name="dayStart"/>,
     /// <paramref name="dayEnd"/>). Полоса прокрутки — на все число событий, страницы грузятся по
-    /// требованию (в т.ч. прыжок в самый низ). <paramref name="search"/> фильтрует по заголовку.
+    /// требованию (в т.ч. прыжок в самый низ).
     /// Подсчет числа событий (размер полосы) идет В ФОНЕ на изолированных подключениях: холодный
     /// COUNT по дню с миллионами событий занимает секунды и не должен блокировать UI-поток
     /// (иначе старт приложения выглядел зависшим на «Запуске интерфейса…»).
     ///
-    /// Первый показ / другой день / смена поиска — «свежая» загрузка с прокруткой наверх. Иначе —
+    /// Первый показ / другой день — «свежая» загрузка с прокруткой наверх. Иначе —
     /// ТИХОЕ обновление (правка/дублирование/смена коллекций), как в «Журнале»: старый список
     /// остается на экране, пока строится новый, позиция сохраняется, выделение переживает
     /// перезагрузку; к <paramref name="anchorRecord"/> (созданная/измененная запись или последняя
     /// копия) лента едет по центру, только если ее строка сейчас не видна;
     /// <paramref name="selectRecords"/> (копии после дублирования) ЗАМЕНЯЮТ старое выделение.
+    /// <paramref name="revealAnchor"/> — запись найдена поиском по данным: и при свежей загрузке
+    /// она выделена, а лента едет к ней.
     /// </summary>
     public void LoadFrom(IReadOnlyList<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
-                         DateTime dayStart, DateTime dayEnd, DateTime currentDate, string search,
+                         DateTime dayStart, DateTime dayEnd, DateTime currentDate,
                          CalendarRecord? anchorRecord = null,
                          IReadOnlyList<(CalendarRecord Rec, int Delta)>? delta = null,
-                         bool selectAddedOnly = false)
+                         bool selectAddedOnly = false, bool revealAnchor = false)
     {
         _currentDate = currentDate;
         var isPast = currentDate.Date < DateTime.Today;
         var gen    = ++_loadGeneration;
-        search ??= "";
 
-        var fresh = _list is null || _lastDay != dayStart ||
-                    !string.Equals(search, _lastSearch, StringComparison.Ordinal);
-        _lastDay = dayStart; _lastSearch = search;
+        var fresh = _list is null || _lastDay != dayStart;
+        _lastDay = dayStart;
         var oldOffset = ListScroll.Offset.Y;
 
         // Выделение переживает перезагрузку: ключи выделенных записей восстанавливаются на
@@ -188,9 +187,10 @@ public partial class ListView : UserControl
             .Where(i => i.IsEvent && i.IsSelected && i.OriginalEvent is { Id: not null })
             .Select(i => (i.OriginalEvent!.DbId, i.OriginalEvent!.Id!.Value, i.OriginalEvent!.FieldId))
             .ToHashSet();
-        if (!fresh && anchorRecord is { Id: int anchorId })
+        if ((!fresh || revealAnchor) && anchorRecord is { Id: int anchorId })
             (preserveSelection ??= new HashSet<(int, int, int)>())
                 .Add((anchorRecord.DbId, anchorId, anchorRecord.FieldId));
+        if (fresh && revealAnchor) oldOffset = 0;
         // Дублирование: выделение ПЕРЕХОДИТ с оригиналов на копии (только добавленные записи).
         if (selectAddedOnly && delta is not null)
             preserveSelection = delta
@@ -207,8 +207,8 @@ public partial class ListView : UserControl
         if (sig != _dayCountsSig) { _dayCountsCache.Clear(); _dayCountsSig = sig; }
 
         // Дельта правит кеш точечно — по дню НАЧАЛА записи (в т.ч. чужих дней: перенос даты
-        // правит и старый, и новый день). Делается ДО выбора пути загрузки: правка при активном
-        // поиске тоже меняет счетчики, хотя сама идет пересборкой поиска.
+        // правит и старый, и новый день). Делается ДО выбора пути загрузки: и тихая пересборка
+        // берет счетчики из кеша.
         if (delta is { Count: > 0 })
             foreach (var (rec, d) in delta)
                 if (_dayCountsCache.TryGetValue(rec.StartDt.Date, out var c))
@@ -220,9 +220,9 @@ public partial class ListView : UserControl
         // Точечная правка (создание/изменение/удаление/дублирование): сперва пробуем мутировать
         // ТЕКУЩИЙ список НА МЕСТЕ — offset-режим гигантского дня не превращается в «Загрузка…»
         // и не теряет выделение/якорь; если мутация невозможна — тихая пересборка.
-        if (!fresh && search.Length == 0 && delta is { Count: > 0 } && _list is not null)
+        if (!fresh && delta is { Count: > 0 } && _list is not null)
         {
-            _ = ApplyDeltaOrReloadAsync(gen, sorted, dayStart, dayEnd, search, isPast, delta,
+            _ = ApplyDeltaOrReloadAsync(gen, sorted, dayStart, dayEnd, isPast, delta,
                                         preserveSelection, anchorRecord, oldOffset, selectAddedOnly);
             return;
         }
@@ -238,15 +238,15 @@ public partial class ListView : UserControl
             EmptyHint.Text      = "Загрузка…";
             EmptyHint.IsVisible = true;
         }
-        _ = LoadCountsThenBuildAsync(gen, sorted, dayStart, dayEnd, search, isPast,
-                                     fresh, anchorRecord, oldOffset, preserveSelection);
+        _ = LoadCountsThenBuildAsync(gen, sorted, dayStart, dayEnd, isPast,
+                                     fresh && !revealAnchor, anchorRecord, oldOffset, preserveSelection);
     }
 
     // Точечная правка: мутация текущего списка на месте (страницы переживают правку — без
-    // волны «Загрузка…»); не вышло (поиск, строка не в кеше, много вставок) — тихая пересборка.
+    // волны «Загрузка…»); не вышло (строка не в кеше, много вставок) — тихая пересборка.
     private async Task ApplyDeltaOrReloadAsync(
         int gen, List<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
-        DateTime dayStart, DateTime dayEnd, string search, bool isPast,
+        DateTime dayStart, DateTime dayEnd, bool isPast,
         IReadOnlyList<(CalendarRecord Rec, int Delta)> delta,
         HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection,
         CalendarRecord? anchorRecord, double oldOffset, bool selectAddedOnly)
@@ -267,48 +267,31 @@ public partial class ListView : UserControl
                 return;
             }
         }
-        await LoadCountsThenBuildAsync(gen, dbs, dayStart, dayEnd, search, isPast,
+        await LoadCountsThenBuildAsync(gen, dbs, dayStart, dayEnd, isPast,
                                        fresh: false, anchorRecord, oldOffset, preserveSelection);
     }
 
     private async Task LoadCountsThenBuildAsync(
         int gen, List<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
-        DateTime dayStart, DateTime dayEnd, string search, bool isPast,
+        DateTime dayStart, DateTime dayEnd, bool isPast,
         bool fresh, CalendarRecord? anchorRecord, double oldOffset,
         HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection)
     {
         CalendarDayVirtualList list;
         try
         {
-            if (search.Length > 0)
+            // Счетчики дня — из кеша (визит дня уже был, дельты держали его актуальным);
+            // промах — фоновый COUNT по источникам с сохранением в кеш.
+            if (!_dayCountsCache.TryGetValue(dayStart, out var counts))
             {
-                // Поиск — фоновым SQL по всему дню (LIKE на изолированных подключениях):
-                // счетчики не нужны, потолок «от начала» отсутствует — находит в любом месте дня.
-                var found = new List<CalendarRecord>();
-                foreach (var (dbId, repo, active) in dbs)
-                {
-                    var part = await repo.SearchCalendarEventsAsync(dayStart, dayEnd, active, search, 1000);
-                    foreach (var ev in part) ev.DbId = dbId;
-                    found.AddRange(part);
-                }
-                if (gen != _loadGeneration) return;
-                list = new CalendarDayVirtualList(found, isPast, preserveSelection);
+                counts = new int[dbs.Count];
+                for (var i = 0; i < dbs.Count; i++)
+                    counts[i] = await dbs[i].repo.CountCalendarDayEventsAsync(dayStart, dayEnd, dbs[i].active);
+                if (gen != _loadGeneration) return;   // пока считали — открыли другой день
+                _dayCountsCache[dayStart] = counts;
             }
-            else
-            {
-                // Счетчики дня — из кеша (визит дня уже был, дельты держали его актуальным);
-                // промах — фоновый COUNT по источникам с сохранением в кеш.
-                if (!_dayCountsCache.TryGetValue(dayStart, out var counts))
-                {
-                    counts = new int[dbs.Count];
-                    for (var i = 0; i < dbs.Count; i++)
-                        counts[i] = await dbs[i].repo.CountCalendarDayEventsAsync(dayStart, dayEnd, dbs[i].active);
-                    if (gen != _loadGeneration) return;   // пока считали — открыли другой день/поиск
-                    _dayCountsCache[dayStart] = counts;
-                }
-                // Построение списка (для обычных дней — синхронная загрузка в память) — на UI-потоке.
-                list = new CalendarDayVirtualList(dbs, counts, dayStart, dayEnd, isPast, preserveSelection);
-            }
+            // Построение списка (для обычных дней — синхронная загрузка в память) — на UI-потоке.
+            list = new CalendarDayVirtualList(dbs, counts, dayStart, dayEnd, isPast, preserveSelection);
         }
         catch
         {

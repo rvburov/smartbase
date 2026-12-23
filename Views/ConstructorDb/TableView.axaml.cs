@@ -645,6 +645,14 @@ public partial class TableView : UserControl
     /// кеше — сразу; иначе ее индекс в срезе считается в фоне.</summary>
     public void ScrollToRecord(int recordId) => RecordsGrid.ScrollToRecord(recordId);
 
+    /// <summary>Запись, найденная поиском по данным: выделена, как щелчком, и по центру таблицы.
+    /// <paramref name="hidden"/> — в таблице ее не видно (отбор или «Отображение»).</summary>
+    public void ShowRecord(int recordId, Action? hidden = null)
+    {
+        SelectRecords([recordId]);
+        RecordsGrid.ScrollToRecord(recordId, center: true, missing: hidden);
+    }
+
     // ── Построение таблицы ────────────────────────────────────────────────────
 
     // Смена шрифта или стандартной ширины столбцов: пересобирать нечего — сетка перечитывает

@@ -13,7 +13,7 @@
 | [AppButton](../../../Controls/Widgets/AppButton.axaml) | кнопка в стиле приложения |
 | [AppLabel](../../../Controls/Widgets/AppLabel.axaml) | подпись с типографикой проекта |
 | [AppCheckBox](../../../Controls/Widgets/AppCheckBox.axaml) | чекбокс (стиль подключен глобально в [App.axaml](../../../App.axaml)) |
-| [SearchInput](../../../Controls/Widgets/SearchInput.axaml) | поле поиска (используется в навбаре календаря) |
+| [SearchInput](../../../Controls/Widgets/SearchInput.axaml) | поле поиска (используется в навбаре настроек, «Клавиши») |
 | [Selector](../../../Controls/Widgets/Selector.axaml) | выпадающий/сегментный выбор |
 | [DateEditor](../../../Controls/Widgets/DateEditor.axaml) | ввод даты; событие `Changed` |
 | [TimeField](../../../Controls/Widgets/TimeField.axaml) | ввод времени; событие `TimeChanged` |
@@ -102,7 +102,7 @@ Note.Hide();                       // прячет
 | [ActivityBar](../../../Controls/Components/ActivityBar.axaml) | левая узкая панель режимов приложения |
 | [Sidebar](../../../Controls/Components/Sidebar/SidebarTree.axaml) | боковая панель: дерево групп/коллекций, чекбоксы активных коллекций |
 | [SettingsSidebar](../../../Controls/Components/Sidebar/SidebarList.axaml) | боковая навигация в настройках |
-| [Navbar](../../../Controls/Components/Navbar/NavbarCalendar.axaml) | верхний навбар календаря: ← Сегодня →, переключатель режимов, поиск, «+» |
+| [Navbar](../../../Controls/Components/Navbar/NavbarCalendar.axaml) | верхний навбар календаря: ← Сегодня →, переключатель режимов, «+» |
 | [ConstructorNavbar](../../../Controls/Components/Navbar/NavbarConstructor.axaml) | навбар конструктора: заголовок-коллекция (редактируемый), переключатель вида, toggle панели записи |
 | [ConstructorFooter](../../../Controls/Components/Footer/FooterConstructor.axaml) | нижняя панель: навигация по строкам таблицы («‹‹ ‹ 10 – 50 из 125 437 › ››», см. [../features/constructor/table.md](../features/constructor/table.md#навигация-нижней-панели)) и размер выделения ячеек «Выделено: 3 × 2» (`SetSelection`; при одной выделенной ячейке и в виде «Список» надписи нет). Больше в панели ничего нет: кнопки «Фильтр»/«Сортировка» удалены (их события никто не слушал, живые вызовы — из меню заголовка колонки), счетчик «Всего: N» — как дубль числа после «из» |
 | [AllDayBar](../../../Controls/Components/AllDayBar.axaml) | полоса событий «весь день» в режимах «День»/«Неделя» |
@@ -110,8 +110,7 @@ Note.Hide();                       // прячет
 | [ColumnFilterPanel](../../../Controls/Components/ColumnFilterPanel.cs) | окно фильтра и сортировки колонки служебных таблиц — «Диагностика», «История изменений», «Пользователи»: поведение таблицы конструктора (каскад фильтров, автоотметка найденного, Enter, отобранные первыми) на общей модели [FilterSelection](../../../Core/Models/FilterSelection.cs). Таблица отдает ему `ColumnFilterSpec` (подписи, загрузку значений с фильтрами остальных колонок) и получает `ColumnFilterResult`; каскад в памяти — [ColumnCascade](../../../Core/Models/ColumnCascade.cs) |
 | [EventContextMenu](../../../Controls/Components/EventContextMenu.cs) | фабрика контекстных меню событий: `Single` / `Multi` / `Background` |
 
-`Navbar` шлет наверх `TodayClicked/PrevClicked/NextClicked/AddClicked/ViewChanged/
-SearchChanged`, которые ловит [CalendarControllerView](../../../Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs).
+`Navbar` шлет наверх `TodayClicked/PrevClicked/NextClicked/AddClicked/ViewChanged`, которые ловит [CalendarControllerView](../../../Views/ConstructorDb/Calendar/CalendarControllerView.axaml.cs).
 `EventContextMenu` собирает пункты «Создать/Редактировать/Дублировать/Удалить» —
 им пользуются все режимы календаря (см. [../features/calendar/interactions.md](../features/calendar/interactions.md)).
 

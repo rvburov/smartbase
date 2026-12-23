@@ -200,7 +200,7 @@ internal static class SidebarFilterChecks
             var listId = busy.Constructor.AddCollection(new DbCollection { Name = "Длинный список" }).Id!.Value;
             var ids = busy.Constructor.AddEmptyRecords(listId, 2000);
             var scroll = list.FindControl<ScrollViewer>("ListScroll")!;
-            // Строки списка — рамки с номером записи в Tag; созданы и видны только строки экрана.
+            // Строки списка — элементы с номером записи в Tag; созданы и видны только строки экрана.
             // Shown — строки с прочитанной записью (не «Загрузка…» и не «Новая запись»).
             var panel = list.FindControl<Panel>("RecordsPanel")!;
             int Shown() => panel.Children.Count(c => c.IsVisible && c.Tag is int);
@@ -212,15 +212,15 @@ internal static class SidebarFilterChecks
                 return ready();
             }
             list.Load(busy.Constructor, listId);
-            Expect(Wait(() => scroll.Extent.Height >= 2000 * 38 && Shown() is > 0 and < 200 && panel.Children.Count < 200),
+            Expect(Wait(() => scroll.Extent.Height >= 2000 * AppSettings.ConstructorListRowHeightDefault && Shown() is > 0 and < 200 && panel.Children.Count < 200),
                 "список из 2000 записей создает элементы только для окна");
             scroll.ScrollToEnd();
-            Expect(Wait(() => panel.Children.OfType<Border>().Any(b => b.IsVisible && b.Tag is int last && last == ids[^1])),
+            Expect(Wait(() => panel.Children.Any(row => row.IsVisible && row.Tag is int last && last == ids[^1])),
                 "переход к концу списка показывает последнюю запись");
             list.Load(busy.Constructor, listId);
             list.Clear();
             Pump();
-            Expect(panel.Children.Count(c => c.IsVisible && c is Border) == 0, "отложенный ответ не восстанавливает закрытый список");
+            Expect(panel.Children.Count(c => c.IsVisible && c.Tag is int) == 0, "отложенный ответ не восстанавливает закрытый список");
 
             var moved = busy.Path + ".away";
             File.Move(busy.Path, moved);

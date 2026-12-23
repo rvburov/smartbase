@@ -125,6 +125,13 @@ public partial class YearView : UserControl
     // сверх лимита — честный «+N еще» по карте счетчиков; смотреть весь день — «Расписание».
     private const int PopupMaxEvents = 100;
 
+    /// <summary>Раскрыть день события, найденного поиском по данным: список дня под его числом.</summary>
+    public void OpenDay(DateTime day)
+    {
+        foreach (var card in MonthGrid.Children.OfType<YearMonthCard>())
+            if (card.TapDay(day)) return;
+    }
+
     // Открывает попап со списком событий дня, привязанный к ячейке числа.
     // Список дня грузится по требованию (DayEventsProvider, миллисекунды); без провайдера —
     // фильтром из доставленного снимка года.

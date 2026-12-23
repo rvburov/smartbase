@@ -140,6 +140,8 @@ export function startPanes() {
     drag = {grip,key,scale,id:event.pointerId,start:coordinate(event,key),value:ranges[key].value,previous:sizes[key]};
     grip.setPointerCapture(drag.id);
     grip.dataset.dragging = '';
+    // Ручка, взятая мышью, получает фокус для стрелок, но рамку фокуса не показывает (panes.css).
+    grip.dataset.pointer = '';
     grip.focus({preventScroll:true});
     event.preventDefault();
   });
@@ -159,10 +161,13 @@ export function startPanes() {
     change(key,null);
     persist();
   });
+  // Клавиатура возвращает рамку фокуса; ушедший фокус ее сбрасывает.
+  root.addEventListener('focusout',event => { if (event.target.dataset?.split) delete event.target.dataset.pointer; });
   root.addEventListener('keydown',event => {
     if (drag && event.key === 'Escape') { event.preventDefault(); finish(true); return; }
     const key = event.target.dataset.split;
     if (!key || drag) return;
+    delete event.target.dataset.pointer;
     const {min,max,value} = ranges[key];
     const [less,more] = verticalMove(key) ? ['ArrowUp','ArrowDown'] : ['ArrowLeft','ArrowRight'];
     const step = direction(key) * (event.shiftKey ? 32 : 8);

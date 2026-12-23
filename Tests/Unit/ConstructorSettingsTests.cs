@@ -43,7 +43,8 @@ public sealed class ConstructorSettingsTests
 
     // ── Дефолты ───────────────────────────────────────────────────────────────
 
-    /// <summary>Стандарт раздела = сегодняшнее поведение программы до появления настроек.</summary>
+    /// <summary>Стандарт раздела = сегодняшнее поведение программы до появления настроек; плотность
+    /// строк таблицы с 24.12.2026 — «Компактная» (28).</summary>
     [Fact]
     public void Nothing_saved_reads_as_defaults()
     {
@@ -53,7 +54,7 @@ public sealed class ConstructorSettingsTests
         Assert.False(ConstructorSettings.OpenNewRecord);
         Assert.True(ConstructorSettings.ConfirmDelete);
         Assert.Equal("#007AFF", ConstructorSettings.NewCollectionColor);
-        Assert.Equal(36, ConstructorSettings.RowHeight);
+        Assert.Equal(28, ConstructorSettings.RowHeight);
         Assert.Equal(160, ConstructorSettings.ColWidth);
         Assert.False(ConstructorSettings.ColResize);
         Assert.False(ConstructorSettings.RowResize);
@@ -68,9 +69,9 @@ public sealed class ConstructorSettingsTests
         Assert.False(ConstructorSettings.PasteGrowsTable);
         Assert.Equal(3, ConstructorSettings.PollSeconds);
         Assert.Equal(15, ConstructorSettings.BackgroundPollSeconds);
-        // «Список» и «Карточки» — какими они были до настроек: строка 38, до трех свойств, средняя
-        // карточка, пустые скрыты, перед значением значок.
-        Assert.Equal(38, ConstructorSettings.ListRowHeight);
+        // «Список» и «Карточки» — какими они были до настроек: до трех свойств, средняя карточка,
+        // пустые скрыты, перед значением значок; строка — 28, как у таблицы.
+        Assert.Equal(28, ConstructorSettings.ListRowHeight);
         Assert.Equal(3, ConstructorSettings.ListProperties);
         Assert.False(ConstructorSettings.ListDescription);
         Assert.False(ConstructorSettings.ListStripes);
@@ -95,6 +96,21 @@ public sealed class ConstructorSettingsTests
         Assert.False(store.Has("constructorView"));
     }
 
+    /// <summary>Прежние высоты строки списка (30, 38, 48) читаются тем же вариантом с высотой
+    /// строки таблицы.</summary>
+    [Theory]
+    [InlineData("30", 28)]
+    [InlineData("38", 36)]
+    [InlineData("48", 44)]
+    [InlineData("36", 36)]
+    public void Legacy_list_row_heights_keep_their_choice(string stored, int expected)
+    {
+        var store = Attach();
+        store.Set("constructorListRowHeight", stored);
+        ConstructorSettings.Init();
+        Assert.Equal(expected, ConstructorSettings.ListRowHeight);
+    }
+
     /// <summary>Закрытые списки «Списка» и «Карточек»: значение не по стандарту заводит ключ,
     /// стандарт его снимает, значение вне списка и мусор в хранилище читаются как стандарт.</summary>
     [Fact]
@@ -102,25 +118,25 @@ public sealed class ConstructorSettingsTests
     {
         var store = Attach();
 
-        ConstructorSettings.SetListRowHeight(48);
+        ConstructorSettings.SetListRowHeight(44);
         ConstructorSettings.SetListProperties(5);
         ConstructorSettings.SetCardSize(CardSize.Large);
-        Assert.Equal("48", store.Get("constructorListRowHeight"));
+        Assert.Equal("44", store.Get("constructorListRowHeight"));
         Assert.Equal("5", store.Get("constructorListProperties"));
         Assert.Equal("large", store.Get("constructorCardSize"));
         ConstructorSettings.Init();
-        Assert.Equal(48, ConstructorSettings.ListRowHeight);
+        Assert.Equal(44, ConstructorSettings.ListRowHeight);
         Assert.Equal(5, ConstructorSettings.ListProperties);
         Assert.Equal(CardSize.Large, ConstructorSettings.CardSize);
 
         ConstructorSettings.SetListRowHeight(100);
         ConstructorSettings.SetListProperties(4);
         ConstructorSettings.SetCardSize((CardSize)7);
-        Assert.Equal(48, ConstructorSettings.ListRowHeight);
+        Assert.Equal(44, ConstructorSettings.ListRowHeight);
         Assert.Equal(5, ConstructorSettings.ListProperties);
         Assert.Equal(CardSize.Large, ConstructorSettings.CardSize);
 
-        ConstructorSettings.SetListRowHeight(38);
+        ConstructorSettings.SetListRowHeight(28);
         ConstructorSettings.SetListProperties(3);
         ConstructorSettings.SetCardSize(CardSize.Medium);
         Assert.False(store.Has("constructorListRowHeight"));
@@ -131,7 +147,7 @@ public sealed class ConstructorSettingsTests
         store.Set("constructorListProperties", "много");
         store.Set("constructorCardSize", "huge");
         ConstructorSettings.Init();
-        Assert.Equal(38, ConstructorSettings.ListRowHeight);
+        Assert.Equal(28, ConstructorSettings.ListRowHeight);
         Assert.Equal(3, ConstructorSettings.ListProperties);
         Assert.Equal(CardSize.Medium, ConstructorSettings.CardSize);
 
@@ -169,10 +185,13 @@ public sealed class ConstructorSettingsTests
         Assert.Equal(150, ConstructorSettings.BackgroundPollSeconds);
 
         // Возврат к стандарту снимает ключи — сброс настройки не оставляет следов.
+        // «Стандартная» (36) — больше не стандарт настройки: ее выбор записывается.
+        ConstructorSettings.SetRowHeight(36);
+        Assert.Equal("36", store.Get("constructorRowHeight"));
         ConstructorSettings.SetOpenNewRecord(false);
         ConstructorSettings.SetConfirmDelete(true);
         ConstructorSettings.SetNewFieldType("text");
-        ConstructorSettings.SetRowHeight(36);
+        ConstructorSettings.SetRowHeight(28);
         ConstructorSettings.SetColWidth(160);
         ConstructorSettings.SetPollSeconds(3);
         Assert.False(store.Has("constructorOpenNewRecord"));
@@ -285,7 +304,7 @@ public sealed class ConstructorSettingsTests
 
         ConstructorSettings.Init();
 
-        Assert.Equal(36, ConstructorSettings.RowHeight);
+        Assert.Equal(28, ConstructorSettings.RowHeight);
         Assert.Equal(160, ConstructorSettings.ColWidth);
         Assert.Equal(3, ConstructorSettings.PollSeconds);
         Assert.True(ConstructorSettings.ConfirmDelete);
@@ -302,7 +321,7 @@ public sealed class ConstructorSettingsTests
         ConstructorSettings.SetRowHeight(100);
         ConstructorSettings.SetPollSeconds(7);
 
-        Assert.Equal(36, ConstructorSettings.RowHeight);
+        Assert.Equal(28, ConstructorSettings.RowHeight);
         Assert.Equal(3, ConstructorSettings.PollSeconds);
         Assert.False(store.Has("constructorRowHeight"));
         Assert.False(store.Has("constructorPollSeconds"));

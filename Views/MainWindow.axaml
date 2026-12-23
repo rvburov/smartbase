@@ -6,12 +6,12 @@
         x:Class="SmartBase.Views.MainWindow"
         Classes="main"
         Title="SmartBase"
-        Width="1331" Height="845"
+        Width="1331" Height="853"
         Background="{StaticResource BrushPaneBed}"
         WindowStartupLocation="CenterScreen"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="PreferSystemChrome"
-        ExtendClientAreaTitleBarHeightHint="32"
+        ExtendClientAreaTitleBarHeightHint="40"
         b:LineMetrics.FollowsAppZoom="True">
 
     <!-- Кнопки окна Windows рисует Avalonia (PreferSystemChrome: системные кнопки Windows
@@ -29,14 +29,17 @@
         <Style Selector="CaptionButtons">
             <Setter Property="MaxHeight" Value="40" />
         </Style>
-        <!-- Высота кнопок — по высоте полосы кнопок, которую задает окно (32, у развернутого — видимая часть). -->
+        <!-- Кнопки 46 в ширину; высота — по высоте полосы кнопок, которую задает окно (40, у
+             развернутого — видимая часть). -->
         <Style Selector="CaptionButtons /template/ Button">
             <Setter Property="Height" Value="NaN" />
+            <Setter Property="Width"  Value="46" />
         </Style>
     </Window.Styles>
 
-    <!-- Полоса заголовка (вне масштаба интерфейса, как системный заголовок), под ней — прежняя
-         клиентская область. Панель поиска по данным ложится поверх обеих. -->
+    <!-- Полоса заголовка 40 (вне масштаба интерфейса, как системный заголовок), под ней — прежняя
+         клиентская область. Пока открыт поиск по данным, она затемнена (SearchScrim), а список
+         найденного раскрывается под полем поиска поверх нее. -->
     <Grid x:Name="WindowRoot" RowDefinitions="Auto,*">
     <comp:AppTitleBar x:Name="AppBar" />
 
@@ -154,6 +157,9 @@
     </Grid>
     </LayoutTransformControl>
 
+    <!-- Затемнение: список найденного не сливается с окном под ним. Щелчок по нему только
+         закрывает поиск (MainWindow.DataSearch.cs). -->
+    <Border x:Name="SearchScrim" Grid.Row="1" Background="{DynamicResource BrushOverlay}" IsVisible="False" />
     <comp:DataSearchPanel x:Name="DataSearch" Grid.RowSpan="2" />
     </Grid>
 

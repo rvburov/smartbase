@@ -427,6 +427,25 @@ public partial class TaskListView : UserControl
     }
 
     /// <summary>Текущее положение прокрутки — снимается ПЕРЕД тихим обновлением.</summary>
+    /// <summary>
+    /// Задача, найденная поиском по данным: выделена, как щелчком, и на экране (свернутая группа
+    /// раскрывается). false — в показанном списке ее нет: ее скрывает фильтр, или раздел показан
+    /// страницами (виртуально) и задачу без прокрутки не найти.
+    /// </summary>
+    public bool ShowTask(TaskKey key)
+    {
+        if (_virtual is not null) return false;
+        var group = _groups.FirstOrDefault(g => g.Tasks.Any(t => TaskSelection.KeyOf(t) == key));
+        if (group is null) return false;
+        if (_collapsed.Remove((group.DbId, group.ColId))) RebuildItems();
+        var index = _items.FindIndex(i => i is TaskCardVm card && TaskSelection.KeyOf(card.Task) == key);
+        if (index < 0) return false;
+        _selection.SelectOnly(key);
+        SyncSelection();
+        Dispatcher.UIThread.Post(() => CardsHost.ScrollIntoView(index), DispatcherPriority.Background);
+        return true;
+    }
+
     public double ScrollOffset => CardsScroll.Offset.Y;
 
     /// <summary>

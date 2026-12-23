@@ -277,17 +277,26 @@ test('полоса заголовка входит в окно: поиск по 
     const box = selector => { const rect = document.querySelector(selector).getBoundingClientRect(); return { x: rect.left, y: rect.top, right: rect.right, width: rect.width, height: rect.height }; };
     return { window: box('.sb-window'), bar: box('.sb-titlebar'), stage: box('.sb-stage'), search: box('[data-titlebar="search"]'),
       caption: box('#window-caption'), zoomIn: box('[data-titlebar="zoom-in"]'), start: box('.sb-titlebar-center'),
+      theme: box('[data-titlebar="theme"]'), zoomOut: box('[data-titlebar="zoom-out"]'), zoomValue: box('[data-titlebar="zoom-reset"]'),
+      close: box('#window-close'),
       icon: box('.sb-titlebar-icon'), name: box('.sb-titlebar-name'),
       order: [...document.querySelectorAll('#window-caption button')].map(button => button.id) };
   });
   let actual = await geometry();
-  // Окно 1331 × 845: полоса 32 и прежняя клиентская область 1331 × 813 под ней.
-  expect(actual.window.width).toBeCloseTo(1331, 0); expect(actual.window.height).toBeCloseTo(845, 0);
-  expect(actual.bar.height).toBeCloseTo(32, 0); expect(actual.stage.y - actual.window.y).toBeCloseTo(32, 0);
+  // Окно 1331 × 853: полоса 40 и прежняя клиентская область 1331 × 813 под ней.
+  expect(actual.window.width).toBeCloseTo(1331, 0); expect(actual.window.height).toBeCloseTo(853, 0);
+  expect(actual.bar.height).toBeCloseTo(40, 0); expect(actual.stage.y - actual.window.y).toBeCloseTo(40, 0);
   expect(actual.stage.height).toBeCloseTo(813, 0);
   expect(actual.search.x + actual.search.width / 2 - actual.window.x).toBeCloseTo(1331 / 2, 0);
+  // Поле поиска, тема и масштаб — стандартной высоты 30, по середине полосы.
+  for (const control of [actual.search, actual.theme, actual.zoomOut, actual.zoomValue, actual.zoomIn]) {
+    expect(control.height).toBeCloseTo(30, 0);
+    expect(control.y + control.height / 2).toBeCloseTo(actual.bar.y + actual.bar.height / 2, 0);
+  }
+  expect(actual.theme.width).toBeCloseTo(30, 0); expect(actual.zoomIn.width).toBeCloseTo(30, 0);
   // Кнопки окна рисует система поверх полосы: справа, полоса оставляет им место.
-  expect(actual.caption.right).toBeCloseTo(actual.window.right, 0); expect(actual.caption.height).toBeCloseTo(32, 0);
+  expect(actual.caption.right).toBeCloseTo(actual.window.right, 0); expect(actual.caption.height).toBeCloseTo(40, 0);
+  expect(actual.close.height).toBeCloseTo(40, 0);
   expect(actual.order).toEqual(['window-min', 'window-max', 'window-close']);
   expect(actual.zoomIn.right).toBeLessThanOrEqual(actual.caption.x);
   await expect(page.locator('#window-title')).toBeHidden();
@@ -313,9 +322,13 @@ test('полоса заголовка входит в окно: поиск по 
   expect(actual.caption.x).toBeCloseTo(actual.window.x, 0);
   expect(actual.order).toEqual(['window-close', 'window-min', 'window-max']);
   expect(actual.caption.right).toBeLessThanOrEqual(actual.window.x + 80);
-  // В macOS значок и название — после светофора.
+  // В macOS значок и название — после светофора, светофор — по середине полосы.
+  expect(actual.close.y + actual.close.height / 2).toBeCloseTo(actual.bar.y + actual.bar.height / 2, 0);
   expect(actual.icon.x - actual.window.x).toBeCloseTo(80, 0);
   expect(actual.icon.x - actual.caption.right).toBeGreaterThanOrEqual(8);
+  // Кнопки окна слева: после «+» черты нет, между темой и масштабом есть.
+  await expect(root(page).locator('.sb-titlebar-rule:visible')).toHaveCount(1);
+  await expect(root(page).locator('.sb-titlebar-rule-caption')).toBeHidden();
   expect(actual.icon.y + actual.icon.height / 2).toBeCloseTo(actual.bar.y + actual.bar.height / 2, 0);
   // Подписи клавиш — как у программы: на Mac «Ctrl» читается как «Cmd».
   await expect(root(page).locator('.sb-titlebar-search kbd')).toHaveText('Cmd+Shift+F');
@@ -326,6 +339,110 @@ test('полоса заголовка входит в окно: поиск по 
   expect(await page.locator('#window-caption').evaluate(element => element.getBoundingClientRect().height / (element.getBoundingClientRect().width / element.offsetWidth))).toBeCloseTo(28, 0);
   await page.locator('#os-switch [data-os="windows"]').press('ArrowLeft');
   await expect(page.locator('html')).toHaveAttribute('data-os', 'windows');
+});
+
+// Цвет переменной темы в виде, в каком его отдает getComputedStyle.
+const tokenColor = (page, name) => page.evaluate(token => {
+  const probe = document.createElement('i');
+  probe.style.color = `var(${token})`;
+  document.body.append(probe);
+  const color = getComputedStyle(probe).color;
+  probe.remove();
+  return color;
+}, name);
+
+test('поле поиска на полосе — с рамкой кнопок, щелчок оставляет его на месте и красит рамку; кнопки 30 × 30 без рамки, значки 16', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await page.goto('/index.html?theme=light&os=windows&search-delay=0#/screen/calendar'); await enter(page);
+  await page.locator('#scale-picker').selectOption('1');
+  const field = root(page).locator('[data-titlebar="search"]'), input = field.locator('.sb-search-input');
+  const panel = root(page).locator('.sb-search-panel');
+  const look = locator => locator.evaluate(element => {
+    const style = getComputedStyle(element), rect = element.getBoundingClientRect();
+    return { height: Math.round(rect.height), border: `${style.borderTopWidth} ${style.borderTopStyle} ${style.borderTopColor}`,
+      radius: style.borderTopLeftRadius, background: style.backgroundColor, color: style.color };
+  });
+  // Кнопки темы и масштаба — размера кнопок «Создать» и «Развернуть все» (30 × 30), значок 16, без рамки
+  // и фона; под указателем — серая подложка с тем же скруглением 8.
+  const button = stage(page).locator('.sb-tree-toolbar .sb-nav-button').first();
+  const standard = await look(button);
+  const hover = await tokenColor(page, '--hover');
+  for (const name of ['theme', 'zoom-out', 'zoom-in']) {
+    const control = root(page).locator(`[data-titlebar="${name}"]`);
+    const box = await control.boundingBox();
+    expect([Math.round(box.width), Math.round(box.height)]).toEqual([30, 30]);
+    expect(await control.locator('svg').evaluate(icon => Math.round(icon.getBoundingClientRect().width))).toBe(16);
+    expect(await look(control)).toMatchObject({ border: expect.stringMatching(/^0px/), background: 'rgba(0, 0, 0, 0)', radius: standard.radius });
+    await control.hover();
+    await expect.poll(async () => (await look(control)).background).toBe(hover);
+  }
+  await page.mouse.move(5, 5);
+  // Черты: между темой и масштабом и после «+» перед кнопками окна.
+  const rules = await root(page).locator('.sb-titlebar-rule').evaluateAll(items => items.map(item => { const rect = item.getBoundingClientRect(); return [rect.left, rect.right, rect.width, rect.height]; }));
+  const at = async name => root(page).locator(`[data-titlebar="${name}"]`).boundingBox();
+  const [theme, zoomOut, zoomIn, caption] = [await at('theme'), await at('zoom-out'), await at('zoom-in'), await page.locator('#window-caption').boundingBox()];
+  expect(rules.map(rule => [Math.round(rule[2]), Math.round(rule[3])])).toEqual([[1, 18], [1, 18]]);
+  expect(rules[0][0]).toBeGreaterThan(theme.x + theme.width); expect(rules[0][1]).toBeLessThan(zoomOut.x);
+  expect(rules[1][0]).toBeGreaterThan(zoomIn.x + zoomIn.width); expect(rules[1][1]).toBeLessThan(caption.x);
+  expect(rules[1][0] - (zoomIn.x + zoomIn.width)).toBeCloseTo(caption.x - rules[1][1], 0);
+  // Поле — белое поле ввода с рамкой и скруглением кнопок: высота 30, не «таблетка».
+  const idle = await look(field);
+  expect(idle).toEqual({ ...standard, height: 30, background: await tokenColor(page, '--field'), color: idle.color });
+  expect(idle.radius).toBe('8px');
+  await expect(field.locator('kbd')).toBeVisible();
+  // Щелчок не прячет и не растягивает поле: оно на месте и того же размера, рамка синяя, как у полей программы.
+  const before = await field.boundingBox();
+  await field.click();
+  await expect(input).toBeFocused(); await expect(panel).toBeVisible(); await expect(field).toBeVisible();
+  expect(await field.boundingBox()).toEqual(before);
+  expect((await look(field)).border).toBe(`1px solid ${await tokenColor(page, '--accent')}`);
+  await expect(field.locator('kbd')).toBeHidden();
+  // Найденное раскрывается списком под полем, через 4 от его края; набор идет в том же поле.
+  const list = await panel.boundingBox();
+  expect(list.y - (before.y + before.height)).toBeCloseTo(4, 0);
+  await page.keyboard.type('отчет');
+  await expect(input).toHaveValue('отчет'); await expect(panel.locator('.sb-search-result').first()).toBeVisible();
+  // Tab из поля ведет к разделам списка; щелчок мимо закрывает список, поле снова обычное.
+  await page.keyboard.press('Tab'); await expect(panel.locator('[data-search-scope="all"]')).toBeFocused();
+  await root(page).locator('.sb-titlebar-name').click();
+  await expect(panel).toBeHidden(); await expect(input).not.toBeFocused(); await expect(input).toHaveValue('');
+  expect(await look(field)).toEqual(idle);
+});
+
+test('ручка между свойствами и описанием — плашка с тонкой рамкой на сплошной линии, рамка фокуса только с клавиатуры', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await page.goto('/index.html?theme=light#/screen/constructor-record'); await enter(page);
+  await page.locator('#scale-picker').selectOption('1');
+  const grip = stage(page).locator('[data-split="properties"]'), side = stage(page).locator('[data-split="record"]');
+  const look = locator => locator.evaluate(element => {
+    const plate = getComputedStyle(element, '::before'), dots = getComputedStyle(element, '::after');
+    return { width: plate.width, height: plate.height, border: `${plate.borderTopWidth} ${plate.borderTopColor}`, radius: plate.borderTopLeftRadius,
+      outline: plate.outlineStyle === 'none' ? 'none' : `${plate.outlineWidth} ${plate.outlineColor}`, dots: dots.color,
+      line: getComputedStyle(element).backgroundSize };
+  });
+  const border = await tokenColor(page, '--border'), accent = await tokenColor(page, '--accent');
+  // Как была в программе (PropsResizeGrip): плашка 34 × 11, скругление 4, тонкая рамка цвета линии.
+  // Линия между свойствами и описанием — сплошная, толщиной 1.
+  const plain = await look(grip);
+  expect(plain).toMatchObject({ width: '34px', height: '11px', border: `1px ${border}`, radius: '4px', outline: 'none', line: '100% 1px' });
+  // Потянули мышью и отпустили: ручка в фокусе для стрелок, но рамки фокуса нет и точки прежнего цвета.
+  const drag = async handle => {
+    const box = await handle.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + (handle === side ? -6 : 0), box.y + box.height / 2 + (handle === side ? 0 : 6));
+    await page.mouse.up(); await page.mouse.move(5, 5);
+    await expect(handle).toBeFocused();
+  };
+  await drag(grip);
+  await expect.poll(() => look(grip)).toEqual(plain);
+  // С клавиатуры — тонкая синяя рамка самой плашки, без второй рамки вокруг.
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => look(grip)).toMatchObject({ border: `1px ${accent}`, radius: '4px', outline: 'none', dots: accent });
+  // Ручка между таблицей и записью: после мыши рамки нет, с клавиатуры — тонкая и скругленная.
+  await drag(side);
+  await expect.poll(async () => (await look(side)).outline).toBe('none');
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(() => look(side)).toMatchObject({ outline: `1px ${accent}`, radius: '15px' });
 });
 
 test('кнопка темы и масштаб «− 100 % +» на полосе действуют как настройки и сочетания клавиш', async ({ page }) => {
@@ -368,22 +485,34 @@ test('кнопка темы и масштаб «− 100 % +» на полосе 
 
 test('общий поиск ищет только данные: группы, коллекции, свойства и записи, разделы и переход к найденному', async ({ page }) => {
   await go(page);
-  const panel = root(page).locator('.sb-search-panel'), input = panel.locator('.sb-search-input');
+  const panel = root(page).locator('.sb-search-panel'), input = root(page).locator('.sb-titlebar-search .sb-search-input');
   const results = panel.locator('.sb-search-result'), count = panel.locator('.sb-search-count');
   const scope = name => panel.locator(`[data-search-scope="${name}"]`);
-  await expect(root(page).locator('.sb-titlebar-search-label')).toHaveText('Поиск по данным');
+  // Запрос набирают в самом поле на полосе: подпись «Поиск по данным» — подсказка пустого поля.
+  await expect(input).toHaveAttribute('placeholder', 'Поиск по данным'); await expect(input).toHaveValue('');
   await page.keyboard.press('Control+Shift+F');
-  await expect(panel).toBeVisible(); await expect(input).toBeFocused();
-  await expect(input).toHaveAttribute('placeholder', 'Найти группу, коллекцию, свойство или запись');
+  await expect(panel).toBeVisible(); await expect(input).toBeFocused(); await expect(input).toHaveAttribute('aria-expanded', 'true');
   // Где ищет поиск, видно сразу; значков регистра, пояснения и фильтра нет.
   await expect(panel.locator('.sb-search-scope')).toHaveText(['Все', 'Группы', 'Коллекции', 'Свойства', 'Записи']);
   await expect(scope('all')).toHaveAttribute('aria-checked', 'true');
   await expect(panel.locator('.sb-search-about li b')).toHaveText(['Группы', 'Коллекции', 'Свойства', 'Записи']);
+  // Вид данных и где он ищется — через двоеточие, без длинного тире; углы блока — как у кнопок, 8.
+  await expect(panel.locator('.sb-search-about li').first()).toHaveText('Группы: по названию');
+  await expect(panel.locator('.sb-search-about li').nth(2)).toHaveText('Свойства: по названию и типу («Дата», «Файл», «Пользователь»…)');
+  await expect(panel.locator('.sb-search-about')).not.toContainText('—');
+  expect(await panel.locator('.sb-search-about').evaluate(element => getComputedStyle(element).borderRadius)).toBe('8px');
   await expect(panel.locator('[data-search-option], .sb-search-explain')).toHaveCount(0);
   await expect(panel.locator('.sb-search-example .sb-search-refine')).toHaveCount(5);
-  // Настройки и инструкция в поиск не входят.
+  // Клавиши внизу — плашки одной высоты, стрелки — значками программы.
+  const keys = panel.locator('.sb-search-keys kbd');
+  expect(await keys.evaluateAll(items => items.map(item => [item.textContent, item.querySelector('[data-icon-resource]')?.dataset.iconResource || '',
+    Math.round(item.getBoundingClientRect().width), Math.round(item.getBoundingClientRect().height)]))).toEqual([
+    ['', 'IconArrowUp', 16, 16], ['', 'IconArrowDown', 16, 16], ['Enter', '', expect.any(Number), 16], ['Esc', '', expect.any(Number), 16]]);
+  await expect(panel.locator('.sb-search-key > span')).toHaveText(['выбрать', 'открыть', 'закрыть']);
+  // Настройки и инструкция в поиск не входят. Ответ «нет» — только по центру панели.
   await input.fill('масштаб');
-  await expect(panel.locator('.sb-search-empty')).toContainText('Ничего не найдено');
+  await expect(panel.locator('.sb-search-empty')).toHaveText('Таких данных нетПроверьте написание или уберите часть условий.');
+  await expect(count).toHaveText('');
 
   // Одно слово находит коллекции и записи: у записи видно свойство, в котором совпало.
   await input.fill('материал');
@@ -403,13 +532,16 @@ test('общий поиск ищет только данные: группы, к
   await input.press('ArrowDown'); await input.press('Enter');
   await expect(panel).toBeHidden(); await expect(page.locator('#view-picker')).toHaveValue('screen/constructor');
   await expect(stage(page).locator('[data-sb-title="collection"]')).toHaveText('Справочник материалов');
+  // Коллекция выделена в дереве так же, как щелчком, без подсветки найденного.
   await expect(stage(page).locator('.sb-tree-collection[data-name="Справочник материалов"]')).toHaveClass(/sb-selected/);
-  await expect(stage(page).locator('.sb-tree-collection[data-name="Справочник материалов"]')).toHaveClass(/sb-search-found/);
+  await expect(stage(page).locator('.sb-tree-collection[data-name="Рабочие материалы"]')).not.toHaveClass(/sb-selected/);
+  await expect(stage(page).locator('.sb-search-found')).toHaveCount(0);
 
   await root(page).locator('[data-titlebar="search"]').click(); await expect(input).toBeFocused();
   await expect(scope('collection')).toHaveAttribute('aria-checked', 'true');
   await input.fill('пользователь');
-  await expect(panel.locator('.sb-search-empty')).toContainText('В разделе «Коллекции» ничего не найдено');
+  await expect(panel.locator('.sb-search-empty')).toContainText('В разделе «Коллекции» таких данных нет');
+  await expect(panel.locator('.sb-search-empty')).toContainText('В других разделах — 2: выберите «Все».');
   await input.press('Tab'); await expect(scope('collection')).toBeFocused();
   await page.keyboard.press('Home'); await expect(scope('all')).toBeFocused(); await expect(scope('all')).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('ArrowRight'); await expect(scope('group')).toHaveAttribute('aria-checked', 'true');
@@ -447,12 +579,14 @@ test('общий поиск ищет только данные: группы, к
     await input.fill(query);
     await expect(results.locator('.sb-search-title')).toHaveText(titles);
   }
-  // Запись открывается на странице записи, совпавшее свойство подсвечено.
+  // Запись выделена в таблице, как щелчком по ее номеру, и открыта на странице записи; совпавшее
+  // свойство подсвечено.
   await input.fill('ПР-024.07');
   await expect(results.first().locator('.sb-search-context')).toContainText('Обозначение: ПР-024.07');
   await input.press('Enter');
   await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-record');
   await expect(stage(page).locator('.sb-record-pane [data-record-field="title"]')).toHaveValue('Отчет по этапу');
+  await expect(stage(page).locator('.sb-constructor-table tr.sb-current-record')).toHaveAttribute('data-record-id', '7');
   await expect(stage(page).locator('.sb-record-pane .sb-property-card[data-property="code"]')).toHaveClass(/sb-search-found/);
   // Пустой запрос показывает недавние; пример из «Как уточнить поиск» выполняется щелчком.
   await page.keyboard.press('Control+Shift+F'); await input.fill('');
@@ -464,7 +598,266 @@ test('общий поиск ищет только данные: группы, к
   await page.keyboard.press('Control+Shift+F'); await expect(input).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden(); await expect(page.locator('.studio-bar')).toBeHidden();
-  await expect(root(page).locator('[data-titlebar="search"]')).toBeFocused();
+  // Поле отпускает фокус и снова показывает подпись; запрос вернется при следующем открытии.
+  await expect(input).not.toBeFocused(); await expect(input).toHaveValue(''); await expect(input).toHaveAttribute('aria-expanded', 'false');
+  await page.keyboard.press('Control+Shift+F'); await expect(input).toHaveValue('[Статус:В работе]');
+  await page.keyboard.press('Escape');
+});
+
+test('пока база ищет записи, «Поиск…» стоит только по центру панели, а выбор строки не сбивается', async ({ page }) => {
+  // Медленная база: записи приходят через 2,5 с после паузы в наборе.
+  await page.goto('/index.html?theme=light&search-delay=2500#/screen/constructor'); await enter(page);
+  const panel = root(page).locator('.sb-search-panel'), input = root(page).locator('.sb-titlebar-search .sb-search-input');
+  const count = panel.locator('.sb-search-count'), chips = panel.locator('.sb-search-scope-count');
+  const words = () => panel.evaluate(element => ({ search: (element.textContent.match(/Поиск…/g) || []).length, old: /Ищу|ищу/.test(element.textContent) }));
+  await page.keyboard.press('Control+Shift+F');
+  // Ничего другого не найдено: по центру — «Поиск…», нижняя строка слова не повторяет.
+  await input.fill('масштаб');
+  await expect(panel.locator('.sb-search-searching')).toHaveText('Поиск…');
+  await expect(count).toHaveText('');
+  expect(await words()).toEqual({ search: 1, old: false });
+  // База прошла все и ничего не нашла.
+  await expect(panel.locator('.sb-search-empty strong')).toHaveText('Таких данных нет', { timeout: 8000 });
+  await expect(panel.locator('.sb-search-searching')).toHaveCount(0);
+  await expect(count).toHaveText('');
+  // Коллекции нашлись сразу, записи еще ищутся: «Поиск…» под найденным, числа «Все» и «Записи» ждут базу.
+  await input.fill('материал');
+  await expect(panel.locator('.sb-search-group')).toHaveCount(1);
+  await expect(panel.locator('.sb-search-pending')).toHaveText('Поиск…');
+  await expect(chips).toHaveText(['', '0', '2', '0', '']);
+  await expect(count).toHaveText('Найдено: 2');
+  expect(await words()).toEqual({ search: 1, old: false });
+  // Строка, выбранная до ответа базы, остается выбранной, когда записи пришли.
+  await input.press('ArrowDown');
+  const active = panel.locator('.sb-search-result[aria-selected="true"] .sb-search-title');
+  await expect(active).toHaveText('Справочник материалов');
+  await expect(panel.locator('.sb-search-group')).toHaveCount(2, { timeout: 8000 });
+  await expect(panel.locator('.sb-search-pending')).toHaveCount(0);
+  await expect(chips).toHaveText(['4', '0', '2', '0', '2']);
+  await expect(count).toHaveText('Найдено: 4');
+  await expect(active).toHaveText('Справочник материалов');
+  expect(await words()).toEqual({ search: 0, old: false });
+  // В разделе «Записи» ожидание тоже по центру; записей нет — так и сказано, с числом в других разделах.
+  await panel.locator('[data-search-scope="record"]').click();
+  await input.fill('справочник');
+  await expect(panel.locator('.sb-search-searching')).toHaveText('Поиск…');
+  await expect(panel.locator('.sb-search-empty strong')).toHaveText('В разделе «Записи» таких данных нет', { timeout: 8000 });
+  await expect(panel.locator('.sb-search-empty span')).toHaveText('В других разделах — 1: выберите «Все».');
+  await expect(count).toHaveText('');
+  // Каждое открытие панели ищет записи заново, как программа.
+  await page.keyboard.press('Escape'); await page.keyboard.press('Control+Shift+F');
+  await expect(panel.locator('.sb-search-searching')).toHaveText('Поиск…');
+});
+
+test('найденные группа и запись выделены так же, как щелчком: строка дерева, строка списка и карточка', async ({ page }) => {
+  await page.goto('/index.html?theme=light&search-delay=0#/screen/constructor-list'); await enter(page);
+  const panel = root(page).locator('.sb-search-panel'), input = root(page).locator('.sb-titlebar-search .sb-search-input');
+  const first = panel.locator('.sb-search-result').first().locator('.sb-search-title');
+  const group = stage(page).locator('.sb-tree-group[data-name="Рабочий проект"]');
+  // Группа раскрыта и выделена строкой дерева, открытая коллекция остается открытой.
+  await page.keyboard.press('Control+Shift+F');
+  await input.fill('проект');
+  await expect(first).toHaveText('Рабочий проект');
+  await input.press('Enter');
+  await expect(panel).toBeHidden(); await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-list');
+  await expect(group).toHaveClass(/sb-selected/); await expect(group).toHaveAttribute('aria-expanded', 'true');
+  await expect(stage(page).locator('.sb-tree-collection.sb-selected')).toHaveCount(0);
+  await expect(stage(page).locator('.sb-search-found')).toHaveCount(0);
+  // Щелчок по дереву возвращает выделение к открытой коллекции.
+  await stage(page).locator('.sb-tree-collection[data-name="Рабочие материалы"]').click();
+  await expect(group).not.toHaveClass(/sb-selected/);
+  await expect(stage(page).locator('.sb-tree-collection[data-name="Рабочие материалы"]')).toHaveClass(/sb-selected/);
+  // В «Списке» запись выделена строкой, как щелчком, и открыта на странице записи.
+  await page.keyboard.press('Control+Shift+F');
+  await input.fill('Выпуск комплекта');
+  await expect(first).toHaveText('Выпуск комплекта');
+  await input.press('Enter');
+  await expect(page.locator('#view-picker')).toHaveValue('screen/constructor-record');
+  await expect(stage(page).locator('.sb-constructor-list-row.sb-current-record')).toHaveAttribute('data-record-id', '6');
+  await expect(stage(page).locator('.sb-record-pane [data-record-field="title"]')).toHaveValue('Выпуск комплекта');
+  // В «Карточках» — карточкой.
+  await stage(page).locator('[data-sb-collection-view]').selectOption('Карточки');
+  await page.keyboard.press('Control+Shift+F');
+  await input.fill('Согласование');
+  await expect(first).toHaveText('Согласование исходных данных');
+  await input.press('Enter');
+  await expect(stage(page).locator('.sb-constructor-card.sb-current-record')).toHaveAttribute('data-record-id', '2');
+  await expect(stage(page).locator('.sb-constructor-card.sb-current-record')).toBeInViewport();
+});
+
+test('запись, скрытую отбором таблицы, поиск открывает на странице записи и отбор не меняет', async ({ page }) => {
+  await page.goto('/index.html?theme=light&search-delay=0#/screen/constructor'); await enter(page);
+  const row = id => stage(page).locator(`.sb-constructor-table tr[data-record-id="${id}"]`);
+  // Отбор столбца «Статус»: только «В работе» — записи 1 и 4.
+  await stage(page).locator('.sb-column-heading[data-column="status"]').click();
+  const menu = page.locator('#column-menu');
+  await menu.getByRole('searchbox', { name: 'Поиск значений' }).fill('В работе');
+  await menu.getByRole('button', { name: 'Готово' }).click();
+  await expect(row(7)).toBeHidden(); await expect(row(1)).toBeVisible();
+  const panel = root(page).locator('.sb-search-panel'), input = root(page).locator('.sb-titlebar-search .sb-search-input');
+  await page.keyboard.press('Control+Shift+F'); await input.fill('ПР-024.07');
+  await expect(panel.locator('.sb-search-result').first().locator('.sb-search-title')).toHaveText('Отчет по этапу');
+  await input.press('Enter');
+  await expect(stage(page).locator('.sb-record-pane [data-record-field="code"]')).toHaveValue('ПР-024.07');
+  await expect(row(7)).toBeHidden(); await expect(row(1)).toBeVisible(); await expect(row(4)).toBeVisible();
+  await expect(page.locator('#workbench-status')).toHaveText('Запись скрыта отбором таблицы: она открыта на странице записи, отбор не изменен.');
+  // Видимая запись открывается без этого сообщения.
+  await page.locator('#workbench-status').evaluate(element => { element.textContent = ''; });
+  await page.keyboard.press('Control+Shift+F'); await input.fill('ПР-024.04');
+  await expect(panel.locator('.sb-search-result').first().locator('.sb-search-title')).toHaveText('Проверка спецификации');
+  await input.press('Enter');
+  await expect(row(4)).toHaveClass(/sb-current-record/);
+  await expect(page.locator('#workbench-status')).toHaveText('');
+});
+
+test('пока открыт поиск, рабочая область под полосой затемнена; щелчок по затемнению только закрывает поиск', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await page.goto('/index.html?theme=light&os=windows&search-delay=0#/screen/constructor'); await enter(page);
+  await page.locator('#scale-picker').selectOption('1');
+  const panel = root(page).locator('.sb-search-panel'), scrim = root(page).locator('.sb-search-scrim');
+  const at = (x, y) => page.evaluate(([x, y]) => { const element = document.elementFromPoint(x, y); return element?.closest('.sb-search-scrim') ? 'scrim' : element?.closest('.sb-search-panel') ? 'panel' : element?.closest('.sb-titlebar') ? 'bar' : element?.closest('#window-caption') ? 'caption' : element?.closest('.sb-stage') ? 'stage' : 'other'; }, [x, y]);
+  const center = box => [box.x + box.width / 2, box.y + box.height / 2];
+  const row = stage(page).locator('.sb-constructor-table tr[data-record-id="4"] .sb-number-cell button');
+  const rowPoint = center(await row.boundingBox());
+  await expect(scrim).toBeHidden();
+  expect(await at(...rowPoint)).toBe('stage');
+  // Фокус был на кнопке над деревом: щелчок по затемнению вернет его туда.
+  const create = stage(page).locator('.sb-tree-toolbar .sb-nav-button').first();
+  await create.focus();
+  await page.keyboard.press('Control+Shift+F');
+  await expect(panel).toBeVisible(); await expect(scrim).toBeVisible();
+  // Затемнение накрывает всю рабочую область под полосой: 1331 × 813, цвет — затемнение за окнами макета.
+  const [win, layer] = [await root(page).locator('.sb-window').boundingBox(), await scrim.boundingBox()];
+  expect([layer.x - win.x, layer.y - win.y, layer.width, layer.height].map(Math.round)).toEqual([0, 40, 1331, 813]);
+  expect(await scrim.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(await tokenColor(page, '--overlay'));
+  // Полоса с полем, кнопки окна и список найденного — над затемнением, таблица — под ним.
+  expect(await at(...center(await root(page).locator('[data-titlebar="search"]').boundingBox()))).toBe('bar');
+  expect(await at(...center(await root(page).locator('[data-titlebar="theme"]').boundingBox()))).toBe('bar');
+  expect(await at(...center(await page.locator('#window-close').boundingBox()))).toBe('caption');
+  expect(await at(...center(await panel.boundingBox()))).toBe('panel');
+  expect(await at(...rowPoint)).toBe('scrim');
+  // Щелчок по затемнению над строкой 4 закрывает поиск, строку не открывает, фокус — на прежнем месте.
+  await page.mouse.click(...rowPoint);
+  await expect(panel).toBeHidden(); await expect(scrim).toBeHidden();
+  await expect(create).toBeFocused();
+  expect(new URL(page.url()).hash).toBe('#/screen/constructor');
+  await expect(stage(page).locator('.sb-constructor-table tr[data-record-id="4"]')).not.toHaveClass(/sb-current-record/);
+  // Следующий щелчок уже попадает в таблицу.
+  await page.mouse.click(...rowPoint);
+  await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/constructor-record');
+  // В темной теме затемнение сильнее — свой цвет темы.
+  await page.goto('/index.html?theme=dark&os=windows&search-delay=0#/screen/constructor'); await enter(page);
+  await page.keyboard.press('Control+Shift+F');
+  await expect(scrim).toBeVisible();
+  expect(await scrim.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(await tokenColor(page, '--overlay'));
+  // Переход к найденному убирает затемнение.
+  await root(page).locator('.sb-titlebar-search .sb-search-input').fill('ПР-024.03');
+  await panel.locator('.sb-search-result').first().waitFor();
+  await page.keyboard.press('Enter');
+  await expect(scrim).toBeHidden();
+});
+
+test('у записи — значки разделов календаря, задач и конструктора; Enter открывает ее там, где пользователь', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await page.goto('/index.html?theme=light&os=windows&search-delay=0#/screen/calendar-week'); await enter(page);
+  await page.locator('#scale-picker').selectOption('1');
+  const panel = root(page).locator('.sb-search-panel'), input = root(page).locator('.sb-titlebar-search .sb-search-input');
+  const status = page.locator('#workbench-status');
+  const find = async text => {
+    await page.keyboard.press('Control+Shift+F'); await input.fill(text);
+    const result = panel.locator('.sb-search-result').first();
+    await expect(result.locator('.sb-search-title')).not.toHaveText('');
+    return result;
+  };
+  // Пояснение пустой панели — только о том, что и как ищется.
+  await page.keyboard.press('Control+Shift+F');
+  await expect(panel.locator('.sb-search-about li')).toHaveCount(4); await expect(panel.locator('.sb-search-about p')).toHaveCount(0);
+  // Справа под путем — значки разделов без текста, в порядке и цветах левой панели; дата, исполнитель
+  // и стадия — в подсказке.
+  let result = await find('ПР-024.07');
+  await expect(result.locator('.sb-search-title')).toHaveText('Отчет по этапу');
+  const marks = result.locator('.sb-search-mark');
+  expect(await marks.evaluateAll(items => items.map(item => [item.dataset.searchOpen, item.title, item.textContent]))).toEqual([
+    ['calendar', 'Календарь · 10.12.2026', ''], ['task', 'Задача · Иванов, Запланировано', ''], ['constructor', 'Конструктор', '']]);
+  const rail = await page.evaluate(() => Object.fromEntries(['calendar', 'tasks', 'constructor'].map(name =>
+    [name, getComputedStyle(document.querySelector(`.sb-activity-button[data-module="${name}"] svg`)).color])));
+  expect(await marks.evaluateAll(items => items.map(item => getComputedStyle(item.querySelector('svg')).color))).toEqual([rail.calendar, rail.tasks, rail.constructor]);
+  expect(await marks.evaluateAll(items => items.map(item => { const box = item.getBoundingClientRect(), icon = item.querySelector('svg').getBoundingClientRect(); return [box.width, box.height, icon.width]; })))
+    .toEqual([[20, 20, 14], [20, 20, 14], [20, 20, 14]]);
+  await marks.first().hover();
+  await expect.poll(() => marks.first().evaluate(item => getComputedStyle(item).borderTopLeftRadius)).toBe('8px');
+  // В календаре Enter ведет к событию: вид прежний (неделя), дата — неделя события, событие выделено, как щелчком.
+  await input.press('Enter');
+  await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/calendar-week');
+  await expect(stage(page).locator('.sb-screen-heading')).toHaveText('7 дек. – 13 дек. 2026');
+  const event = stage(page).locator('[data-calendar-select="7"]');
+  await expect(event).toHaveAttribute('aria-selected', 'true'); await expect(event).toBeFocused();
+  await expect(stage(page).locator('[data-calendar-select][aria-selected="true"]')).toHaveCount(1);
+  // В «Годе» событий нет: раскрыт день события.
+  await choose(page, 'screen/calendar-year');
+  await find('ПР-024.05'); await input.press('Enter');
+  await expect(stage(page).locator('.sb-extra-year-cell[open] > summary')).toHaveAttribute('aria-label', '06.12.2026');
+  // В задачах — карточка задачи выделена, как щелчком.
+  await choose(page, 'screen/tasks');
+  await find('ПР-024.06'); await input.press('Enter');
+  await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/tasks');
+  const card = stage(page).locator('.sb-task-card[data-record-id="6"]');
+  await expect(card).toHaveClass(/sb-task-selected/); await expect(card).toBeFocused();
+  await expect(stage(page).locator('.sb-task-selected')).toHaveCount(1);
+  // Задача, скрытая отбором раздела, открывается в конструкторе, отбор не меняется.
+  await stage(page).locator('[data-sb-task-filter]').selectOption('В работе');
+  await find('ПР-024.06'); await input.press('Enter');
+  await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/constructor-record');
+  await expect(stage(page).locator('.sb-record-pane [data-record-field="code"]')).toHaveValue('ПР-024.06');
+  await expect(status).toHaveText('Задача скрыта отбором «В работе»: запись открыта в конструкторе, отбор не изменен.');
+  // В конструкторе Enter открывает запись в конструкторе; щелчок по метке — там, где метка.
+  await status.evaluate(element => { element.textContent = ''; });
+  result = await find('ПР-024.03');
+  // Календарь открывается в последнем своем виде — здесь «Год»: раскрыт день события.
+  await result.locator('[data-search-open="calendar"]').click();
+  await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/calendar-year');
+  await expect(stage(page).locator('.sb-extra-year-cell[open] > summary')).toHaveAttribute('aria-label', '05.12.2026');
+  await expect(status).toHaveText('');
+  result = await find('ПР-024.01');
+  await result.locator('[data-search-open="task"]').click();
+  await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/tasks');
+  await expect(stage(page).locator('.sb-task-card[data-record-id="1"]')).toHaveClass(/sb-task-selected/);
+  // Из календаря значок конструктора открывает запись в конструкторе.
+  await choose(page, 'screen/calendar');
+  result = await find('ПР-024.02');
+  await result.locator('[data-search-open="constructor"]').click();
+  await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/constructor-record');
+  await expect(stage(page).locator('.sb-record-pane [data-record-field="code"]')).toHaveValue('ПР-024.02');
+  await expect(stage(page).locator('.sb-constructor-table tr[data-record-id="2"]')).toHaveClass(/sb-current-record/);
+  // Своих полей поиска у календаря и задач нет: ищет общий поиск на полосе.
+  for (const view of ['screen/calendar', 'screen/calendar-week', 'screen/tasks']) {
+    await choose(page, view);
+    await expect(stage(page).locator('.sb-screen-navbar .sb-screen-search')).toHaveCount(0);
+  }
+});
+
+test('переходы к записям не переносят значения одной записи в другую и не откатывают правку', async ({ page }) => {
+  await page.goto('/index.html?theme=light&search-delay=0#/screen/constructor'); await enter(page);
+  const panel = root(page).locator('.sb-search-panel'), input = root(page).locator('.sb-titlebar-search .sb-search-input');
+  const first = panel.locator('.sb-search-result').first().locator('.sb-search-title');
+  const field = key => stage(page).locator(`.sb-record-pane [data-record-field="${key}"]`);
+  const hide = () => stage(page).locator('[aria-label="Скрыть страницу записи"]').click();
+  const find = async (query, title) => {
+    await page.keyboard.press('Control+Shift+F'); await input.fill(query);
+    await expect(first).toHaveText(title); await input.press('Enter');
+  };
+  await find('ПР-024.07', 'Отчет по этапу');
+  await expect(field('code')).toHaveValue('ПР-024.07');
+  // Страница записи скрыта, затем открыта другая запись: у нее свои значения.
+  await hide(); await expect(page.locator('#view-picker')).toHaveValue('screen/constructor');
+  await find('Выпуск комплекта', 'Выпуск комплекта');
+  await expect(field('title')).toHaveValue('Выпуск комплекта'); await expect(field('code')).toHaveValue('ПР-024.06');
+  // Правка на странице записи остается и после возврата к таблице.
+  await field('title').fill('Выпуск комплекта, исправлено'); await field('title').press('Tab');
+  await hide();
+  await expect(stage(page).locator('input[data-cell="title"][data-id="6"]')).toHaveValue('Выпуск комплекта, исправлено');
+  await expect(stage(page).locator('input[data-cell="title"][data-id="7"]')).toHaveValue('Отчет по этапу');
+  await expect(stage(page).locator('input[data-cell="code"][data-id="7"]')).toHaveValue('ПР-024.07');
 });
 
 test('каталог находит экран по названию, листание идет по списку', async ({ page }) => {
@@ -840,13 +1233,13 @@ test('пункты списка в «Настройках → Конструкт
   const menu = stage(page).locator('.sb-view-properties-menu');
   const heights = async () => [...new Set(await rows.evaluateAll(items => items.map(item => item.offsetHeight)))];
   const shown = row => row.locator('[data-view-property]').evaluateAll(cells => cells.map(cell => cell.dataset.viewProperty));
-  await expect.poll(heights).toEqual([38]);
+  await expect.poll(heights).toEqual([28]);
   await choose(page, 'screen/settings-constructor');
-  await setting('ConstructorListDensityCombo').selectOption('Компактная');
+  await setting('ConstructorListDensityCombo').selectOption('Стандартная');
   await setting('ConstructorListPropertiesCombo').selectOption('До 5');
   await setting('ConstructorListStripesToggle').check();
   await choose(page, 'screen/constructor-list');
-  await expect.poll(heights).toEqual([30]);
+  await expect.poll(heights).toEqual([36]);
   // Фон чередуется через строку.
   await page.mouse.move(0, 0);
   const background = index => rows.nth(index).evaluate(row => getComputedStyle(row).backgroundColor);
@@ -865,7 +1258,7 @@ test('пункты списка в «Настройках → Конструкт
   await setting('ConstructorListDensityCombo').selectOption('Просторная');
   await setting('ConstructorListDescriptionToggle').check();
   await choose(page, 'screen/constructor-list');
-  await expect.poll(heights).toEqual([48 + 14]);
+  await expect.poll(heights).toEqual([44 + 14]);
   await expect(rows.first().locator('.sb-list-description')).toContainText('Подготовить исходные данные');
   await expect(rows.nth(1).locator('.sb-list-description')).toHaveText('');
   await stage(page).locator('[data-sb-action="view-properties"]').click();
@@ -1031,6 +1424,23 @@ test('экспорт сохраняет обычные правки и нули,
     await choose(page, 'dialog/password-set');
     await expect(control(page, 'PasswordBox')).toHaveValue(''); await expect(control(page, 'RepeatBox')).toHaveValue('');
     expect(requests).toEqual([]);
+  } finally { await context.setOffline(false); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('Сохранить HTML уносит правки записей: после загрузки таблица и страница записи показывают их', async ({ page, context }) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'smartbase-dom-records-'));
+  const title = 'План, сохраненный в HTML';
+  try {
+    await go(page);
+    const cell = stage(page).locator('input[data-cell="title"][data-id="1"]');
+    await cell.dblclick(); await cell.fill(title); await cell.press('Tab');
+    const pending = page.waitForEvent('download'); await page.locator('#export-prototype').click();
+    const output = path.join(directory, 'Records.html'); await (await pending).saveAs(output);
+    await context.setOffline(true); await page.goto('about:blank'); await page.setContent(readFileSync(output, 'utf8')); await enter(page);
+    await expect(stage(page).locator('input[data-cell="title"][data-id="1"]')).toHaveValue(title);
+    await expect(stage(page).locator('input[data-cell="title"][data-id="2"]')).toHaveValue('Согласование исходных данных');
+    await stage(page).locator('[data-sb-action="open-record"][data-id="1"]').first().click();
+    await expect(stage(page).locator('.sb-record-pane [data-record-field="title"]')).toHaveValue(title);
   } finally { await context.setOffline(false); rmSync(directory, { recursive: true, force: true }); }
 });
 

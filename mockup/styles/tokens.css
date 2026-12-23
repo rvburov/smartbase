@@ -1,5 +1,5 @@
 /* Создано mockup/scripts/sync-tokens.py из mockup/tokens/tokens.json. Не редактировать вручную. */
-/* tokens-sha256: 9675f2a0ae52b724add885e3f57b0c1e79e4b8897079b39d512bf271d20d78e7 */
+/* tokens-sha256: 79a73eef21f51f41fbcbc2d48f4b38f4ed473862de958c8c763189dd26f458e3 */
 
 /* Ресурсы программы */
 :root {
@@ -195,6 +195,9 @@
   --color-pane-grip: #64768D;
   --ColorPaneGrip: var(--color-pane-grip);
   --colorPaneGrip: var(--color-pane-grip);
+  --color-overlay: #16202F52;
+  --ColorOverlay: var(--color-overlay);
+  --colorOverlay: var(--color-overlay);
   --color-scrollbar-track: #F8F8F8;
   --ColorScrollbarTrack: var(--color-scrollbar-track);
   --colorScrollbarTrack: var(--color-scrollbar-track);
@@ -330,7 +333,7 @@
   --row-height-standard: 36px;
   --RowHeightStandard: var(--row-height-standard);
   --rowHeightStandard: var(--row-height-standard);
-  --row-height-table: 36px;
+  --row-height-table: 28px;
   --RowHeightTable: var(--row-height-table);
   --rowHeightTable: var(--row-height-table);
   --popup-content-width: 240px;
@@ -436,7 +439,6 @@
   --combo-glyph: #000000CC;
   --canvas: #DDE5EF;
   --frame-line: #6F8197;
-  --overlay: #16202F52;
   --syntax-selection: #76B8FF55;
 
   /* Смысловые псевдонимы: стили компонентов пишутся через них */
@@ -587,7 +589,8 @@
   --sb-pane-grip: var(--color-pane-grip);
   --sb-canvas: var(--canvas);
   --sb-frame-line: var(--frame-line);
-  --sb-overlay: var(--overlay);
+  --overlay: var(--color-overlay);
+  --sb-overlay: var(--color-overlay);
   --sb-syntax-selection: var(--syntax-selection);
   --weekend: var(--color-weekend);
   --sb-weekend: var(--color-weekend);
@@ -702,6 +705,7 @@
   --color-pane-edge: #24395713;
   --color-pane-shadow: #1F334610;
   --color-pane-grip: #64768D;
+  --color-overlay: #16202F52;
   --color-scrollbar-track: #F8F8F8;
   --color-scrollbar-thumb: #C1C1C1;
   --color-scrollbar-thumb-hover: #A0A0A0;
@@ -721,7 +725,6 @@
   --combo-glyph: #000000CC;
   --canvas: #DDE5EF;
   --frame-line: #6F8197;
-  --overlay: #16202F52;
   --syntax-selection: #76B8FF55;
 
   /* Стрелки полосы прокрутки: IconScroll* цветом ColorScrollbarArrow */
@@ -798,6 +801,7 @@
   --color-pane-edge: #EDF4FF16;
   --color-pane-shadow: #10182626;
   --color-pane-grip: #A2B0C5;
+  --color-overlay: #1E263585;
   --color-scrollbar-track: #313844;
   --color-scrollbar-thumb: #637187;
   --color-scrollbar-thumb-hover: #7A89A1;
@@ -817,7 +821,6 @@
   --combo-glyph: #FFFFFFCC;
   --canvas: #232831;
   --frame-line: #5C687C;
-  --overlay: #1E263585;
   --syntax-selection: #81B0FF40;
 
   /* Стрелки полосы прокрутки: IconScroll* цветом ColorScrollbarArrow */

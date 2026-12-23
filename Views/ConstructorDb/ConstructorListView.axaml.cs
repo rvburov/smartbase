@@ -73,10 +73,14 @@ public partial class ConstructorListView : UserControl
         ListScroll.ScrollChanged += (_, e) =>
         {
             if (e.ViewportDelta.X != 0 && _mode == CollectionViewLayout.Cards) Relayout();
+            if (e.ViewportDelta.X != 0) UpdateRowScroll();
             ShowVisible();
             UpdateWindow();
             RecordsPanel.InvalidateLines();
         };
+        RowScrollBar.ValueChanged += (_, e) => ShiftRows(e.NewValue);
+        // Колесо с Shift и горизонтальная прокрутка тачпада листают свойства «Списка».
+        ListScroll.AddHandler(PointerWheelChangedEvent, OnRowWheel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         ConstructorSettings.Changed += () => Dispatcher.UIThread.Post(OnSettingsChanged);
     }
 
@@ -171,6 +175,7 @@ public partial class ConstructorListView : UserControl
     {
         _request?.Cancel();
         _request = null;
+        _pendingShow = null;
         _retry = null;
         _repository = null;
         _collectionId = _start = _end = _total = 0;
@@ -455,6 +460,7 @@ public partial class ConstructorListView : UserControl
                 ListScroll.UpdateLayout();
                 Reveal(shown);
             }
+            if (firstRead && _pendingShow is { } show) ShowRecord(show.Id, show.Hidden);
             // Первая порция и правки видны до дорогого точного COUNT.
             if ((!_counted && page.Rows.Count == take) || recount)
             {
@@ -517,9 +523,12 @@ public partial class ConstructorListView : UserControl
 
     private object? _layoutKey;
     private IReadOnlyList<ViewLook> _looks = [];
+    // «Список»: ширины свойств вида и общий сдвиг их столбцов по горизонтали.
+    private double[] _rowWidths = [];
+    private readonly ViewRowScroll _rowScroll = new();
     private readonly List<RecordView> _pool = [];
     private int _stamp;
-    private Border? _addTile;
+    private ViewRecordBox? _addTile;
 
     private void Render()
     {
@@ -533,6 +542,7 @@ public partial class ConstructorListView : UserControl
             RecordsPanel.ClearRecords();
             _addTile = null;
             _looks = plan.Shown.Select(f => ViewLook.For(f, plan.Options.Names)).ToList();
+            _rowWidths = _looks.Select(l => l.ListWidth).ToArray();
         }
         ViewHost.Margin = Cards ? new Thickness(TopPad) : default;
         RecordsPanel.Outline = Cards ? Resource("RadiusMedium", new CornerRadius(8)) : null;
@@ -545,6 +555,56 @@ public partial class ConstructorListView : UserControl
         ViewWindowPanel.SetIndex(_addTile, _total);
         _addTile.IsVisible = AddShown;
         ShowVisible();
+        UpdateRowScroll();
+    }
+
+    // ── «Список»: свойства шире строки ───────────────────────────────────────
+    // Название закреплено слева (ViewRowPanel), свойства своей ширины прокручиваются полосой под
+    // списком. Полоса видна, только когда свойства не помещаются.
+
+    private const double RowPadding = 12;   // Padding строки: стиль Border.viewRow, 12 с каждой стороны
+
+    private void UpdateRowScroll()
+    {
+        var width = ListScroll.Viewport.Width > 0 ? ListScroll.Viewport.Width : Bounds.Width;
+        var room = width - 2 * RowPadding;
+        var max = Cards || _plan is null || _rowWidths.Length == 0 || room <= 0
+            ? 0 : Math.Max(0, ViewRowPanel.ContentWidth(_rowWidths) - room);
+        if (max < 0.5)
+        {
+            RowScrollBar.IsVisible = false;
+            if (RowScrollBar.Value != 0) RowScrollBar.Value = 0;
+            ShiftRows(0);
+            return;
+        }
+        var visible = Math.Max(1, room - ViewRowPanel.TitleMin - ViewRowPanel.Gap);
+        RowScrollBar.Maximum      = max;
+        RowScrollBar.ViewportSize = visible;
+        RowScrollBar.LargeChange  = visible;
+        RowScrollBar.SmallChange  = 40;
+        // Полоса — под строками, вертикальная полоса списка остается справа от нее.
+        RowScrollBar.Margin       = new Thickness(0, 0, Math.Max(0, ListScroll.Bounds.Width - ListScroll.Viewport.Width), 0);
+        RowScrollBar.IsVisible    = true;
+        if (RowScrollBar.Value > max) RowScrollBar.Value = max;
+        ShiftRows(RowScrollBar.Value);
+    }
+
+    private void ShiftRows(double offset)
+    {
+        if (_rowScroll.Offset == offset) return;
+        _rowScroll.Offset = offset;
+        foreach (var child in RecordsPanel.Children)
+            if (child is ViewRecordBox { Child: ViewRowPanel row }) row.InvalidateCells();
+    }
+
+    private void OnRowWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (!RowScrollBar.IsVisible) return;
+        var shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+        var delta = shift ? e.Delta.Y + e.Delta.X : e.Delta.X;
+        if (delta == 0 || (!shift && Math.Abs(e.Delta.X) < Math.Abs(e.Delta.Y))) return;
+        RowScrollBar.Value = Math.Clamp(RowScrollBar.Value - delta * 50, 0, RowScrollBar.Maximum);
+        e.Handled = true;
     }
 
     // Показать записи, попавшие на экран (и ряд над и под ним): прочитанные — с данными,
@@ -597,7 +657,7 @@ public partial class ConstructorListView : UserControl
     // Строка или карточка. Помнит, какую запись показывает: повторный показ той же ничего не меняет.
     private abstract class RecordView
     {
-        public Border Root { get; protected init; } = null!;
+        public ViewRecordBox Root { get; protected init; } = null!;
         public int Stamp;
         public int Index = -1;
         public int Id;   // 0 — строка «Загрузка…»
@@ -646,7 +706,7 @@ public partial class ConstructorListView : UserControl
             var style = Id > 0 ? owner.StyleOf(Id) : default;
             // У выделенной записи заливку дает выделение, как у строки таблицы.
             if (style.Bg is not null && !selected && !open && ColorTools.Fill(style.Bg) is { } fill) Root.Background = fill;
-            else Root.ClearValue(Border.BackgroundProperty);
+            else Root.ClearValue(ViewRecordBox.BackgroundProperty);
             Paint(style.Fg is not null ? ColorTools.Text(style.Fg) : null);
         }
 
@@ -678,8 +738,8 @@ public partial class ConstructorListView : UserControl
         {
             Root = owner.RecordBox("viewRow", plan.Pitch, this);
             _stripes = plan.Options.Stripes;
-            var panel = new ViewRowPanel { Widths = looks.Select(l => l.ListWidth).ToArray() };
             _title = Text("");
+            Control title = _title;
             if (plan.DescriptionUnder)
             {
                 _description = new ViewText
@@ -689,12 +749,10 @@ public partial class ConstructorListView : UserControl
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 _description.Bind(ViewText.FontSizeProperty, _description.GetResourceObservable("FontSizeSmall"));
-                panel.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _title, _description } });
+                title = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _title, _description } };
             }
-            else panel.Children.Add(_title);
             _cells = looks.Select(l => new CellView(l, null)).ToArray();
-            foreach (var cell in _cells) panel.Children.Add(cell.Root);
-            Root.Child = panel;
+            Root.Child = new ViewRowPanel(title, _cells.Select(c => c.Root), owner._rowWidths, owner._rowScroll);
         }
 
         protected override void Fill(PreparedRow row, int index)
@@ -848,29 +906,20 @@ public partial class ConstructorListView : UserControl
     };
 
     // Рамка записи: нажатие выделяет и открывает запись, правое — меню.
-    private Border RecordBox(string kind, double height, RecordView view)
+    private ViewRecordBox RecordBox(string kind, double height, RecordView view)
     {
-        var box = new Border { Height = height, IsVisible = false };
+        var box = new ViewRecordBox { Height = height, IsVisible = false };
         box.Classes.Add(kind);
         box.PointerPressed += (_, e) => OnRecordPressed(view, e);
-        WatchLine(box);
         return box;
     }
 
-    // Линии записей рисует поле (ViewWindowPanel): цвет рамки сменился (выделение, указатель) —
-    // перерисовать их.
-    private void WatchLine(Border box) => box.PropertyChanged += (_, e) =>
-    {
-        if (e.Property == Border.BorderBrushProperty) RecordsPanel.InvalidateLines();
-    };
-
     // «Новая запись»: в конце списка строкой, в сетке карточек — плиткой на месте следующей.
-    private Border AddButton(string kind, double height)
+    private ViewRecordBox AddButton(string kind, double height)
     {
-        var box = new Border { Height = height };
+        var box = new ViewRecordBox { Height = height };
         box.Classes.Add(kind);
         box.Classes.Add("add");
-        WatchLine(box);
         var label = new StackPanel
         {
             Orientation         = Orientation.Horizontal,
@@ -962,6 +1011,51 @@ public partial class ConstructorListView : UserControl
     }
 
     public void ClearSelection() => Select([]);
+
+    // Запись, найденная поиском по данным, пока первое окно коллекции еще читается.
+    private (int Id, Action? Hidden)? _pendingShow;
+
+    /// <summary>Запись, найденная поиском по данным: выделена, как щелчком, и по центру вида. Не в
+    /// прочитанном окне — ее место в коллекции считается одним запросом по индексу в фоне, вид его
+    /// не ждет. <paramref name="hidden"/> — записи в виде нет (скрыта в «Отображении»).</summary>
+    public void ShowRecord(int id, Action? hidden = null)
+    {
+        Select([id]);
+        if (_plan is null or { Provisional: true } || _structure is not { } structure)
+        {
+            _pendingShow = (id, hidden);
+            return;
+        }
+        _pendingShow = null;
+        if (IndexOf(id) is int index)
+        {
+            Center(index);
+            return;
+        }
+        if (_repository is not { } source) return;
+        var collection = _collectionId;
+        _ = source.RankRecordsAsync(collection, [id], structure.AnyHidden, null, true).ContinueWith(t =>
+        {
+            if (!t.IsCompletedSuccessfully) return;
+            var found = t.Result.TryGetValue(id, out var at);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!ReferenceEquals(_repository, source) || collection != _collectionId) return;
+                if (found) Center(at);
+                else hidden?.Invoke();
+            });
+        });
+    }
+
+    // Запись с номером index — по середине окна; с нее же пойдут стрелки и Shift-выделение.
+    private void Center(int index)
+    {
+        _anchorIndex = _focusIndex = index;
+        ListScroll.UpdateLayout();
+        var top = index / PerLine * Pitch + TopPad;
+        ListScroll.Offset = new Vector(ListScroll.Offset.X,
+            Math.Clamp(top - Math.Max(0, (ListScroll.Viewport.Height - Pitch) / 2), 0, MaxOffset()));
+    }
 
     private void Toggle(int id)
     {

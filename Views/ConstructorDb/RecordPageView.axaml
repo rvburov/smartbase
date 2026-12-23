@@ -59,13 +59,18 @@
                 Classes="separator h"
                 VerticalAlignment="Center" />
 
+        <!-- Плашка 34 × 11 со скруглением 4 и тонкой рамкой цвета разделителя на сплошной линии;
+             точки — как у ручек панелей (синие под указателем). Фокуса клавиатуры ручка не берет. -->
         <Border Grid.Row="1"
-                x:Name="PropsResizeGrip" Classes="paneGrip onLine"
-                Background="{StaticResource BrushSecondaryBg}"
+                x:Name="PropsResizeGrip" Classes="paneGrip"
                 Width="34" Height="11"
                 Margin="0,0,0,-5"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Bottom"
+                CornerRadius="4"
+                Background="{StaticResource BrushBg}"
+                BorderBrush="{StaticResource BrushSeparator}"
+                BorderThickness="{DynamicResource BorderLine}"
                 Cursor="SizeNorthSouth"
                 PointerPressed="OnPropsGripPressed"
                 PointerMoved="OnPropsGripMoved"

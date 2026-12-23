@@ -59,6 +59,10 @@ public sealed record SearchItem
     /// <summary>Тип свойства (ключ): значок строки свойства.</summary>
     public string FieldType { get; init; } = "";
     public long Order { get; init; }
+    /// <summary>Запись — еще и событие «Календаря» (есть дата начала события).</summary>
+    public SearchCalendarMark? Calendar { get; init; }
+    /// <summary>Запись — еще и задача (есть исполнитель).</summary>
+    public SearchTaskMark? Task { get; init; }
 
     /// <summary>Ключ строки: одна и та же запись, найденная дважды, в списке одна.</summary>
     public string Key => $"{Kind}:{DbId}:{Id}";
@@ -74,6 +78,14 @@ public sealed record SearchItem
         return path;
     }
 }
+
+/// <summary>Событие календаря, которым запись видна в «Календаре»: поле начала, дата и время
+/// начала, подсказка значка — день события.</summary>
+public sealed record SearchCalendarMark(int FieldId, DateTime Start, string Text);
+
+/// <summary>Задача, которой запись видна в «Задачах»: поле-исполнитель (ключ задачи вместе с
+/// записью), подсказка значка — «фамилия, стадия».</summary>
+public sealed record SearchTaskMark(int ExecFieldId, string Text);
 
 /// <summary>Совпадение: что найдено, в каких полях и по каким словам.</summary>
 public sealed record SearchHit(SearchItem Item, IReadOnlyList<SearchField> Evidence, IReadOnlyList<string> Terms, int Score);

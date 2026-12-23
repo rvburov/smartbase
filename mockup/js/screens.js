@@ -8,9 +8,9 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const state = {
   records: clone(seedRecords), selected: 1, collection: 'Рабочие материалы', collectionView: 'Таблица',
   viewProperties: { 'Список': ['status', 'date'], 'Карточки': ['status', 'date'] },
-  preview: false, hideEmpty: false, treeOpen: {constructor:true, calendar:false, tasks:false}, expandedAll: {constructor:false,calendar:false,tasks:false}, databaseOpen: true, sort: 0, enabledCollections: {calendar:true,tasks:true},
-  calendarDate: new Date(2026, 11, 3), calendarSearch: '', calendarView: 'Месяц', calendarDiagramScale:0, calendarDiagramExpanded:false,
-  taskSearch: '', taskFilter: 'Все задачи', taskView: 'Список', taskGroupOpen: true,
+  preview: false, hideEmpty: false, treeSelection: null, treeOpen: {constructor:true, calendar:false, tasks:false}, expandedAll: {constructor:false,calendar:false,tasks:false}, databaseOpen: true, sort: 0, enabledCollections: {calendar:true,tasks:true},
+  calendarDate: new Date(2026, 11, 3), calendarView: 'Месяц', calendarDiagramScale:0, calendarDiagramExpanded:false,
+  taskFilter: 'Все задачи', taskView: 'Список', taskGroupOpen: true,
   profile: { LastNameBox: 'Иванов', FirstNameBox: 'Алексей', MiddleNameBox: 'Сергеевич', DepartmentBox: 'Проектный отдел', PositionBox: 'Ведущий специалист' },
   usersOpen: false, historyEmpty: false,
 };
@@ -28,6 +28,9 @@ const profileId = name => name === 'profile' ? 'general' : name.replace(/^profil
 const extensionId = name => name === 'extensions' ? extensions[0].id : name.replace(/^extensions-/, '');
 const calendarViews = [['schedule','Расписание','ListView.axaml'],['journal','Журнал','JournalView.axaml'],['day','День','DayView.axaml'],['week','Неделя','WeekView.axaml'],['month','Месяц','MonthView.axaml'],['year','Год','YearView.axaml'],['diagram','Диаграмма','DiagramView.axaml']];
 export const recordById = id => state.records.find(row => row.id === id);
+// «Сохранить HTML» уносит записи с правками отдельно от снимка полей (js/app.js): их значения живут здесь.
+export const recordData = () => clone(state.records);
+export function loadRecordData(rows) { if (Array.isArray(rows) && rows.length) state.records = clone(rows); }
 // Дерево конструктора: база, ее группа и коллекции. Записи макета лежат в первой коллекции.
 const databaseName = 'Демонстрационная база', groupName = 'Рабочий проект';
 const collectionNames = ['Рабочие материалы', 'Справочник материалов'];
@@ -36,14 +39,45 @@ export const liveData = () => [{ name: databaseName, groups: [{ name: groupName,
   const own = name === collectionNames[0];
   return { name, properties: own ? tableColumns : [], records: own ? state.records : [] };
 }) }] }];
-export function selectRecord(id) { if (recordById(id)) { state.selected = id; state.collection = collectionNames[0]; } }
-// Найденная коллекция выбрана в раскрытом дереве; без имени дерево только раскрывается. Ответ — экран ее вида.
+// Найденное выделено так же, как щелчком. Запись — в своей коллекции (строка таблицы, списка или
+// карточка) и на странице записи, коллекция — строкой дерева. Ответ — экран вида коллекции.
+export function selectRecord(id) { if (recordById(id)) { state.selected = id; state.collection = collectionNames[0]; state.treeSelection = null; } }
 export function selectCollection(name) {
   state.databaseOpen = true;
   state.treeOpen.constructor = true;
+  state.treeSelection = null;
   if (name) state.collection = name;
   return 'screen/' + viewScreen(state.collectionView);
 }
+// Группа раскрыта и выделена строкой дерева, как узел, выбранный щелчком с Ctrl: открытая коллекция
+// остается открытой. Обычный щелчок по дереву возвращает выделение к открытой коллекции.
+export function selectGroup(name) {
+  selectCollection(null);
+  state.treeSelection = { type: 'group', name };
+  return 'screen/' + viewScreen(state.collectionView);
+}
+// Общий поиск открывает найденную запись там, где пользователь: событие — в календаре на его дате (вид
+// календаря прежний), задачу — в списке задач. Ответ: { route } — куда перейти; { hidden } — запись
+// там скрыта выключенной коллекцией или отбором задач: она откроется в конструкторе, а отбор не
+// меняется; null — запись не событие или не задача. Своих полей поиска у календаря и задач нет: ищет
+// общий поиск на полосе заголовка.
+export function showInCalendar(id, here = '') {
+  const row = recordById(id), date = row && recordDate(row);
+  if (!date) return null;
+  if (!state.enabledCollections.calendar) return { hidden: 'В календаре коллекция записи выключена: запись открыта в конструкторе.' };
+  state.calendarDate = date;
+  const view = calendarViews.find(item => item[1] === state.calendarView)?.[0] || 'month';
+  return { route: here.startsWith('screen/calendar') ? here : view === 'month' ? 'screen/calendar' : 'screen/calendar-' + view, date };
+}
+export function showInTasks(id) {
+  const row = recordById(id);
+  if (!row || !String(row.executor || '').trim()) return null;
+  if (!state.enabledCollections.tasks) return { hidden: 'В задачах коллекция записи выключена: запись открыта в конструкторе.' };
+  if (!visibleTasks().includes(row)) return { hidden: `Задача скрыта отбором «${state.taskFilter}»: запись открыта в конструкторе, отбор не изменен.` };
+  state.taskGroupOpen = true;
+  return { route: 'screen/tasks' };
+}
+const treeSelected = (type, name) => state.treeSelection ? state.treeSelection.type === type && state.treeSelection.name === name : type === 'collection' && state.collection === name;
 const selectedRecord = () => state.records.find(row => row.id === state.selected) || state.records[0];
 
 export const screenCatalog = [
@@ -71,14 +105,14 @@ export function renderSidebar(name) {
     <div class="sb-tree-toolbar">${smallButton('IconPlus', 'Создать', 'data-dialog="create-item"')}${smallButton(state.expandedAll[treeKey] ? 'IconCollapseAll' : 'IconExpandAll', state.expandedAll[treeKey] ? 'Свернуть все' : 'Развернуть все', act('tree-expand'))}${smallButton(state.sort === 2 ? 'IconSortDesc' : 'IconSortAsc', ['Сортировка по имени', 'А → Я', 'Я → А'][state.sort], act('tree-sort'))}${constructor ? '' : smallButton('IconSquareCheck', 'Выбрать все коллекции', act('tree-check'))}${smallButton('IconDownload', 'Импорт/Экспорт', 'data-dialog="import-standard"')}</div>
     <div class="sb-tree-scroll"><div class="sb-tree-items">
       <button class="sb-tree-row sb-tree-db" ${act('database-expand')} aria-expanded="${state.databaseOpen}"><span class="sb-tree-chevron">${icon(state.databaseOpen ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconDatabase')}<span>${esc(databaseName)}</span></button>
-      ${state.databaseOpen ? `<button class="sb-tree-row sb-tree-group" ${act('group-expand', `data-name="${esc(groupName)}"`)} aria-expanded="${expanded}"><span class="sb-tree-chevron">${icon(expanded ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconFolder')}<span>${esc(groupName)}</span></button><div class="sb-tree-collections" ${expanded ? '' : 'hidden'}>${collectionRows(constructor)}</div>` : ''}
+      ${state.databaseOpen ? `<button class="sb-tree-row sb-tree-group ${constructor && treeSelected('group', groupName) ? 'sb-selected' : ''}" ${act('group-expand', `data-name="${esc(groupName)}"`)} aria-expanded="${expanded}"><span class="sb-tree-chevron">${icon(expanded ? 'IconChevronDown' : 'IconChevronRight', 16)}</span>${icon('IconFolder')}<span>${esc(groupName)}</span></button><div class="sb-tree-collections" ${expanded ? '' : 'hidden'}>${collectionRows(constructor)}</div>` : ''}
     </div></div>
   </div>`;
 }
 function collectionRows(constructor) {
   const names = [...collectionNames];
   if (state.sort === 2) names.reverse();
-  return names.map(name => `<button class="sb-tree-row sb-tree-collection ${constructor && state.collection === name ? 'sb-selected' : ''}" ${act('collection', `data-name="${esc(name)}"`)}>${icon('IconCollection')}<span>${esc(name)}</span></button>`).join('');
+  return names.map(name => `<button class="sb-tree-row sb-tree-collection ${constructor && treeSelected('collection', name) ? 'sb-selected' : ''}" ${act('collection', `data-name="${esc(name)}"`)}>${icon('IconCollection')}<span>${esc(name)}</span></button>`).join('');
 }
 function listSidebar(title, items, active, prefix, path) {
   return `<div class="sb-list-sidebar" ${source('Controls/Components/Sidebar/SidebarList.axaml')}><header class="sb-sidebar-title">${esc(title)}</header><nav class="sb-sidebar-options" aria-label="${esc(title)}" ${source(path)}>${items.map(([id, title, key], index) => `<button type="button" class="sb-sidebar-option ${id === active ? 'sb-selected' : ''}" data-view="${prefix === 'extensions' ? (index ? `${prefix}-${id}` : prefix) : id === 'general' ? prefix : `${prefix}-${id}`}" ${id === active ? 'aria-current="page"' : ''}>${icon(key)}<span>${esc(title)}</span></button>`).join('')}</nav></div>`;
@@ -122,7 +156,7 @@ const viewScreen = view => collectionViews.find(item => item[1] === view)?.[0] |
 // в строке списка», «Размер карточки»), плотность и чередование строк, описание под названием,
 // пустые значения на карточке, подписи свойств.
 const defaultViewProperties = ['status', 'date'];
-const listDensity = { 'Компактная': 30, 'Стандартная': 38, 'Просторная': 48 };
+const listDensity = { 'Компактная': 28, 'Стандартная': 36, 'Просторная': 44 };
 const cardSizes = {
   'Маленькая': { width: 180, titleLines: 1, limit: 2, descriptionLines: 1 },
   'Средняя': { width: 220, titleLines: 2, limit: 3, descriptionLines: 1 },
@@ -162,13 +196,13 @@ function viewValue(row, key, empty = '') {
 function renderList() {
   const shown = shownProperties(), under = descriptionUnder();
   // Высота строки одна на все: плотность из настроек, описание под названием добавляет 14.
-  const height = (listDensity[settingValue('ConstructorListDensityCombo')] || 38) + (under ? 14 : 0);
+  const height = (listDensity[settingValue('ConstructorListDensityCombo')] || 28) + (under ? 14 : 0);
   // Подпись-название расширяет столбец примерно на свою длину; у пользователей она уже учтена.
   const width = ([key, title]) => listWidths[key] + (labelled() && key !== 'executor' && key !== 'assigner' ? title.length * 7 + 12 : 0);
   // Узкая панель (открыта страница записи) сначала сжимает название до 140, затем свойства до 64.
   const columns = ['minmax(140px,1fr)', ...shown.map(item => `minmax(64px,${width(item)}px)`)].join(' ');
   const heading = row => under ? `<span class="sb-list-heading"><span class="sb-list-title">${esc(row.title)}</span><span class="sb-list-description">${esc(plainText(row.description))}</span></span>` : `<span class="sb-list-title">${esc(row.title)}</span>`;
-  return `<div class="sb-constructor-list ${settingValue('ConstructorListStripesToggle') ? 'sb-list-stripes' : ''}" style="--list-columns:${columns};--list-row:${height}px" ${source('Views/ConstructorDb/ConstructorListView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-list-row ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}>${heading(row)}${shown.map(([key]) => `<span class="sb-view-cell" data-view-property="${key}">${viewValue(row, key)}</span>`).join('')}</button>`).join('')}<button type="button" class="sb-constructor-list-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
+  return `<div class="sb-constructor-list ${settingValue('ConstructorListStripesToggle') ? 'sb-list-stripes' : ''}" style="--list-columns:${columns};--list-row:${height}px" ${source('Views/ConstructorDb/ConstructorListView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-list-row ${state.selected === row.id ? 'sb-current-record' : ''}" data-record-id="${row.id}" ${act('open-record', `data-id="${row.id}"`)}>${heading(row)}${shown.map(([key]) => `<span class="sb-view-cell" data-view-property="${key}">${viewValue(row, key)}</span>`).join('')}</button>`).join('')}<button type="button" class="sb-constructor-list-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
 }
 // Высота карточки одна на все и известна заранее — по размеру и отмеченным свойствам: рамка и поля 26,
 // строка названия 18, перед свойствами отступ 10, свойство — строка 22 через 6, описание в N строк —
@@ -179,7 +213,7 @@ function renderCards() {
   const empty = settingValue('ConstructorCardEmptyCombo') === 'Показывать прочерк' ? '—' : '';
   const properties = row => keys.map(key => { const value = viewValue(row, key, empty); return value ? `<span class="sb-view-cell" data-view-property="${key}">${value}</span>` : ''; }).join('');
   const style = `--card-height:${cardHeight(size, keys)}px;--card-width:${size.width}px;--card-title-lines:${size.titleLines};--card-description-lines:${size.descriptionLines}`;
-  return `<div class="sb-constructor-cards" style="${style}" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
+  return `<div class="sb-constructor-cards" style="${style}" ${source('Views/ConstructorDb/ConstructorControllerView.axaml')}>${state.records.map(row => `<button type="button" class="sb-constructor-card ${state.selected === row.id ? 'sb-current-record' : ''}" data-record-id="${row.id}" ${act('open-record', `data-id="${row.id}"`)}><span class="sb-card-title">${esc(row.title)}</span><span class="sb-card-properties">${properties(row)}</span></button>`).join('')}<button type="button" class="sb-constructor-card-add" ${act('add-record')}>${icon('IconPlus', 16)}<span>Новая запись</span></button></div>`;
 }
 // Кнопка в навбаре списка и карточек: какие свойства показывать. Правка видна сразу.
 function renderPropertyPicker() {
@@ -212,7 +246,7 @@ const weekDays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 function monday(date) { const result = new Date(date); result.setDate(result.getDate() - (result.getDay() + 6) % 7); return result; }
 function sameDay(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
 function recordDate(row) {const match=/^(\d{1,2})\.(\d{1,2})\.(\d{4})/.exec(row.date||'');return match?new Date(Number(match[3]),Number(match[2])-1,Number(match[1])):null;}
-function calendarEvents(date) { return state.enabledCollections.calendar ? state.records.filter(row => recordDate(row) && sameDay(date,recordDate(row)) && row.title.toLowerCase().includes(state.calendarSearch.toLowerCase())) : []; }
+function calendarEvents(date) { return state.enabledCollections.calendar ? state.records.filter(row => recordDate(row) && sameDay(date,recordDate(row))) : []; }
 function calendarTitle(view) {
   if (view === 'Журнал') return 'Все записи';
   if (view === 'День' || view === 'Расписание') return state.calendarDate.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long',year:'numeric'}).replace(/ г\.$/,'');
@@ -228,7 +262,7 @@ function calendarTitle(view) {
 function calendarBar(row, extra = '') { return `<button type="button" class="sb-calendar-event ${extra}" data-calendar-open="${row.id}" data-calendar-select="${row.id}" data-record-id="${row.id}" title="${esc(row.title)}">${row.time ? `<span class="sb-event-time">${row.time} </span>` : ''}<strong>${esc(row.title)}</strong></button>`; }
 function renderCalendar(view) {
   state.calendarView = view;
-  return `<section class="sb-screen sb-calendar-screen" ${source('Views/ConstructorDb/Calendar/CalendarControllerView.axaml')}><header class="sb-screen-navbar sb-calendar-navbar" ${source('Controls/Components/Navbar/NavbarCalendar.axaml')}><div class="sb-calendar-nav">${smallButton('IconPlus', 'Новая запись', 'data-dialog="calendar-record"')}${textButton('Сегодня', act('calendar-today'), 'sb-today-button')}${smallButton('IconArrowLeft', 'Предыдущий период', act('calendar-prev'))}${smallButton('IconArrowRight', 'Следующий период', act('calendar-next'))}</div>${heading(calendarTitle(view), view === 'Расписание' ? `style="color:${sameDay(state.calendarDate,new Date(2026,11,3))?'var(--accent)':state.calendarDate<new Date(2026,11,3)?'var(--muted)':'var(--text)'}"` : '')}<div class="sb-navbar-actions">${search('Поиск в календаре', state.calendarSearch, 'data-sb-calendar-search')}${select('Вид календаря', ['Расписание', 'Журнал', 'День', 'Неделя', 'Месяц', 'Год', 'Диаграмма'], view, 'data-sb-calendar-view', 140)}</div></header>${view === 'Неделя' ? renderWeek() : view === 'Месяц' ? renderMonth() : `<div class="sb-calendar-extra-host" data-calendar-view="${calendarViews.find(item=>item[1]===view)?.[0]}">${renderCalendarExtra(view,{...state,records:state.enabledCollections.calendar?state.records:[]},{esc,icon,calendarEvents,calendarBar})}</div>`}</section>`;
+  return `<section class="sb-screen sb-calendar-screen" ${source('Views/ConstructorDb/Calendar/CalendarControllerView.axaml')}><header class="sb-screen-navbar sb-calendar-navbar" ${source('Controls/Components/Navbar/NavbarCalendar.axaml')}><div class="sb-calendar-nav">${smallButton('IconPlus', 'Новая запись', 'data-dialog="calendar-record"')}${textButton('Сегодня', act('calendar-today'), 'sb-today-button')}${smallButton('IconArrowLeft', 'Предыдущий период', act('calendar-prev'))}${smallButton('IconArrowRight', 'Следующий период', act('calendar-next'))}</div>${heading(calendarTitle(view), view === 'Расписание' ? `style="color:${sameDay(state.calendarDate,new Date(2026,11,3))?'var(--accent)':state.calendarDate<new Date(2026,11,3)?'var(--muted)':'var(--text)'}"` : '')}<div class="sb-navbar-actions">${select('Вид календаря', ['Расписание', 'Журнал', 'День', 'Неделя', 'Месяц', 'Год', 'Диаграмма'], view, 'data-sb-calendar-view', 140)}</div></header>${view === 'Неделя' ? renderWeek() : view === 'Месяц' ? renderMonth() : `<div class="sb-calendar-extra-host" data-calendar-view="${calendarViews.find(item=>item[1]===view)?.[0]}">${renderCalendarExtra(view,{...state,records:state.enabledCollections.calendar?state.records:[]},{esc,icon,calendarEvents,calendarBar})}</div>`}</section>`;
 }
 function renderMonth() {
   const first = new Date(state.calendarDate.getFullYear(), state.calendarDate.getMonth(), 1), start = monday(first), today = new Date(2026, 11, 3);
@@ -243,7 +277,7 @@ function renderWeek() {
 const taskFilters = ['Все задачи', 'Сегодня', 'Мне назначено', 'Без срока', 'Просрочено', 'Запланировано', 'В работе', 'Выполнено'];
 function visibleTasks() { return state.enabledCollections.tasks ? state.records.filter(row => {
   const date=recordDate(row), today=new Date(2026,11,3);
-  return row.title.toLowerCase().includes(state.taskSearch.toLowerCase()) && (state.taskFilter === 'Все задачи' || state.taskFilter === 'Мне назначено' || state.taskFilter === 'Сегодня' && date && sameDay(date,today) || state.taskFilter === 'Без срока' && !date || state.taskFilter === 'Просрочено' && date && date<today && row.status !== 'Выполнено' || row.status === state.taskFilter);
+  return (state.taskFilter === 'Все задачи' || state.taskFilter === 'Мне назначено' || state.taskFilter === 'Сегодня' && date && sameDay(date,today) || state.taskFilter === 'Без срока' && !date || state.taskFilter === 'Просрочено' && date && date<today && row.status !== 'Выполнено' || row.status === state.taskFilter);
 }).sort((a,b)=>(recordDate(a)?.getTime()??Number.MAX_SAFE_INTEGER)-(recordDate(b)?.getTime()??Number.MAX_SAFE_INTEGER)) : []; }
 function dueLabel(row) { const date=recordDate(row); return date ? `${date.getDate()} ${['янв','фев','мар','апр','мая','июн','июл','авг','сен','окт','ноя','дек'][date.getMonth()]}${row.time ? `, ${row.time}` : ''}` : 'без даты'; }
 function taskRemaining(row) { const date=recordDate(row);if(!date||row.status==='Выполнено')return '';const days=Math.round((date-new Date(2026,11,3))/86400000);return days<0?`Просрочено на ${-days} дн.`:days===0?'Сегодня':`Осталось ${days} дн.`; }
@@ -254,7 +288,7 @@ function taskCard(row) {
 function renderTasks() {
   const rows = visibleTasks(), done = rows.filter(row => row.status === 'Выполнено').length;
   const filter = `<span class="sb-task-filter"><span class="sb-task-filter-icon">${icon('IconSquareCheck')}</span><select class="sb-screen-select" aria-label="Фильтр задач" data-sb-task-filter>${taskFilters.map(item => `<option ${item === state.taskFilter ? 'selected' : ''}>${item}</option>`).join('')}</select><span class="sb-task-filter-count">${rows.length}</span>${comboGlyph()}</span>`;
-  return `<section class="sb-screen sb-tasks-screen" ${source('Views/Tasks/TasksControllerView.axaml')}>${navbar('Задачи', search('Поиск задач', state.taskSearch, 'data-sb-task-search') + filter + select('Вид задач', ['Список'], state.taskView, 'data-sb-task-view', 140), source('Controls/Components/Navbar/NavbarTasks.axaml'))}<div class="sb-tasks-body" ${source('Views/Tasks/TaskListView.axaml')}><form class="sb-task-quick" data-sb-task-quick><input class="sb-quick-title" name="title" aria-label="Название новой задачи" placeholder="Новая задача — название и Enter" autocomplete="off"><div class="sb-quick-controls"><label><span>Срок</span><span class="sb-quick-field sb-quick-date"><input name="date" aria-label="Срок новой задачи" placeholder="дд.мм.гггг" inputmode="numeric"><button type="button" aria-label="Выбрать дату задачи" ${act('quick-date')}>${icon('IconCalendarDate',16)}</button></span><span class="sb-quick-field sb-quick-time"><input name="time" value="18:00" aria-label="Время новой задачи" inputmode="numeric"><span>${icon('IconClock',16)}</span></span></label><label><span>Исполнитель</span>${select('Исполнитель новой задачи', ['Иванов Алексей Сергеевич', 'Петрова Мария Андреевна'], 'Иванов Алексей Сергеевич', 'name="executor"', 150)}</label><label><span>Коллекция</span>${select('Коллекция новой задачи', ['Рабочие материалы', 'Справочник материалов'], 'Рабочие материалы', 'name="collection"', 150)}</label><button class="sb-quick-add" type="submit">Добавить</button></div></form><div class="sb-task-list-scroll"><header class="sb-task-group-heading" ${rows.length ? '' : 'hidden'}><button ${act('task-group')} aria-expanded="${state.taskGroupOpen}">${icon(state.taskGroupOpen ? 'IconChevronDown' : 'IconChevronRight', 16)}<span>Рабочие материалы</span></button><div class="sb-task-progress"><span><i style="width:${rows.length ? done / rows.length * 100 : 0}%"></i></span><small>${done} из ${rows.length}</small></div></header><div class="sb-task-cards" ${state.taskGroupOpen ? '' : 'hidden'}>${rows.map(taskCard).join('')}</div>${rows.length ? '' : `<div class="sb-tasks-empty">${state.taskSearch.trim()?'Ничего не найдено':state.taskFilter!=='Все задачи'?'Нет задач: '+esc(state.taskFilter.toLowerCase()):!state.enabledCollections.tasks?'Отметьте коллекции в боковой панели':'Нет задач'}</div>`}</div></div></section>`;
+  return `<section class="sb-screen sb-tasks-screen" ${source('Views/Tasks/TasksControllerView.axaml')}>${navbar('Задачи', filter + select('Вид задач', ['Список'], state.taskView, 'data-sb-task-view', 140), source('Controls/Components/Navbar/NavbarTasks.axaml'))}<div class="sb-tasks-body" ${source('Views/Tasks/TaskListView.axaml')}><form class="sb-task-quick" data-sb-task-quick><input class="sb-quick-title" name="title" aria-label="Название новой задачи" placeholder="Новая задача — название и Enter" autocomplete="off"><div class="sb-quick-controls"><label><span>Срок</span><span class="sb-quick-field sb-quick-date"><input name="date" aria-label="Срок новой задачи" placeholder="дд.мм.гггг" inputmode="numeric"><button type="button" aria-label="Выбрать дату задачи" ${act('quick-date')}>${icon('IconCalendarDate',16)}</button></span><span class="sb-quick-field sb-quick-time"><input name="time" value="18:00" aria-label="Время новой задачи" inputmode="numeric"><span>${icon('IconClock',16)}</span></span></label><label><span>Исполнитель</span>${select('Исполнитель новой задачи', ['Иванов Алексей Сергеевич', 'Петрова Мария Андреевна'], 'Иванов Алексей Сергеевич', 'name="executor"', 150)}</label><label><span>Коллекция</span>${select('Коллекция новой задачи', ['Рабочие материалы', 'Справочник материалов'], 'Рабочие материалы', 'name="collection"', 150)}</label><button class="sb-quick-add" type="submit">Добавить</button></div></form><div class="sb-task-list-scroll"><header class="sb-task-group-heading" ${rows.length ? '' : 'hidden'}><button ${act('task-group')} aria-expanded="${state.taskGroupOpen}">${icon(state.taskGroupOpen ? 'IconChevronDown' : 'IconChevronRight', 16)}<span>Рабочие материалы</span></button><div class="sb-task-progress"><span><i style="width:${rows.length ? done / rows.length * 100 : 0}%"></i></span><small>${done} из ${rows.length}</small></div></header><div class="sb-task-cards" ${state.taskGroupOpen ? '' : 'hidden'}>${rows.map(taskCard).join('')}</div>${rows.length ? '' : `<div class="sb-tasks-empty">${state.taskFilter!=='Все задачи'?'Нет задач: '+esc(state.taskFilter.toLowerCase()):!state.enabledCollections.tasks?'Отметьте коллекции в боковой панели':'Нет задач'}</div>`}</div></div></section>`;
 }
 
 // Общие данные, администрирование, опись секретов и история — четыре живых раздела ProfileView.
@@ -325,7 +359,7 @@ function markdown(text) {
 export function bindScreen(root, name) {
   const stage = root.closest?.('.sb-stage') || root;
   const main = root.matches?.('.sb-main') ? root : root.querySelector('.sb-main') || root;
-  const repaint = () => { const focus = main.querySelector(':focus'), position = focus?.selectionStart, hook = focus?.hasAttribute('data-sb-task-search') ? '[data-sb-task-search]' : focus?.hasAttribute('data-sb-calendar-search') ? '[data-sb-calendar-search]' : null; main.innerHTML = renderScreen(name); initialize(); if (hook) { const input = main.querySelector(hook); input?.focus(); if (typeof position === 'number') input?.setSelectionRange(position, position); } };
+  const repaint = () => { main.innerHTML = renderScreen(name); initialize(); };
   const repaintSidebar = () => { const sidebar = stage.querySelector('.sb-sidebar'); if (sidebar) sidebar.innerHTML = renderSidebar(name); };
   const requestView = view => { const button = document.createElement('button'); button.hidden = true; button.dataset.view = view; main.append(button); button.click(); button.remove(); };
   // Окно свойств списка и карточек: перерисовывается только тело коллекции, чтобы окно и фокус остались на месте.
@@ -361,14 +395,15 @@ export function bindScreen(root, name) {
     else if (action === 'column') { status(stage, `Выбрано свойство «${tableColumns.find(item => item[0] === control.dataset.column)?.[1]}». Ячейки редактируются двойным щелчком.`); }
     else if (action === 'tree-expand' || action === 'group-expand') {
       const key = name.startsWith('constructor') ? 'constructor' : name.startsWith('calendar') ? 'calendar' : 'tasks';
+      state.treeSelection = null;
       if (action === 'tree-expand') { state.expandedAll[key] = !state.expandedAll[key]; state.treeOpen[key] = state.expandedAll[key]; }
       else state.treeOpen[key] = !state.treeOpen[key];
       repaintSidebar();
     }
-    else if (action === 'database-expand') { state.databaseOpen = !state.databaseOpen; repaintSidebar(); }
+    else if (action === 'database-expand') { state.databaseOpen = !state.databaseOpen; state.treeSelection = null; repaintSidebar(); }
     else if (action === 'tree-sort') { state.sort = (state.sort + 1) % 3; const container = stage.querySelector('.sb-tree-collections'); if (container) container.innerHTML = collectionRows(name.startsWith('constructor')); control.innerHTML = icon(state.sort === 2 ? 'IconSortDesc' : 'IconSortAsc'); control.title = ['Сортировка по имени', 'А → Я', 'Я → А'][state.sort]; }
     else if (action === 'tree-check') { const key = name.startsWith('calendar') ? 'calendar' : 'tasks'; state.enabledCollections[key] = !state.enabledCollections[key]; repaint(); status(stage, state.enabledCollections[key] ? 'Показаны все коллекции.' : 'Коллекции скрыты.'); }
-    else if (action === 'collection') { state.collection = control.dataset.name; stage.querySelectorAll('.sb-tree-collection').forEach(row => row.classList.toggle('sb-selected', row === control)); if (name.startsWith('constructor')) repaint(); else { const key = name.startsWith('calendar') ? 'calendar' : 'tasks'; state.enabledCollections[key] = !state.enabledCollections[key]; repaint(); } }
+    else if (action === 'collection') { state.collection = control.dataset.name; state.treeSelection = null; stage.querySelectorAll('.sb-tree-group').forEach(row => row.classList.remove('sb-selected')); stage.querySelectorAll('.sb-tree-collection').forEach(row => row.classList.toggle('sb-selected', row === control)); if (name.startsWith('constructor')) repaint(); else { const key = name.startsWith('calendar') ? 'calendar' : 'tasks'; state.enabledCollections[key] = !state.enabledCollections[key]; repaint(); } }
     else if (action === 'calendar-today' || action === 'calendar-prev' || action === 'calendar-next') {
       const direction = action === 'calendar-prev' ? -1 : 1;
       if (action === 'calendar-today') state.calendarDate = new Date(2026, 11, 3);
@@ -393,8 +428,6 @@ export function bindScreen(root, name) {
   const input = event => {
     const target = event.target;
     if (target.matches('[data-sb-title]')) { if (target.dataset.sbTitle === 'collection') state.collection = target.textContent; else { selectedRecord().title = target.textContent; const title = main.querySelector('[data-record-field="title"]'); if(title)title.value = target.textContent; } }
-    else if (target.matches('[data-sb-task-search]')) { state.taskSearch = target.value; repaint(); }
-    else if (target.matches('[data-sb-calendar-search]')) { state.calendarSearch = target.value; repaint(); }
     else if (target.matches('[data-profile-field]')) { state.profile[target.dataset.profileField] = target.value; const display = main.querySelector('[data-profile-display-name]'); if (display) display.textContent = profileName(); }
     else if (target.matches('[data-year-day-search]')) {const query=target.value.toLocaleLowerCase('ru'); target.closest('.sb-extra-year-popup').querySelectorAll('[data-year-event-title]').forEach(item=>{item.hidden=!item.dataset.yearEventTitle.toLocaleLowerCase('ru').includes(query);});}
     else if (target.matches('[data-record-field]')) { selectedRecord()[target.dataset.recordField] = target.value; }
@@ -450,7 +483,7 @@ function renderCalendarExtra(view, state, helpers) {
   const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
   const equal=(a,b)=>iso(a)===iso(b);
   const dateOf=row=>{if(row.date){const p=row.date.split('.').map(Number);return new Date(p[2],p[1]-1,p[0]);}return new Date(2026,11,row.day);};
-  const records=(state.records||[]).filter(row=>row.title.toLocaleLowerCase('ru').includes((state.calendarSearch||'').toLocaleLowerCase('ru')));
+  const records=state.records||[];
   const ordered=list=>[...list].sort((a,b)=>(a.allDay?-1:b.allDay?1:0)||(a.time||'').localeCompare(b.time||'')||a.title.localeCompare(b.title,'ru'));
   const endTime=row=>row.endTime||`${String((Number((row.time||'00:00').split(':')[0])+1)%24).padStart(2,'0')}:${(row.time||'00:00').split(':')[1]}`;
   const timeText=row=>row.allDay?'Весь день':`${row.time} – ${endTime(row)}`;

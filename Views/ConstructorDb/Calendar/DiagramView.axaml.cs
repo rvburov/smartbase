@@ -125,7 +125,6 @@ public partial class DiagramView : UserControl
     // Отмеченные коллекции всех допущенных БД (порядок сайдбара) — каркас групп:
     // коллекция видна строкой даже без событий в показанном периоде.
     private IReadOnlyList<(int DbId, DbCollection Col)>? _collections;
-    private bool _hideEmptyGroups;   // при активном поиске пустые группы — шум
 
     // Точные агрегаты окна по коллекциям (фаза 2 контроллера): чтение окна обрезано
     // cap'ом на коллекцию, поэтому счетчик, «+N еще» и охват суммарного бара берутся
@@ -365,7 +364,6 @@ public partial class DiagramView : UserControl
     public void Refresh(IEnumerable<CalendarRecord> events, DateTime currentDate,
                         bool scrollToNow = false,
                         IReadOnlyList<(int DbId, DbCollection Col)>? collections = null,
-                        bool hideEmptyGroups = false,
                         IReadOnlyDictionary<(int DbId, int ColId), DiagramGroupStat>? stats = null,
                         IReadOnlyCollection<CalendarRecord>? select = null)
     {
@@ -382,7 +380,6 @@ public partial class DiagramView : UserControl
         _rangeStart      = rs;
         _rangeDays       = (int)(re - rs).TotalDays;
         _collections     = collections;
-        _hideEmptyGroups = hideEmptyGroups;
         _stats           = stats;
 
         BuildGroups();
@@ -435,9 +432,6 @@ public partial class DiagramView : UserControl
             g.Records.Add(e);
         }
 
-        if (_hideEmptyGroups)
-            groups = groups.Where(g => g.Records.Count > 0).ToList();
-
         foreach (var g in groups)
         {
             g.Records = g.Records
@@ -445,14 +439,13 @@ public partial class DiagramView : UserControl
                 .ThenBy(e => e.Title, StringComparer.OrdinalIgnoreCase)
                 .ToList();
             // Точные агрегаты (чтение окна обрезано cap'ом на коллекцию); до их прихода
-            // и при поиске — от доставленного. Агрегаты не могут знать меньше доставленного.
+            // — от доставленного. Агрегаты не могут знать меньше доставленного.
             g.Stat  = _stats?.GetValueOrDefault((g.DbId, g.ColId));
             g.Total = Math.Max(g.Stat?.Count ?? 0, g.Records.Count);
             // Свернуто по умолчанию: диаграмма открывается списком коллекций с суммарными
             // барами, записи разворачивает сам пользователь (в словаре — только то, что он
-            // менял руками). При активном поиске группы раскрыты: иначе найденного не видно.
-            g.Collapsed = !_hideEmptyGroups
-                          && (!_collapsed.TryGetValue((g.DbId, g.ColId), out var c) || c);
+            // менял руками).
+            g.Collapsed = !_collapsed.TryGetValue((g.DbId, g.ColId), out var c) || c;
         }
 
         _groups = groups;

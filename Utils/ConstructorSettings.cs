@@ -29,7 +29,8 @@ public static class ConstructorSettings
     /// <summary>Цвет новой коллекции, «#RRGGBB».</summary>
     public static string NewCollectionColor { get; private set; } = AppSettings.ConstructorNewCollectionColorDefault;
 
-    /// <summary>Высота строки таблицы в логических пикселях (28/36/44).</summary>
+    /// <summary>Высота строки таблицы в логических пикселях (28/36/44, стандарт 28). Ей же следуют
+    /// карточки свойств страницы записи (<see cref="SmartBase.Controls.DrawnGrid.PropertySurface.Density"/>).</summary>
     public static int RowHeight { get; private set; } = AppSettings.ConstructorRowHeightDefault;
 
     /// <summary>Стандартная ширина столбца: минимум авто-режима и ширина колонки без ручной.</summary>

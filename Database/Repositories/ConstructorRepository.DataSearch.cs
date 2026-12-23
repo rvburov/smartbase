@@ -37,7 +37,7 @@ public partial class ConstructorRepository
         var collections = ctx.DbCollections.AsNoTracking().OrderBy(c => c.Position).ThenBy(c => c.Id)
             .Select(c => new { c.Id, c.Name, c.GroupId }).ToList();
         var fields = ctx.DbFields.AsNoTracking().OrderBy(f => f.Position).ThenBy(f => f.Id)
-            .Select(f => new { f.Id, f.CollectionId, f.Name, f.FieldType, f.ConfigJson, f.IsDescription }).ToList();
+            .Select(f => new { f.Id, f.CollectionId, f.Name, f.FieldType, f.ConfigJson, f.IsDescription, f.IsCalStart, f.IsTaskExec, f.IsTaskStatus }).ToList();
         ct.ThrowIfCancellationRequested();
         var users = fields.Any(f => f.FieldType == "user")
             ? ctx.DbUsers.AsNoTracking().Where(u => u.IsApproved).OrderBy(u => u.DisplayName).Select(u => u.DisplayName).ToList()
@@ -51,7 +51,8 @@ public partial class ConstructorRepository
                 Permissions?.Can(PermAction.ViewCollection, c.Id) ?? true,
                 byCollection[c.Id].Select(f => new SearchFieldSource(
                     f.Id, f.Name, f.FieldType, f.ConfigJson ?? "{}", f.IsDescription,
-                    FieldTypeInfo.IsOptionList(f.FieldType) ? ReadOptions(f.ConfigJson) : [])).ToList())).ToList(),
+                    FieldTypeInfo.IsOptionList(f.FieldType) ? ReadOptions(f.ConfigJson) : [],
+                    f.IsCalStart && f.FieldType == "date", f.IsTaskExec && f.FieldType == "user", f.IsTaskStatus)).ToList())).ToList(),
             users);
     }
 
