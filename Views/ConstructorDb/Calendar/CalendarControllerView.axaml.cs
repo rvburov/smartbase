@@ -356,6 +356,7 @@ public partial class CalendarControllerView : UserControl
 
     private void SetDatabaseList(IReadOnlyList<DatabaseManager> databases)
     {
+        ForgetCalendarDates();
         _dbs.Clear();
         foreach (var d in databases) _dbs.Add((d.DbId, d.Name, d.Constructor));
     }
@@ -546,13 +547,29 @@ public partial class CalendarControllerView : UserControl
     // включенным показом. Считаем по ФЛАГАМ, а не по числу событий в окне: пустой март у
     // размеченной коллекции — это просто пустой март, и подсказка там была бы неправдой.
     // Галочки коллекций в сайдбаре тоже не смотрим — снятая галочка это осознанный фильтр.
-    // Запрос дешевый (db_fields — десятки строк) и идет перед чтением окна событий, которое
-    // на порядки тяжелее.
+    // Запрос дешевый (db_fields — десятки строк), но идет на потоке окна и по каждой базе, а у
+    // сетевой базы каждый запрос заново открывает файл. Поэтому ответ помнится до правки
+    // структуры (ForgetCalendarDates — главное окно: свой коммит сразу, чужая правка через
+    // копилку) или смены набора баз, а не спрашивается на каждом обновлении: чужая правка
+    // записи обновляет календарь, но полей-дат не меняет. 0 — не знаем, 1 — есть, 2 — нет.
+    private int _calendarDates;
+
+    /// <summary>Поля-даты могли смениться (правка структуры в какой-либо базе): подсказку
+    /// «в календаре нечего показывать» пересчитать при следующем обновлении. Можно звать с
+    /// потока записи — изнутри коммита.</summary>
+    public void ForgetCalendarDates() => Volatile.Write(ref _calendarDates, 0);
+
     private void UpdateNoCalendarDatesHint()
     {
-        var any = false;
-        foreach (var d in _dbs)
-            if (d.Repo.HasAnyCalendarDateField()) { any = true; break; }
+        var known = Volatile.Read(ref _calendarDates);
+        var any = known == 1;
+        if (known == 0)
+        {
+            foreach (var d in _dbs)
+                if (d.Repo.HasAnyCalendarDateField()) { any = true; break; }
+            // Правка структуры, пришедшая во время опроса, оставляет «не знаем».
+            Interlocked.CompareExchange(ref _calendarDates, any ? 1 : 2, 0);
+        }
 
         NoCalendarDatesHint.IsVisible = !any && _dbs.Count > 0;
     }

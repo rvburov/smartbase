@@ -1817,20 +1817,25 @@ async Task SidebarOps()
     Check("недоступная база убрана");
 
     // Чужая правка структуры (сосед по общей базе завел коллекцию) перестраивает деревья ВСЕХ
-    // панелей баз. Библиотека раньше ее не получала и ждала перезахода в раздел.
+    // панелей баз, но перечитывает в них только изменившуюся базу: остальные строятся из
+    // снимков (нагрузка на процессор при многих сетевых базах, 23.12.2026).
     var trees = new[] { "ConstructorSidebar", "CalendarSidebar", "TasksSidebar" }
         .Select(n => (Name: n, Tree: (SmartBase.Controls.Components.SidebarTree)main!.FindControl<Control>(n)!))
         .ToList();
-    var stamps = trees.ToDictionary(t => t.Name, t => t.Tree.DataStamp);
-    Call(main, "OnRemoteChanges", back,
-         new List<SmartBase.Database.ChangePoller.RemoteChange> { new("insert", "collection", "Стенд: чужая") });
+    var others = workspace.Mounted.Where(m => m.DbId != back).Select(m => m.DbId).ToList();
+    var stamps = trees.ToDictionary(t => t.Name, t => (Back: t.Tree.ReadStampOf(back),
+        Others: others.ToDictionary(id => id, id => t.Tree.ReadStampOf(id))));
+    Call(main, "OnRemoteChanges", workspace.Get(back)!,
+         new List<SmartBase.Database.ChangePoller.RemoteChange> { new("insert", "collection", "Стенд: чужая") }, null!);
     await Settle(0.5, 30);
     foreach (var (name, tree) in trees)
     {
-        var rebuilt = tree.DataStamp > stamps[name];
-        if (!rebuilt) faults++;
-        Console.WriteLine(rebuilt ? $"  {name}: чужая правка структуры перестроила дерево"
-                                  : $"  {name}: НЕ ПРОШЛО: чужая правка структуры не дошла");
+        var rebuilt = tree.ReadStampOf(back) > stamps[name].Back;
+        var reread = others.Where(id => tree.ReadStampOf(id) != stamps[name].Others[id]).ToList();
+        if (!rebuilt || reread.Count > 0) faults++;
+        Console.WriteLine(!rebuilt ? $"  {name}: НЕ ПРОШЛО: чужая правка структуры не дошла"
+                        : reread.Count > 0 ? $"  {name}: НЕ ПРОШЛО: перечитаны и другие базы ({string.Join(", ", reread)})"
+                        : $"  {name}: чужая правка структуры перечитала только свою базу");
     }
 
     // Переходы между разделами.

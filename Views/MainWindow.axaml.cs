@@ -836,15 +836,18 @@ public partial class MainWindow : Window
         _settingsView?.SetDatabaseStatus(dbId, text);
     }
 
-    // Чужие правки в БД (другой пользователь общей базы / другая копия приложения):
-    // обновить только затронутое. Невидимые модули не трогаем — они и так перечитывают
-    // данные при переключении на них (ShowModule → Refresh).
+    // Чужие правки в БД (другой пользователь общей базы / другая копия приложения). Экран
+    // обновляется тем же путем, что после своих коммитов (FlushLocalChanges → RefreshPlan):
+    // правки копятся по базе и применяются одним обновлением на пачку — только к тому, что
+    // показывает изменившуюся базу. Раньше каждая порция журнала сама перечитывала боковые
+    // панели по всем базам и видимый раздел, а следом то же делал проход автосвязей: правка
+    // коллеги в одной базе читала все подключенные базы по нескольку раз.
     private void OnRemoteChanges(DatabaseManager changedDb, IReadOnlyList<ChangePoller.RemoteChange> changes,
-                                 Action? update, bool retry = false)
+                                 Action? update)
     {
         var dbId = changedDb.DbId;
         if (_workspace.Get(dbId) != changedDb) return;
-        if (!retry && changes.Any(c => c.TargetType is "record" or "records" or "field" or "collection" or "group"))
+        if (changes.Any(c => c.TargetType is "record" or "records" or "field" or "collection" or "group"))
             QueueAllRelationRefreshes();
 
         // Скрытый раздел перечитает данные при показе, если читал их раньше этого момента
@@ -854,9 +857,8 @@ public partial class MainWindow : Window
         // События пользователей (присоединение/допуск/права, targetType "user"):
         // перечитать свой снапшот прав и открытую панель администратора — у админа
         // новый пользователь появляется «в моменте», у ожидающего допуск снимает замок
-        // без перезапуска. До проверки IsCellEditing: правку ячеек эти события не трогают,
-        // а задерживать допуск на ретраи незачем (повтор идемпотентен).
-        if (!retry && changes.Any(c => c.TargetType == "user"))
+        // без перезапуска. Правку ячеек эти события не трогают.
+        if (changes.Any(c => c.TargetType == "user"))
         {
             var wasGranted = changedDb.Permissions.AccessGranted;
             update?.Invoke();
@@ -871,41 +873,13 @@ public partial class MainWindow : Window
             _profileView?.OnRemoteUserChanges(dbId);
         }
 
-        // Пользователь печатает в ячейке — не затираем ввод, повторяем через пару секунд
-        // (refresh идемпотентен, лишний повтор безвреден).
-        if (ConstructorModule.IsCellEditing)
-        {
-            DispatcherTimer.RunOnce(() => OnRemoteChanges(changedDb, changes, null, retry: true), TimeSpan.FromSeconds(3));
-            return;
-        }
-
-        // Структурные изменения (группы/коллекции/поля) перестраивают деревья сайдбаров.
-        var structural = changes.Any(c => c.TargetType is "collection" or "group" or "field");
-        if (structural)
-            foreach (var sidebar in DatabaseSidebars) sidebar.Refresh();
-
-        // Открытая коллекция конструктора из этой БД: структура → полная пересборка,
-        // только записи → строки на месте (без пересборки колонок и мелькания).
-        if (_currentConstructorDbId == dbId && ConstructorModule.IsVisible)
-        {
-            if (structural) ConstructorModule.Refresh();
-            else            ConstructorModule.RefreshRowsRemote();
-        }
-
-        // Видимый агрегатный модуль перечитывает события/задачи затронутой БД. Задачи — принудительно:
-        // при том же наборе галочек SetActiveIds чтение пропускает, а чужая правка галочек не меняет.
-        if (_activeModule == "calendar")
-            _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
-        else if (_activeModule == "tasks")
-            _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true);
-
-        // Открытая панель записи могла показывать измененную запись — перечитать значения. Правка
-        // в другой базе могла добавить или снять ссылку на ее запись — перечитать блок ссылок.
-        if (_recordPanelLogicalOpen && RecordPanel.Shows(changedDb.Constructor))
-            RecordPanel.ReloadFromDb();
-        else if (_recordPanelLogicalOpen && RecordPanel.BacklinksWatch(changedDb.Constructor)
-                 && changes.Any(c => c.TargetType is "record" or "records" or "field" or "collection" or "group"))
-            RecordPanel.RefreshBacklinks();
+        // Данные и структура — в копилку. Ввод в ячейке и в панели записи правило бережет само
+        // (RefreshPlan.Steps.Retry): перечитывание ждет, остальные части обновляются сразу.
+        var data = changes.Where(c => c.TargetType != "user")
+            .Select(c => new ChangeBus.Change(c.Action, c.TargetType, c.CollectionName)).ToList();
+        if (data.Count == 0) return;
+        _localChanges.Add(changedDb.Path, data, ChangeBus.Now());
+        RestartLocalFlush();
     }
 
     // ── Свои изменения: единая шина ───────────────────────────────────────────
@@ -940,6 +914,9 @@ public partial class MainWindow : Window
     // уйти — любая работа с базой отсюда была бы реентерабельным вызовом контекста.
     private void OnLocalCommit(string dbPath, IReadOnlyList<ChangeBus.Change> changes)
     {
+        // Подсказка календаря о полях-датах — сразу, а не после паузы копилки: раздел, сменивший
+        // поля, перечитывается сам, раньше, чем до него дойдет общее обновление.
+        if (changes.Any(c => ChangeBus.IsStructural(c.TargetType))) _calendarView?.ForgetCalendarDates();
         _localChanges.Add(dbPath, changes, ChangeBus.Now());
         Dispatcher.UIThread.Post(RestartLocalFlush, DispatcherPriority.Background);
     }
@@ -999,9 +976,12 @@ public partial class MainWindow : Window
             RecordPanelBacklinksStamp: RecordPanel.BacklinksStamp));
 
         // Сайдбары — раньше разделов: набор галочек читается уже с перестроенного дерева.
-        if (steps.Has(RefreshPlan.Steps.CalendarSidebar))    CalendarSidebar.Refresh();
-        if (steps.Has(RefreshPlan.Steps.TasksSidebar))       TasksSidebar.Refresh();
-        if (steps.Has(RefreshPlan.Steps.ConstructorSidebar)) ConstructorSidebar.Refresh();
+        // Перечитывается только эта база — остальные деревья строят из своих снимков.
+        if (steps.Has(RefreshPlan.Steps.CalendarSidebar))    CalendarSidebar.Refresh(dbId);
+        if (steps.Has(RefreshPlan.Steps.TasksSidebar))       TasksSidebar.Refresh(dbId);
+        if (steps.Has(RefreshPlan.Steps.ConstructorSidebar)) ConstructorSidebar.Refresh(dbId);
+        // Подсказка календаря «нет полей-дат» опрашивает базы только после правки структуры.
+        if (structural) _calendarView?.ForgetCalendarDates();
 
         if (steps.Has(RefreshPlan.Steps.Calendar)) _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
         if (steps.Has(RefreshPlan.Steps.Tasks))    _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true);
@@ -1354,8 +1334,8 @@ public partial class MainWindow : Window
         QueueRelationIntegrityChecks(force: true);
 
         // Право просмотра коллекции рисуется замком в сайдбаре конструктора: выдали или
-        // отобрали — дерево должно перестроиться без перезапуска.
-        ConstructorSidebar.Refresh();
+        // отобрали — дерево этой базы должно перестроиться без перезапуска.
+        ConstructorSidebar.Refresh(dbId);
 
         if (_activeModule == "tasks") _tasksView?.Refresh();
         // Права любой базы решают, какие ссылки на запись видны: закрытая коллекция-источник

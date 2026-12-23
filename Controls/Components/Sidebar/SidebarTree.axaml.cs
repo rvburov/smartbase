@@ -88,6 +88,9 @@ public partial class SidebarTree : UserControl
         public bool                  BusyRetried { get; set; }
         public bool                  Reading     { get; set; }
         public bool                  ReadAgain   { get; set; }
+        // Начало последнего чтения структуры (ChangeBus.Now) — стенды проверяют, какие базы
+        // дерево перечитало в ответ на правку.
+        public long                  ReadStamp   { get; set; }
     }
     private readonly List<MountedDb> _dbs = [];
 
@@ -252,6 +255,22 @@ public partial class SidebarTree : UserControl
         DataStamp = ChangeBus.Now();
         RenderTree(read: true);
     }
+
+    /// <summary>Перечитать одну базу (структурная правка в ней — своя из другого раздела или чужая):
+    /// остальные базы дерево строит из своих снимков, а не читает заново. Отметку
+    /// <see cref="DataStamp"/> не двигает: она обещает свежесть всех баз дерева.</summary>
+    public void Refresh(int dbId)
+    {
+        if (!_dbs.Any(d => d.DbId == dbId)) return;   // базы в дереве нет: нет допуска или не подключена
+        _readOnly = dbId;
+        try { RenderTree(read: true); }
+        finally { _readOnly = null; }
+    }
+
+    // Пока идет Refresh(dbId) — какую базу читать; null — все.
+    private int? _readOnly;
+
+    private bool ReadsDb(MountedDb db) => _readOnly is not { } only || db.DbId == only;
 
     private void RenderTree(bool read, bool reuse = false)
     {
@@ -503,7 +522,7 @@ public partial class SidebarTree : UserControl
                 };
                 // Содержимое запертой базы не строится — данные недоступны до допуска.
                 if (!db.Locked)
-                    foreach (var child in BuildDbChildren(db, read && !(reuse && (db.Readable || db.Reading))))
+                    foreach (var child in BuildDbChildren(db, read && ReadsDb(db) && !(reuse && (db.Readable || db.Reading))))
                         rootNode.Children.Add(child);
                 // При отборе коллекций раздела корень без подходящих коллекций тоже лишний.
                 // Пустые группы не доказывают, что коллекции есть; ошибку чтения и отсутствие
@@ -534,7 +553,7 @@ public partial class SidebarTree : UserControl
         }
 
         // Календарь: одна БД без корня.
-        return _dbs.Count > 0 ? BuildDbChildren(_dbs[0], read) : [];
+        return _dbs.Count > 0 ? BuildDbChildren(_dbs[0], read && ReadsDb(_dbs[0])) : [];
     }
 
     private static readonly TimeSpan BusyRetryDelay = TimeSpan.FromSeconds(4);
@@ -564,8 +583,12 @@ public partial class SidebarTree : UserControl
     // Ответ отключенной базы и снимок с уже измененными настройками не показываем.
     private static readonly SemaphoreSlim LocalTreeReads = new(3, 3);
 
+    /// <summary>Начало последнего чтения структуры базы (0 — не читалась или ее нет в дереве).</summary>
+    internal long ReadStampOf(int dbId) => _dbs.FirstOrDefault(d => d.DbId == dbId)?.ReadStamp ?? 0;
+
     private async Task ReadStructureAsync(MountedDb db)
     {
+        db.ReadStamp = ChangeBus.Now();
         db.Reading = true;
         db.ReadAgain = false;
         var mode = _mode;
