@@ -104,6 +104,9 @@
   (`SidebarTree.Refresh(dbId)`); остальные базы дерево строит из своих снимков.
 - Подсказка календаря «нет полей-дат» опрашивает базы только после правки структуры
   (`CalendarControllerView.ForgetCalendarDates`), а не на каждом обновлении календаря.
+- Автосвязи: чужая правка пересчитывает правила, зависящие от своей базы
+  (`RelationDataChange.AnyCollection`), а списки свойств-связей баз берутся из памяти окна.
+  Подробно — `data-types/relation.md`, после `NotifyRelationDataChanged`.
 
 Замер на стенде — `Tests/Sections --only dbload` (фазы `remote*`, `calendar_*`, `tasks_*`:
 «коллега» раз в 3 с пишет строку журнала в 1 или 4 общие базы; `per_db` — команды и

@@ -7,10 +7,12 @@ namespace SmartBase.Database.Repositories;
 public partial class ConstructorRepository
 {
     /// <summary>Владелец UI снимает только адреса и права. Граф зависимостей и данные читаются
-    /// подготовленной работой на своих подключениях; порядок общий для всех открытых баз.</summary>
+    /// подготовленной работой на своих подключениях; порядок общий для всех открытых баз.
+    /// <paramref name="cachedRules"/> — списки свойств-связей баз из памяти окна
+    /// (<see cref="ForgetRelationCatalog"/>), а не чтением каждой базы на каждый проход.</summary>
     public static Func<CancellationToken, IReadOnlyList<RelationAutoApplyResult>> CaptureAutoRefreshGraph(
         IReadOnlyList<ConstructorRepository> repositories, IReadOnlyList<RelationDataChange> changes,
-        bool refreshAll = false, bool captureScopedTargets = false, bool mountedOnly = false)
+        bool refreshAll = false, bool captureScopedTargets = false, bool mountedOnly = false, bool cachedRules = false)
     {
         var descriptors = repositories.GroupBy(r => r.DbPath, StringComparer.Ordinal)
             .Select(g => g.First()).Select(r => new AutoConnection(
@@ -23,14 +25,14 @@ public partial class ConstructorRepository
                 descriptors.AddRange(repo.CaptureAutoConnections(new DbField()).Targets.Values);
         var connections = descriptors.GroupBy(c => c.Path, StringComparer.Ordinal).Select(g => g.First()).ToArray();
         var savedChanges = changes.ToArray();
-        return ct => RefreshAutoRelationGraph(connections, savedChanges, refreshAll, ct);
+        return ct => RefreshAutoRelationGraph(connections, savedChanges, refreshAll, cachedRules, ct);
     }
 
     private sealed record AutoRefreshNode(ConstructorRepository Owner, DbField Field);
 
     private static IReadOnlyList<RelationAutoApplyResult> RefreshAutoRelationGraph(
         IReadOnlyList<AutoConnection> connections, IReadOnlyList<RelationDataChange> changes,
-        bool refreshAll, CancellationToken ct)
+        bool refreshAll, bool cachedRules, CancellationToken ct)
     {
         var owners = new Dictionary<string, ConstructorRepository>(StringComparer.Ordinal);
         ConstructorRepository Open(AutoConnection c)
@@ -41,15 +43,13 @@ public partial class ConstructorRepository
         }
         try
         {
-            // Базы без правил освобождаем сразу. Если это цель, откроем ее при обращении.
+            // Базы без правил не открываем вовсе (список связей — из памяти окна или коротким
+            // чтением). Если такая база — цель, откроем ее при обращении.
             var found = new List<AutoRefreshNode>();
             foreach (var connection in connections)
             {
                 ct.ThrowIfCancellationRequested();
-                using var catalog = new AppDbContext(connection.Path);
-                var fields = catalog.DbFields.AsNoTracking().Where(f => f.FieldType == "relation")
-                    .Select(f => new DbField { Id = f.Id, CollectionId = f.CollectionId, ConfigJson = f.ConfigJson, FieldType = "relation" });
-                foreach (var field in fields)
+                foreach (var field in RelationFields(connection.Path, cachedRules))
                     if (RelationConfig.FromConfig(field.ConfigJson)?.Auto is { IsReady: true })
                         found.Add(new AutoRefreshNode(Open(connection), field));
             }

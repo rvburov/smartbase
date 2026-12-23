@@ -6,7 +6,12 @@ namespace SmartBase.Database.Repositories;
 
 /// <summary>Сохраненные данные. DbPath остается внутри процесса и не выводится пользователю.</summary>
 public sealed record RelationDataChange(string DbPath, int DbId, int CollectionId,
-    int? ChangedFieldId = null, int? RecordId = null);
+    int? ChangedFieldId = null, int? RecordId = null)
+{
+    /// <summary>Чужая правка: журнал называет базу, но не свойства и не записи — подходит любая
+    /// коллекция этой базы (пересчитываются правила, зависящие от нее, а не все правила).</summary>
+    public const int AnyCollection = -1;
+}
 
 public partial class ConstructorRepository
 {

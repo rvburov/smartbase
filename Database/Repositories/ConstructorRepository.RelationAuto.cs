@@ -727,17 +727,17 @@ public partial class ConstructorRepository
 
         var visited = new HashSet<(string Database, int Collection, string Key)>();
         var changedKey = changedField is int id ? id == 0 ? RelationConfig.TitleField : id.ToString() : null;
+        bool Changed(ConstructorRepository owner, int collection) => owner.DbPath == changedPath
+            && (changedCollection == RelationDataChange.AnyCollection || collection == changedCollection);
         bool Property(ConstructorRepository owner, int collection, string key)
         {
-            if (owner.DbPath == changedPath && collection == changedCollection
-                && (changedKey is null || key == changedKey)) return true;
+            if (Changed(owner, collection) && (changedKey is null || key == changedKey)) return true;
             if (!visited.Add((owner.DbPath, collection, key)) || visited.Count > 128
                 || !int.TryParse(key, out var fid)) return false;
             var field = ReadField(owner, fid);
             if (field is null || field.CollectionId != collection) return false;
             // Любая ручная правка записи меняет ее аудит, даже если выбран другой столбец.
-            if (field.FieldType is "updated_at" or "updated_by"
-                && owner.DbPath == changedPath && collection == changedCollection) return true;
+            if (field.FieldType is "updated_at" or "updated_by" && Changed(owner, collection)) return true;
             if (field.FieldType == "date_period"
                 && DatePeriodConfig.FromConfig(field.ConfigJson) is { Automatic: true } period)
                 return Property(owner, collection, period.DateFieldId.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -753,7 +753,7 @@ public partial class ConstructorRepository
             if (target is null) return false;
             // Количество зависит от существования целей, остальные агрегаты — еще от их свойства.
             return computed.Aggregate == "count"
-                ? target.DbPath == changedPath && cfg.TargetCollectionId == changedCollection && changedKey is null
+                ? Changed(target, cfg.TargetCollectionId) && changedKey is null
                 : Property(target, cfg.TargetCollectionId, computed.TargetField);
         }
         bool Rule(ConstructorRepository owner, DbField field, RelationConfig cfg)

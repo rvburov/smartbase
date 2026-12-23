@@ -57,6 +57,10 @@ public static class ChangeBus
     internal static void Publish(string dbPath, IReadOnlyList<Change> changes)
     {
         if (changes.Count == 0) return;
+        // Список свойств-связей базы в памяти окна (проход автосвязей) — до подписчиков: они
+        // могут сразу запустить проход.
+        if (changes.Any(c => c.TargetType is "field" or "collection"))
+            Repositories.ConstructorRepository.ForgetRelationCatalog(dbPath);
         var handlers = Committed;
         if (handlers is null) return;
 

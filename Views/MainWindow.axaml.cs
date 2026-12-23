@@ -847,8 +847,11 @@ public partial class MainWindow : Window
     {
         var dbId = changedDb.DbId;
         if (_workspace.Get(dbId) != changedDb) return;
+        // Автосвязи: журнал не несет id свойств и записей, поэтому пересчитываются правила,
+        // зависящие от любой коллекции ЭТОЙ базы, — а не все правила всех баз, как раньше.
         if (changes.Any(c => c.TargetType is "record" or "records" or "field" or "collection" or "group"))
-            QueueAllRelationRefreshes();
+            QueueRelationChange(new RelationDataChange(changedDb.Constructor.DbPath,
+                RelationDbResolver.DbIdFor(changedDb.Constructor), RelationDataChange.AnyCollection));
 
         // Скрытый раздел перечитает данные при показе, если читал их раньше этого момента
         // (ShowModule → «Задачи»); календарь и конструктор при показе перечитывают всегда.
@@ -968,12 +971,17 @@ public partial class MainWindow : Window
             ConstructorShowsDb:      _currentConstructorDbId == dbId && ConstructorModule.IsVisible,
             ConstructorStamp:        ConstructorModule.DataStamp,
             CellEditing:             ConstructorModule.IsCellEditing,
-            RecordPanelShowsDb:      _recordPanelLogicalOpen && RecordPanel.Shows(db.Constructor),
+            RecordPanelShowsDb:      _recordPanelLogicalOpen && (RecordPanel.Shows(db.Constructor)
+                                     || RecordPanel.Shown is { } panel && LinksTo(panel.Repo, panel.CollectionId, db)),
             RecordPanelStamp:        RecordPanel.DataStamp,
             RecordPanelFocused:      RecordPanel.IsKeyboardFocusWithin ||
                                      SmartBase.ViewModels.ConstructorDb.SharedCellEdits.Busy(db.Constructor),
             RecordPanelBacklinkSource: links && _recordPanelLogicalOpen && RecordPanel.BacklinksWatch(db.Constructor),
-            RecordPanelBacklinksStamp: RecordPanel.BacklinksStamp));
+            RecordPanelBacklinksStamp: RecordPanel.BacklinksStamp,
+            ConstructorLinksDb:      ConstructorModule.IsVisible && _currentConstructorDbId != dbId
+                                     && ConstructorModule.CurrentCollectionId is int shown
+                                     && _workspace.Get(_currentConstructorDbId) is { } viewDb
+                                     && LinksTo(viewDb.Constructor, shown, db)));
 
         // Сайдбары — раньше разделов: набор галочек читается уже с перестроенного дерева.
         // Перечитывается только эта база — остальные деревья строят из своих снимков.
@@ -994,6 +1002,17 @@ public partial class MainWindow : Window
 
         if (steps.Has(RefreshPlan.Steps.Retry))
             DispatcherTimer.RunOnce(() => ApplyLocalChanges(dbId, structural, stamp, links), LocalRetryDelay);
+    }
+
+    // Коллекция другой базы показывает данные этой через свойство «Связь» (названия целей,
+    // подстановки, сводки). Ответ — по списку свойств-связей в памяти (проход автосвязей); пока
+    // списка нет, считаем, что показывает: лишнее чтение лучше устаревших строк. Цепочки через
+    // третью базу (подстановка подстановки) не учитываются.
+    private static bool LinksTo(ConstructorRepository view, int collectionId, DatabaseManager changed)
+    {
+        if (ReferenceEquals(view, changed.Constructor)) return false;
+        var link = RelationDbResolver.DbIdFor(changed.Constructor);
+        return link > 0 && ConstructorRepository.LinksTo(view.DbPath, collectionId, link) != false;
     }
 
     // Сообщение человеку — карточка в правом верхнем углу окна (AppNotifications), стопкой с

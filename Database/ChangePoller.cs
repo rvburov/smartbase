@@ -236,6 +236,9 @@ public sealed class ChangePoller : IDisposable
                 }
             }
             if (!Current(w)) return;
+            // Чужая правка свойств — список свойств-связей базы в памяти окна устарел.
+            if (changes.Any(c => c.TargetType is "field" or "collection"))
+                Repositories.ConstructorRepository.ForgetRelationCatalog(w.Db.Constructor.DbPath);
             if (changes.Count > 0) RemoteChanges?.Invoke(w.Db.DbId, changes);
             // Очистка журнала могла удалить все оставшиеся строки.
             w.LastLogId = last == w.LastLogId ? upper : last;

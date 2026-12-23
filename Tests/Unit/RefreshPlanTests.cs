@@ -41,6 +41,21 @@ public sealed class RefreshPlanTests
         Assert.True(IsStale(0, Commit));   // раздел ничего не читал, а коммит был
     }
 
+    // Таблица другой базы, которая ссылается на эту свойством «Связь», показывает ее данные
+    // (названия целей, подстановки): правка этой базы обновляет ее строки, но не колонки.
+    // Таблица без такой ссылки правкой чужой базы не трогается.
+    [Fact]
+    public void A_table_of_another_database_refreshes_rows_only_when_it_links_here()
+    {
+        var other = AllFresh() with { ConstructorShowsDb = false, ConstructorStamp = Old, RecordPanelShowsDb = false };
+
+        Assert.Equal(Steps.None, After(other));
+        Assert.Equal(Steps.ConstructorRows, After(other with { ConstructorLinksDb = true }));
+        Assert.Equal(Steps.ConstructorRows, After(other with { ConstructorLinksDb = true, Structural = true,
+            CalendarSidebarStamp = Fresh, TasksSidebarStamp = Fresh, ConstructorSidebarStamp = Fresh }));
+        Assert.Equal(Steps.Retry, After(other with { ConstructorLinksDb = true, CellEditing = true }));
+    }
+
     [Fact]
     public void Nothing_stale_means_nothing_to_do()
     {

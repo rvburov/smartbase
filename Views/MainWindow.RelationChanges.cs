@@ -80,6 +80,8 @@ public partial class MainWindow
             _relationChangesCancellation.Cancel();
             _relationChangesCancellation = new();
             _relationMounted = mounted.ToHashSet();
+            // Вернувшаяся база могла измениться, пока ее не было: списки связей — заново.
+            ConstructorRepository.ForgetRelationCatalog();
         }
         // Один проход на все базы, включая вычисляемые и ручные связи.
         _relationRefreshAll = true;
@@ -105,7 +107,8 @@ public partial class MainWindow
             // Только адреса и права. Даже граф конфигов строится в фоне на своих подключениях.
             var mounted = _workspace.Mounted.Where(m => m.Permissions.AccessGranted).ToArray();
             var work = ConstructorRepository.CaptureAutoRefreshGraph(mounted.Select(m => m.Constructor).ToArray(),
-                changes, refreshAll: refreshAll || changes.Any(c => c.CollectionId == 0), mountedOnly: true);
+                changes, refreshAll: refreshAll || changes.Any(c => c.CollectionId == 0), mountedOnly: true,
+                cachedRules: true);
             var token = _relationChangesCancellation.Token;
             var results = await Task.Run(() => work(token));
             if (!_relationChangesClosed && !token.IsCancellationRequested)
@@ -122,13 +125,13 @@ public partial class MainWindow
                 }
                 else if (failures.Length == 0 && results.Any(r => r.Applied)) _relationFailureFingerprint = null;
             }
-            if (!_relationChangesClosed && !token.IsCancellationRequested)
-            {
-                // Ребра поменял только подбор, который что-то записал; без этого блоку ссылок
-                // перечитывать нечего — иначе он читался бы после каждой паузы в наборе.
-                var links = results.Any(r => r.Applied && r.Changed > 0);
-                RefreshRelationViews(mounted, structural: false, links);
-            }
+            // Ребра поменял только подбор, который что-то записал. Без записи перечитывать нечего:
+            // раньше проход без изменений все равно перечитывал открытую таблицу (даже другой
+            // базы), панель записи и видимый раздел — второе чтение на каждую правку. Данные,
+            // которые таблица другой базы показывает через связь, обновляет сама правка
+            // (RefreshPlan: ConstructorLinksDb).
+            if (!_relationChangesClosed && !token.IsCancellationRequested && results.Any(r => r.Applied && r.Changed > 0))
+                RefreshRelationViews(mounted, structural: false);
         }
         catch (OperationCanceledException) when (_relationChangesClosed || _relationRefreshAll) { }
         catch (Exception ex) when (ex is not OutOfMemoryException)

@@ -44,6 +44,8 @@ public static class RefreshPlan
     /// <param name="RecordPanelFocused">Фокус ввода в панели записи — человек может печатать.</param>
     /// <param name="RecordPanelBacklinkSource">Коммит этой базы может изменить блок «Ссылаются на эту
     /// запись» открытой панели: это база записи или прочитанная блоком другая база.</param>
+    /// <param name="ConstructorLinksDb">Видимая таблица другой базы ссылается на эту свойством «Связь»
+    /// (показывает названия ее записей, подстановки, сводки): строки устарели вместе с этой базой.</param>
     public sealed record Screen(
         long   CommitStamp,
         bool   Structural,
@@ -60,7 +62,8 @@ public static class RefreshPlan
         long   RecordPanelStamp,
         bool   RecordPanelFocused,
         bool   RecordPanelBacklinkSource = false,
-        long   RecordPanelBacklinksStamp = 0);
+        long   RecordPanelBacklinksStamp = 0,
+        bool   ConstructorLinksDb = false);
 
     public static Steps After(Screen s)
     {
@@ -81,12 +84,13 @@ public static class RefreshPlan
         if (s.ActiveModule == "tasks"    && IsStale(s.TasksStamp,    stamp)) steps |= Steps.Tasks;
 
         // Открытая таблица этой базы: структура → полная пересборка, записи → строки на месте.
+        // Таблица другой базы, которая ссылается на эту, — только строки: ее колонки свои.
         // Открыт редактор ячейки — ввод не затираем, зайдем позже.
-        if (s.ConstructorShowsDb && IsStale(s.ConstructorStamp, stamp))
+        if ((s.ConstructorShowsDb || s.ConstructorLinksDb) && IsStale(s.ConstructorStamp, stamp))
         {
-            if (s.CellEditing)     steps |= Steps.Retry;
-            else if (s.Structural) steps |= Steps.ConstructorFull;
-            else                   steps |= Steps.ConstructorRows;
+            if (s.CellEditing)                              steps |= Steps.Retry;
+            else if (s.Structural && s.ConstructorShowsDb) steps |= Steps.ConstructorFull;
+            else                                            steps |= Steps.ConstructorRows;
         }
 
         // Открытая панель записи этой базы: фокус в ней — человек может печатать, зайдем позже.

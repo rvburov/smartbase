@@ -45,6 +45,10 @@ public partial class RecordPageView
     /// подключенная снова, — новый репозиторий: прежний закрыт, и панель его не перечитывает.</summary>
     public bool Shows(ConstructorRepository? repo) => _vm is not null && repo is not null && ReferenceEquals(_repo, repo);
 
+    /// <summary>База и коллекция показанной записи; null — панель пуста.</summary>
+    public (ConstructorRepository Repo, int CollectionId)? Shown =>
+        _vm is not null && _repo is not null ? (_repo, _vm.CollectionId) : null;
+
     /// <summary>Коммит в этой базе может изменить блок ссылок: база записи или прочитанная другая
     /// база. Пока блок не прочитан (первое чтение, сбой), годится любая подключенная база.</summary>
     public bool BacklinksWatch(ConstructorRepository? repo) =>

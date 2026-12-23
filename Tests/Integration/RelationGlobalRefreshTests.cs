@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
@@ -66,6 +68,102 @@ public sealed class RelationGlobalRefreshTests
         var result = Assert.Single(work(CancellationToken.None));
         Assert.Equal(RelationAutoStatus.InvalidRule, result.Status);
         f.AssertOldEdges();
+    }
+
+    // Чужая правка: журнал называет базу, но не коллекцию и не свойство. Пересчитываются только
+    // правила, зависящие от этой базы, — правка в посторонней базе не трогает ни одного правила.
+    [Fact]
+    public void A_remote_change_recomputes_only_rules_that_depend_on_that_database()
+    {
+        using var f = new Fixture();
+        using var other = new TempDatabase(dbId: 4);
+        SampleData.AddCollection(other.Constructor, "Посторонняя");
+        ConstructorRepository[] all = [f.C.Constructor, f.B.Constructor, f.A.Constructor, other.Constructor];
+
+        var unrelated = ConstructorRepository.CaptureAutoRefreshGraph(all,
+            [new RelationDataChange(other.Path, other.LinkId, RelationDataChange.AnyCollection)]);
+        Assert.Empty(unrelated(CancellationToken.None));
+
+        f.A.Constructor.SetRecordTitle(f.RootRecord, "new");
+        var related = ConstructorRepository.CaptureAutoRefreshGraph(all,
+            [new RelationDataChange(f.A.Path, f.A.LinkId, RelationDataChange.AnyCollection)]);
+        var results = related(CancellationToken.None);
+        Assert.Equal(2, results.Count);
+        Assert.All(results, result => Assert.True(result.Applied, result.Message));
+        Assert.Equal([f.NewChoice], f.B.Constructor.GetLinkTargetIds(f.MiddleAuto, f.MiddleRecord));
+        Assert.Equal([(f.MiddleRecord, f.B.LinkId)], f.C.Constructor.GetLinkEdges(f.LastAuto, f.NewRecord));
+    }
+
+    // Окно держит списки свойств-связей баз в памяти: проход на очередную правку не открывает
+    // каждую базу заново, пока в ней не правили свойства. Своя правка свойства забывает список
+    // своей базы (шина), остальные базы не перечитываются. По спискам же окно решает, ссылается
+    // ли видимая таблица на изменившуюся базу.
+    [Fact]
+    public void Window_pass_reads_rule_lists_once_until_fields_change()
+    {
+        using var f = new Fixture();
+        using var reads = new RuleListReads([f.A.Path, f.B.Path, f.C.Path]);
+        ConstructorRepository.ForgetRelationCatalog();
+        void Pass() => ConstructorRepository.CaptureAutoRefreshGraph([f.C.Constructor, f.B.Constructor, f.A.Constructor],
+            [new RelationDataChange(f.A.Path, f.A.LinkId, RelationDataChange.AnyCollection)],
+            mountedOnly: false, cachedRules: true)(CancellationToken.None);
+
+        Pass();
+        Assert.Equal(3, reads.Count);
+        Pass();
+        Assert.Equal(3, reads.Count);
+
+        Assert.True(ConstructorRepository.LinksTo(f.B.Path, f.MiddleCollection, f.A.LinkId));
+        Assert.True(ConstructorRepository.LinksTo(f.C.Path, f.LastCollection, f.B.LinkId));
+        Assert.False(ConstructorRepository.LinksTo(f.A.Path, f.RootCollection, f.B.LinkId));
+
+        f.A.Constructor.AddField(new DbField { CollectionId = f.RootCollection, Name = "Новое свойство", FieldType = "text" });
+        Assert.Null(ConstructorRepository.LinksTo(f.A.Path, f.RootCollection, f.B.LinkId));
+        Pass();
+        Assert.Equal(4, reads.Count);
+
+        ConstructorRepository.ForgetRelationCatalog();
+        Pass();
+        Assert.Equal(7, reads.Count);
+    }
+
+    // Чтения списка свойств-связей (метка запроса) по файлам этих баз — параллельные тесты не в счет.
+    private sealed class RuleListReads : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
+    {
+        private readonly string[] _paths;
+        private readonly List<IDisposable> _subscriptions = [];
+        private readonly IDisposable _all;
+        private int _count;
+        public int Count => Volatile.Read(ref _count);
+
+        public RuleListReads(string[] paths)
+        {
+            _paths = paths;
+            _all = DiagnosticListener.AllListeners.Subscribe(this);
+        }
+
+        public void OnNext(DiagnosticListener listener)
+        {
+            if (listener.Name != "Microsoft.EntityFrameworkCore") return;
+            lock (_subscriptions) _subscriptions.Add(listener.Subscribe(this,
+                name => name == RelationalEventId.CommandExecuted.Name));
+        }
+
+        public void OnNext(KeyValuePair<string, object?> value)
+        {
+            if (value.Value is CommandExecutedEventData data
+                && data.Command.CommandText.Contains(ConstructorRepository.RelationCatalogTag, StringComparison.Ordinal)
+                && _paths.Any(p => data.Command.Connection?.ConnectionString.Contains(p, StringComparison.Ordinal) ?? false))
+                Interlocked.Increment(ref _count);
+        }
+
+        public void OnError(Exception error) { }
+        public void OnCompleted() { }
+        public void Dispose()
+        {
+            _all.Dispose();
+            lock (_subscriptions) foreach (var subscription in _subscriptions) subscription.Dispose();
+        }
     }
 
     private sealed class Fixture : IDisposable
