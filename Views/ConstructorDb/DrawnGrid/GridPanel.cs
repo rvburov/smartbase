@@ -697,11 +697,15 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     /// null — неизвестно (чужая правка): число остается прежним и уточняется фоновым счетом.
     /// <paramref name="counted"/> — <see cref="CountVersion"/> до записи: пришедший за это время счет
     /// мог уже учесть ее, и поправка посчитала бы записи дважды — тогда число уточняется.</summary>
+    /// <summary>Обновление строк пересчитает весь список (отбор, сортировка, список еще считается),
+    /// а не поправит загруженные страницы на месте.</summary>
+    internal bool ReloadsAllRows => _rows is null || _rows.Source is not PlainRowSource || QueryPending;
+
     public void ReloadRowsStructural(int? countDelta = null, int? counted = null)
     {
         if (_repo is null) return;
         // Отбор или сортировка (список пересчитывается целиком) либо новый список еще считается в фоне.
-        if (_rows is null || _rows.Source is not PlainRowSource || QueryPending)
+        if (ReloadsAllRows)
         {
             ReloadRows();
             return;

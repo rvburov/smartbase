@@ -56,6 +56,16 @@ public sealed class RefreshPlanTests
         Assert.Equal(Steps.Retry, After(other with { ConstructorLinksDb = true, CellEditing = true }));
     }
 
+    // Пересчет всего списка таблицы по чужой правке — не чаще раза в паузу; первый — сразу.
+    [Fact]
+    public void Remote_full_reload_waits_for_the_rest_of_the_gap()
+    {
+        Assert.Equal(0, RemoteFullReloadWait(lastAt: 0, now: 1_000));
+        Assert.Equal(RemoteFullReloadGapMs - 1_000, RemoteFullReloadWait(lastAt: 10_000, now: 11_000));
+        Assert.Equal(0, RemoteFullReloadWait(lastAt: 10_000, now: 10_000 + RemoteFullReloadGapMs));
+        Assert.Equal(0, RemoteFullReloadWait(lastAt: 10_000, now: 60_000));
+    }
+
     [Fact]
     public void Nothing_stale_means_nothing_to_do()
     {

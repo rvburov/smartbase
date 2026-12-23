@@ -16,6 +16,16 @@ public static class RefreshPlan
 {
     /// <summary>Часть экрана читала данные раньше коммита — ей пора перечитать. Равные отметки
     /// и нулевой коммит (коммитов еще не было) — не устарела.</summary>
+    /// <summary>Чужая правка в таблице с отбором или сортировкой пересчитывает весь список — не чаще
+    /// раза в этот промежуток: коллега, правящий запись за записью, иначе держал бы такой пересчет
+    /// на каждом опросе. Свои правки идут без паузы.</summary>
+    public const long RemoteFullReloadGapMs = 5000;
+
+    /// <summary>Сколько ждать пересчета всего списка таблицы после чужой правки: 0 — можно сейчас.
+    /// <paramref name="lastAt"/> — время прошлого такого пересчета (0 — не было).</summary>
+    public static long RemoteFullReloadWait(long lastAt, long now) =>
+        lastAt == 0 ? 0 : Math.Max(0, lastAt + RemoteFullReloadGapMs - now);
+
     public static bool IsStale(long readStamp, long commitStamp) => readStamp < commitStamp;
 
     [Flags]

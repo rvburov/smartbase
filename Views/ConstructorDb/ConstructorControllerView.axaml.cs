@@ -352,6 +352,9 @@ public partial class ConstructorControllerView : UserControl
     /// колонок и мелькания (число записей могло измениться → структурный путь).</summary>
     public void RefreshRowsRemote() => RefreshRows(structural: true);
 
+    /// <summary>Показана таблица, и обновление строк пересчитает весь ее список (отбор, сортировка).</summary>
+    public bool RowsReloadAll => _currentCollectionId is not null && TableViewCtrl.IsVisible && TableViewCtrl.ReloadsAllRows;
+
     // Легкое обновление при изменении ТОЛЬКО строк (создание/удаление/дубль/сдвиг записей,
     // видимость записей): в таблице пересобираем только строки (ReloadRows) — набор колонок
     // не трогаем, поэтому при 1000 свойств нет «моргания» и тяжелой пересборки. Для режима

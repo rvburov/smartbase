@@ -12,6 +12,23 @@ public sealed class ChangeBatchTests
     private static ChangeBus.Change Rec(string action = "update") => new(action, "record", null);
     private static ChangeBus.Change Field()                        => new("create", "field", "Коллекция");
 
+    // Пачка из одних чужих правок помечена: таблица с отбором пересчитывает весь список с паузой.
+    // Хоть одна своя правка в пачке снимает метку — свое обновляется без паузы.
+    [Fact]
+    public void Entry_is_remote_only_when_every_change_came_from_the_poller()
+    {
+        var batch = new ChangeBatch();
+        batch.Add(@"C:\db\a.db", [Rec()], 10, remote: true);
+        batch.Add(@"C:\db\a.db", [Rec()], 11, remote: true);
+        batch.Add(@"C:\db\b.db", [Rec()], 12, remote: true);
+        batch.Add(@"C:\db\b.db", [Rec()], 13);
+
+        var entries = batch.Drain().ToDictionary(e => e.DbPath, StringComparer.OrdinalIgnoreCase);
+
+        Assert.True(entries[@"C:\db\a.db"].Remote);
+        Assert.False(entries[@"C:\db\b.db"].Remote);
+    }
+
     [Fact]
     public void First_add_reports_empty_before_and_later_adds_do_not()
     {

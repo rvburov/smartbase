@@ -690,6 +690,9 @@ public partial class TableView : UserControl
 
     internal int CountVersion => RecordsGrid.CountVersion;
 
+    /// <summary>Обновление строк пересчитает весь список (отбор, сортировка), см. <see cref="GridPanel.ReloadsAllRows"/>.</summary>
+    internal bool ReloadsAllRows => RecordsGrid.ReloadsAllRows;
+
     /// <summary>Пересобрать колонки, СОХРАНЯЯ строки: сдвиг, «Отображение», создание, удаление,
     /// дубль, смена типа, переименование «Названия». При изменении расчета периода страницы
     /// перечитываются: прежние значения уже не соответствуют настройкам. Состояние колонок читается один раз и отдается

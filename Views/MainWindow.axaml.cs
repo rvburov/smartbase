@@ -214,6 +214,12 @@ public partial class MainWindow : Window
         // Свои коммиты из любого места процесса (разделы, панель записи, окна расширений,
         // фоновые операции) → обновить те части UI, что читали данные раньше (см. FlushLocalChanges).
         ChangeBus.Committed += OnLocalCommit;
+        // Окно вернулось из трея или из свернутого — применить накопленное за это время.
+        PropertyChanged += (_, e) =>
+        {
+            if (_flushOnShow && (e.Property == WindowStateProperty || e.Property == IsVisibleProperty) && !WindowAway)
+                Dispatcher.UIThread.Post(FlushLocalChanges, DispatcherPriority.Background);
+        };
 
         // Службы → раздел настроек (ход копирования, обход папки обмена, порт, сценарии): только
         // построенному разделу — строящийся читает состояние служб сам.
@@ -881,7 +887,7 @@ public partial class MainWindow : Window
         var data = changes.Where(c => c.TargetType != "user")
             .Select(c => new ChangeBus.Change(c.Action, c.TargetType, c.CollectionName)).ToList();
         if (data.Count == 0) return;
-        _localChanges.Add(changedDb.Path, data, ChangeBus.Now());
+        _localChanges.Add(changedDb.Path, data, ChangeBus.Now(), remote: true);
         RestartLocalFlush();
     }
 
@@ -913,6 +919,15 @@ public partial class MainWindow : Window
 
     private long LastChangeStamp() => _lastChange.Count == 0 ? 0 : _lastChange.Values.Max();
 
+    // Окно свернуто или спрятано в трей: показывать некому, поэтому пачка копится и применяется
+    // одним обновлением, когда окно вернется (а не на каждом опросе чужих правок).
+    private bool WindowAway => !IsVisible || WindowState == WindowState.Minimized;
+    private bool _flushOnShow;
+    // Чужие правки, чей пересчет всего списка таблицы отложен (RefreshPlan.RemoteFullReloadWait):
+    // база → момент последней правки. Время прошлого такого пересчета — _remoteFullReloadAt.
+    private readonly Dictionary<int, long> _remoteRowsDue = [];
+    private long _remoteFullReloadAt;
+
     // С потока записи (UI или фонового), синхронно внутри SaveChanges/Commit: запомнить и
     // уйти — любая работа с базой отсюда была бы реентерабельным вызовом контекста.
     private void OnLocalCommit(string dbPath, IReadOnlyList<ChangeBus.Change> changes)
@@ -935,6 +950,12 @@ public partial class MainWindow : Window
     private void FlushLocalChanges()
     {
         _localFlushTimer?.Stop();
+        if (WindowAway)
+        {
+            _flushOnShow = !_localChanges.IsEmpty;
+            return;
+        }
+        _flushOnShow = false;
         foreach (var entry in _localChanges.Drain())
         {
             // База еще монтируется (миграции, сиды) или уже отключена — ее покажет SyncMountedToUi,
@@ -944,7 +965,7 @@ public partial class MainWindow : Window
             if (db is null) continue;
 
             _lastChange[db.DbId] = Math.Max(_lastChange.GetValueOrDefault(db.DbId), entry.Stamp);
-            ApplyLocalChanges(db.DbId, entry.Structural, entry.Stamp);
+            ApplyLocalChanges(db.DbId, entry.Structural, entry.Stamp, remote: entry.Remote);
         }
     }
 
@@ -954,7 +975,8 @@ public partial class MainWindow : Window
     // снова — остальные части к тому времени уже свежие (их отметки новее) и не трогаются.
     /// <param name="links">Коммит мог поменять ребра связей: блоку ссылок панели есть что перечитать.
     /// Пересчет автосвязей без изменений (<see cref="FlushRelationChanges"/>) их не меняет.</param>
-    private void ApplyLocalChanges(int dbId, bool structural, long stamp, bool links = true)
+    /// <param name="remote">Только чужие правки: пересчет всего списка таблицы — с паузой.</param>
+    private void ApplyLocalChanges(int dbId, bool structural, long stamp, bool links = true, bool remote = false)
     {
         if (_workspace.Get(dbId) is not { } db) return;
 
@@ -995,13 +1017,44 @@ public partial class MainWindow : Window
         if (steps.Has(RefreshPlan.Steps.Tasks))    _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true);
 
         if (steps.Has(RefreshPlan.Steps.ConstructorFull))      ConstructorModule.Refresh();
-        else if (steps.Has(RefreshPlan.Steps.ConstructorRows)) ConstructorModule.RefreshRowsRemote();
+        else if (steps.Has(RefreshPlan.Steps.ConstructorRows)) RefreshConstructorRows(dbId, stamp, remote);
 
         if (steps.Has(RefreshPlan.Steps.RecordPanel)) RecordPanel.ReloadFromDb();
         if (steps.Has(RefreshPlan.Steps.RecordPanelBacklinks)) RecordPanel.RefreshBacklinks();
 
         if (steps.Has(RefreshPlan.Steps.Retry))
-            DispatcherTimer.RunOnce(() => ApplyLocalChanges(dbId, structural, stamp, links), LocalRetryDelay);
+            DispatcherTimer.RunOnce(() => ApplyLocalChanges(dbId, structural, stamp, links, remote), LocalRetryDelay);
+    }
+
+    // Строки открытой таблицы. Чужая правка при отборе или сортировке пересчитывает весь список не
+    // чаще RefreshPlan.RemoteFullReloadGapMs: правки, пришедшие в паузу, применяются одним
+    // пересчетом в ее конце. Отметка таблицы до тех пор старая, так что любой другой повод
+    // (своя правка, смена вида) обновит ее раньше, и отложенный пересчет окажется не нужен.
+    private void RefreshConstructorRows(int dbId, long stamp, bool remote)
+    {
+        if (remote && ConstructorModule.RowsReloadAll)
+        {
+            var now = Environment.TickCount64;
+            var wait = RefreshPlan.RemoteFullReloadWait(_remoteFullReloadAt, now);
+            if (wait > 0)
+            {
+                if (_remoteRowsDue.Count == 0)
+                    DispatcherTimer.RunOnce(ApplyDueRemoteRows, TimeSpan.FromMilliseconds(wait));
+                _remoteRowsDue[dbId] = Math.Max(_remoteRowsDue.GetValueOrDefault(dbId), stamp);
+                return;
+            }
+            _remoteFullReloadAt = now;
+        }
+        ConstructorModule.RefreshRowsRemote();
+    }
+
+    private void ApplyDueRemoteRows()
+    {
+        var due = _remoteRowsDue.ToList();
+        _remoteRowsDue.Clear();
+        // Первая обновит таблицу, остальные увидят свежую отметку и ничего не сделают.
+        foreach (var (dbId, stamp) in due)
+            ApplyLocalChanges(dbId, structural: false, stamp, links: false, remote: true);
     }
 
     // Коллекция другой базы показывает данные этой через свойство «Связь» (названия целей,

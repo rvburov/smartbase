@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -126,14 +127,64 @@ internal static class DatabaseLoadChecks
                         if (used >= 100) Console.WriteLine($"thread={id} cpu_ms={used}");
                     }
                 }
+                var faults = MinimizedPhase(sharedPaths);
                 if (ws.Mounted.Count != expected) throw new InvalidOperationException("Потеряно подключение.");
-                return 0;
+                return faults;
             }
             finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+
+            // Свернутое окно копит чужие правки и применяет их одним обновлением при возврате:
+            // пока свернуто, боковые панели не перечитывают общие базы, после возврата — перечитывают.
+            int MinimizedPhase(string[] shared)
+            {
+                var ids = shared.Select(p => ws.Mounted.Single(m => m.Path == p).DbId).ToArray();
+                var trees = new[] { "CalendarSidebar", "TasksSidebar", "ConstructorSidebar" }
+                    .Select(n => window.FindControl<SmartBase.Controls.Components.SidebarTree>(n)!).ToArray();
+                long[] Stamps() => trees.SelectMany(t => ids.Select(t.ReadStampOf)).ToArray();
+                window.WindowState = WindowState.Minimized;
+                Pump();
+                var before = Stamps();
+                var phaseCpu = CpuByThread();
+                long next = 0;
+                var writes = 0;
+                while (clock.ElapsedMilliseconds < 22000)
+                {
+                    if (clock.ElapsedMilliseconds >= next && clock.ElapsedMilliseconds < 19000)
+                    {
+                        foreach (var path in shared) RemoteWrite(path, "field");
+                        writes += shared.Length;
+                        next += 3000;
+                    }
+                    Pump();
+                }
+                var held = typeof(MainWindow).GetField("_flushOnShow",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(window) is true;
+                var quiet = Stamps().SequenceEqual(before);
+                Console.WriteLine($"phase=minimized_remote4_field remote_writes={writes}");
+                Report("minimized_remote4_field");
+                foreach (var (id, t) in CpuByThread())
+                {
+                    var used = t - phaseCpu.GetValueOrDefault(id);
+                    if (used >= 100) Console.WriteLine($"thread={id} cpu_ms={used}");
+                }
+                window.WindowState = WindowState.Normal;
+                while (clock.ElapsedMilliseconds < 3000) Pump();
+                var caught = Stamps().Zip(before).All(p => p.First > p.Second);
+                Report("restored");
+                var ok = held && quiet && caught;
+                Console.WriteLine(ok ? "minimized_check ok"
+                    : $"minimized_check НЕ ПРОШЛО: накоплено={held} тихо={quiet} догнало={caught}");
+                return ok ? 0 : 1;
+            }
 
             void Pump()
             {
                 var t = Stopwatch.GetTimestamp();
+                // Без своего цикла сообщений таймеры окна (пауза копилки 300 мс, проход связей)
+                // поднимаются, только когда в очередь что-то приходит, — и задание раньше таймера
+                // успевает его перезапустить. Пустое задание на каждом шаге дает им сработать
+                // вовремя, как в приложении.
+                Dispatcher.UIThread.Post(static () => { }, DispatcherPriority.Background);
                 Dispatcher.UIThread.RunJobs();
                 window.UpdateLayout();
                 longest = Math.Max(longest, Stopwatch.GetElapsedTime(t).TotalMilliseconds);
