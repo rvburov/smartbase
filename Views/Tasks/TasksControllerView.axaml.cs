@@ -163,7 +163,8 @@ public partial class TasksControllerView : UserControl
     /// показывал старые карточки, пока человек не переключит галочку. Перечитывается тихо: список
     /// уже на экране, и волна «Загрузка…» на нем выглядела бы как открытие заново.
     /// </param>
-    public void SetActiveIds(Dictionary<int, HashSet<int>> activeByDb, bool force = false)
+    public void SetActiveIds(Dictionary<int, HashSet<int>> activeByDb, bool force = false,
+                             IReadOnlySet<int>? changed = null)
     {
         // Тот же набор галочек — перечитывать нечего. Сайдбар присылает его и когда ничего не
         // менял (возврат в раздел, перемонтирование базы), а на большой базе каждый лишний
@@ -172,7 +173,7 @@ public partial class TasksControllerView : UserControl
 
         var quiet = force && TaskLoadPlan.SameActiveIds(_activeByDb, activeByDb);
         _activeByDb = activeByDb;
-        RefreshCurrent(quiet);
+        RefreshCurrent(quiet, quiet ? changed : null);
     }
 
     // Обновить набор смонтированных БД (live add/remove) без переподписки обработчиков.
@@ -270,7 +271,7 @@ public partial class TasksControllerView : UserControl
     /// волна «Загрузка…» на ее месте выглядит так, будто раздел открылся заново. То же правило
     /// в «Расписании» календаря: оно зовет это «пересборкой без свежести».
     /// </param>
-    private void RefreshCurrent(bool quiet = false)
+    private void RefreshCurrent(bool quiet = false, IReadOnlySet<int>? changed = null)
     {
         // Скрытый раздел не читает: на старте (раздел по умолчанию — конструктор) каждая
         // подключенная база запускала полное чтение раздела по всем базам, и эти чтения шли
@@ -282,10 +283,12 @@ public partial class TasksControllerView : UserControl
             _deferredQuiet &= quiet;
             return;
         }
+        // Переиспользуем только законченный снимок при тех же базах и галочках.
+        if (_loadDeferred || _loadsRunning != 0 || !_snapshotComplete) changed = null;
         if (_loadDeferred) quiet &= _deferredQuiet;
         _loadDeferred  = false;
         _deferredQuiet = true;
-        _ = LoadAsync(quiet);
+        _ = LoadAsync(quiet, changed);
     }
 
     private bool _loadDeferred;
@@ -301,10 +304,10 @@ public partial class TasksControllerView : UserControl
                                                         Avalonia.Threading.DispatcherPriority.Background);
     }
 
-    private async Task LoadAsync(bool quiet = false)
+    private async Task LoadAsync(bool quiet, IReadOnlySet<int>? changed)
     {
         _loadsRunning++;
-        try { await LoadCoreAsync(quiet); }
+        try { await LoadCoreAsync(quiet, changed); }
         finally
         {
             _loadsRunning--;
@@ -314,8 +317,11 @@ public partial class TasksControllerView : UserControl
         }
     }
 
-    private async Task LoadCoreAsync(bool quiet)
+    private bool _snapshotComplete;
+
+    private async Task LoadCoreAsync(bool quiet, IReadOnlySet<int>? changed)
     {
+        _snapshotComplete = false;
         DataStamp = ChangeBus.Now();
         var gen       = ++_gen;
         _viewGen++;
@@ -331,7 +337,7 @@ public partial class TasksControllerView : UserControl
         var oldOffset = TaskList.ScrollOffset;
         // Порог медленности: чтение раздела по всем допущенным базам дольше Diag.UiOpen — в журнал.
         using var slow = Logging.Diag.Measure("загрузка раздела «Задачи»", Logging.Diag.UiOpen, $"баз {_dbs.Count}");
-        var work      = LoadAllAsync(gen);
+        var work      = LoadAllAsync(gen, changed);
 
         // Оверлей — только если загрузка дольше 400 мс (как сетка календаря) И показывать
         // нечего: при правке задачи на экране уже есть верный список.
@@ -380,16 +386,20 @@ public partial class TasksControllerView : UserControl
     private async Task<(List<TaskRecord> Tasks,
                         Dictionary<(int DbId, int ColId), ConstructorRepository.TaskCollectionStats> Stats,
                         bool TasksRead)>
-        LoadAllAsync(long gen)
+        LoadAllAsync(long gen, IReadOnlySet<int>? changed)
     {
         var databases = _dbs.Select(d =>
             (d.DbId, d.Name, d.Repo, Active: _activeByDb?.GetValueOrDefault(d.DbId)?.ToHashSet())).ToList();
-        var perDb = await Task.WhenAll(databases.Select(async d =>
+        bool Read(int id) => changed is null || changed.Contains(id);
+        var perDb = await Task.WhenAll(databases.Where(d => Read(d.DbId)).Select(async d =>
             (d.DbId, Data: await SectionRead.RunAsync(d.Repo, d.Name, () =>
                 SectionRead.Isolated(d.Repo, repo => new TaskMetadata(repo.GetAllCollections(),
                     repo.GetTaskStages(d.Active), repo.GetUserOptions(), repo.GetTaskCollectionStats(d.Active)))))));
         if (gen != _gen) throw new OperationCanceledException();
         var metadata = perDb.Where(d => d.Data is not null).ToDictionary(d => d.DbId, d => d.Data!);
+        foreach (var (id, previous) in _metadata)
+            if (!Read(id)) metadata[id] = previous;
+        var complete = metadata.Count == databases.Count;
         var stats = new Dictionary<(int DbId, int ColId), ConstructorRepository.TaskCollectionStats>();
         foreach (var (dbId, data) in metadata)
             foreach (var (colId, one) in data.Stats)
@@ -399,17 +409,28 @@ public partial class TasksControllerView : UserControl
         var result = new List<TaskRecord>();
         if (needTasks)
         {
-            var cards = await Task.WhenAll(databases.Where(d => metadata.ContainsKey(d.DbId)).Select(async d =>
+            // При переходе с виртуального списка обратно к обычному старых карточек нет.
+            var cards = await Task.WhenAll(databases.Where(d => metadata.ContainsKey(d.DbId) &&
+                (_loadedStale || Read(d.DbId))).Select(async d =>
                 (d.DbId, Part: await SectionRead.RunAsync(d.Repo, d.Name,
                     () => d.Repo.LoadTasksAsync(d.Active, TaskLoadCap)))));
             if (gen != _gen) throw new OperationCanceledException();
-            foreach (var (dbId, part) in cards)
+            var previousRows = changed is null ? null : _loaded.ToLookup(t => t.DbId);
+            var refreshed = cards.ToDictionary(c => c.DbId, c => c.Part);
+            foreach (var (dbId, _, _, _) in databases)
             {
-                if (part is null) continue;
+                if (!metadata.ContainsKey(dbId)) continue;
+                if (!refreshed.TryGetValue(dbId, out var part))
+                {
+                    if (previousRows is not null) result.AddRange(previousRows[dbId]);
+                    continue;
+                }
+                if (part is null) { complete = false; continue; }
                 foreach (var t in part) t.DbId = dbId;
                 result.AddRange(part);
             }
         }
+        _snapshotComplete = complete;
         _metadata = metadata;
         return (result, stats, needTasks);
     }

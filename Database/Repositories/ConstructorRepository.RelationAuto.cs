@@ -20,19 +20,25 @@ public partial class ConstructorRepository
     /// <summary>Предварительный подбор не меняет ни настройку поля, ни существующие ребра.</summary>
     public RelationAutoPreview PreviewAutoRelation(int fieldId, string? configJson = null,
         CancellationToken ct = default)
+        => ReadAutoPreview(fieldId, configJson, ct, immediate: false);
+
+    private RelationAutoPreview ReadAutoPreview(int fieldId, string? configJson, CancellationToken ct, bool immediate)
     {
         var field = db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fieldId);
         if (field is null) return AutoFailure(RelationAutoStatus.NoRule, null, "Свойство не найдено.");
         var proposed = ToDbField(field);
         if (configJson is not null) proposed.ConfigJson = configJson;
-        return PreviewAutoRelation(proposed, ct);
+        return ReadAutoPreview(proposed, ct, detailed: false, immediate);
     }
 
     /// <param name="detailed">Для окна подтверждения: еще и сколько записей совпало только без учета
     /// регистра и пробелов (второй, точный индекс целей).</param>
     public RelationAutoPreview PreviewAutoRelation(DbField proposedField, CancellationToken ct = default, bool detailed = false)
+        => ReadAutoPreview(proposedField, ct, detailed, immediate: false);
+
+    private RelationAutoPreview ReadAutoPreview(DbField proposedField, CancellationToken ct, bool detailed, bool immediate)
     {
-        try { return PreviewAutoRelationCore(CloneAutoField(proposedField), ct, detailed); }
+        try { return PreviewAutoRelationCore(CloneAutoField(proposedField), ct, detailed, immediate); }
         catch (OperationCanceledException) { return AutoFailure(RelationAutoStatus.Cancelled, proposedField, "Подбор отменен."); }
         catch (PermissionDeniedException) { return AutoFailure(RelationAutoStatus.NoAccess, proposedField, "Нет доступа к свойствам для подбора связей."); }
         catch (DbException) { return AutoFailure(RelationAutoStatus.Unavailable, proposedField, "База данных недоступна. Прежние связи сохранены."); }
@@ -89,7 +95,7 @@ public partial class ConstructorRepository
     }
 
     public RelationAutoApplyResult ApplyAutoRelation(int fieldId, string? configJson = null,
-        CancellationToken ct = default) => ApplyAutoRelation(PreviewAutoRelation(fieldId, configJson, ct), ct, freshPreview: true);
+        CancellationToken ct = default) => ApplyAutoRelation(ReadAutoPreview(fieldId, configJson, ct, immediate: configJson is null), ct, freshPreview: true);
 
     /// <summary>Применить просмотр, сделанный раньше: снимок перепроверяется в транзакции, чужая
     /// правка после просмотра дает Conflict.</summary>
@@ -105,7 +111,11 @@ public partial class ConstructorRepository
             var proposed = CloneAutoField(preview.ProposedField);
             var current = proposed.Id is int fid ? db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fid) : null;
             if (current is null || JsonSerializer.Serialize(ToDbField(current)) != JsonSerializer.Serialize(proposed))
+            {
+                if (preview.Fingerprint.Length == 0)
+                    return new(RelationAutoStatus.Conflict, 0, "Настройка изменилась во время подбора.");
                 SaveAutoRelationField(proposed, preview, ct);
+            }
             else
             {
                 Demand(PermAction.EditRecord, proposed.CollectionId);
@@ -234,7 +244,7 @@ public partial class ConstructorRepository
         _ => "Настройка автоподбора повреждена. Прежние связи сохранены.",
     };
 
-    private RelationAutoPreview PreviewAutoRelationCore(DbField field, CancellationToken ct, bool detailed = false)
+    private RelationAutoPreview PreviewAutoRelationCore(DbField field, CancellationToken ct, bool detailed, bool immediate)
     {
         ct.ThrowIfCancellationRequested();
         Demand(PermAction.ViewCollection, field.CollectionId);
@@ -383,7 +393,10 @@ public partial class ConstructorRepository
             changes.Add(new(source.RecordId, source.Title, Array.AsReadOnly(old), Array.AsReadOnly(wanted)));
         }
         ct.ThrowIfCancellationRequested();
-        var fingerprint = AutoFingerprint(field, rule, target, sources, targets, previous, allowed);
+        // Только внутренний проход без записи может обойтись без сериализации всех строк.
+        // Внешний просмотр и каждую запись по-прежнему проверяем целиком в транзакции.
+        var fingerprint = immediate && changes.Count == 0 ? ""
+            : AutoFingerprint(field, rule, target, sources, targets, previous, allowed);
         return new(ambiguous > 0 ? RelationAutoStatus.Ambiguous : RelationAutoStatus.Ready,
             field.Id ?? 0, field.CollectionId, field.ConfigJson,
             ambiguous > 0 ? AmbiguousMessage(ambiguous, examples, pairs.Count < RelationAutoRule.MaxPairs)

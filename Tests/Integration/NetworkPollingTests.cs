@@ -6,6 +6,44 @@ namespace SmartBase.Tests.Integration;
 public sealed class NetworkPollingTests
 {
     [Fact]
+    public async Task Only_a_fresh_verified_file_can_replace_one_scheduled_probe()
+    {
+        var app = TempDatabase.NewTempPath();
+        var local = TempDatabase.NewTempPath();
+        var path = TempDatabase.NewTempPath();
+        var previous = DbHealthMonitor.ProbeOverride;
+        try
+        {
+            using var registry = DatabaseRegistry.Open(local, app);
+            using var ws = Workspace.Attach(registry, DatabaseManager.Open(1, "местная", local));
+            NetworkPath.ForceNetwork(path);
+            DatabaseManager.CreateSqliteFile(path);
+            var db = Assert.IsType<DatabaseManager>(ws.Mount(registry.Add("общая", path)));
+            // Обе фоновые чистки после монтирования сами открывают файл со сверкой номера.
+            // Даем им завершиться, иначе между тиками может появиться вторая законная проверка.
+            db.WaitMaintenance();
+            using var queue = new MountQueue(ws);
+            using var monitor = new DbHealthMonitor(ws, queue);
+            var probed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            DbHealthMonitor.ProbeOverride = file =>
+            {
+                if (file == path) probed.TrySetResult();
+                return (true, true);
+            };
+            db.Constructor.GetAllCollections();
+            Assert.False(monitor.RequestProbe(db, urgent: false));
+            Assert.True(monitor.RequestProbe(db, urgent: false));
+            await probed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            DbHealthMonitor.ProbeOverride = previous;
+            NetworkPath.Forget(path);
+            foreach (var file in new[] { path, local, app }) TempDatabase.Cleanup(file);
+        }
+    }
+
+    [Fact]
     public async Task A_burst_of_busy_reports_checks_only_the_affected_database_once()
     {
         var app = TempDatabase.NewTempPath();

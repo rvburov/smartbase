@@ -535,6 +535,7 @@ public partial class MainWindow : Window
             SharedCellEdits.RecoveryChanged -= RefreshDraftButton;
             ChangeBus.Committed -= OnLocalCommit;   // событие статическое — не держать окно
             _localFlushTimer?.Stop();
+            _retryTimer?.Stop();
             _changes.Dispose();
             _health.Dispose();
             _mountQueue.Dispose();
@@ -924,9 +925,9 @@ public partial class MainWindow : Window
     // одним обновлением, когда окно вернется (а не на каждом опросе чужих правок).
     private bool WindowAway => !IsVisible || WindowState == WindowState.Minimized;
     private bool _flushOnShow;
-    // Чужие правки, чей пересчет всего списка таблицы отложен (RefreshPlan.RemoteFullReloadWait):
-    // база → момент последней правки. Время прошлого такого пересчета — _remoteFullReloadAt.
-    private readonly Dictionary<int, long> _remoteRowsDue = [];
+    // Пересчет при сортировке/отборе нужен только для той же открытой таблицы.
+    private (int DbId, int? Collection)? _remoteRowsDue;
+    private (int DbId, int? Collection) CurrentTable => (_currentConstructorDbId, ConstructorModule.CurrentCollectionId);
     private long _remoteFullReloadAt;
 
     // С потока записи (UI или фонового), синхронно внутри SaveChanges/Commit: запомнить и
@@ -954,20 +955,27 @@ public partial class MainWindow : Window
         _localFlushTimer?.Stop();
         if (WindowAway)
         {
-            _flushOnShow = !_localChanges.IsEmpty;
+            _flushOnShow = HasPendingEditors || !_localChanges.IsEmpty;
             return;
         }
         _flushOnShow = false;
-        foreach (var entry in _localChanges.Drain())
+        RetryEditors();
+        var batch = _localChanges.Drain();
+        if (batch.Any(e => e.Structural)) _calendarView?.ForgetCalendarDates();
+        var mounted = _workspace.Mounted;
+        var changed = mounted.Where(m => batch.Any(e => string.Equals(e.DbPath, m.Path, StringComparison.OrdinalIgnoreCase)))
+                             .Select(m => m.DbId).ToHashSet();
+        foreach (var entry in batch)
         {
             // База еще монтируется (миграции, сиды) или уже отключена — ее покажет SyncMountedToUi,
             // когда она встанет в рабочее пространство.
-            var db = _workspace.Mounted.FirstOrDefault(m =>
+            var db = mounted.FirstOrDefault(m =>
                 string.Equals(m.Path, entry.DbPath, StringComparison.OrdinalIgnoreCase));
             if (db is null) continue;
 
             _lastChange[db.DbId] = Math.Max(_lastChange.GetValueOrDefault(db.DbId), entry.Stamp);
-            ApplyLocalChanges(db.DbId, entry.Structural, entry.Stamp, remote: entry.Remote);
+            ApplyLocalChanges(db.DbId, entry.Structural, entry.Stamp, remote: entry.Remote,
+                hasRemote: entry.HasRemote, changed: changed);
         }
     }
 
@@ -978,11 +986,20 @@ public partial class MainWindow : Window
     /// <param name="links">Коммит мог поменять ребра связей: блоку ссылок панели есть что перечитать.
     /// Пересчет автосвязей без изменений (<see cref="FlushRelationChanges"/>) их не меняет.</param>
     /// <param name="remote">Только чужие правки: пересчет всего списка таблицы — с паузой.</param>
-    private void ApplyLocalChanges(int dbId, bool structural, long stamp, bool links = true, bool remote = false)
+    private void ApplyLocalChanges(int dbId, bool structural, long stamp, bool links = true, bool remote = false,
+                                   bool hasRemote = false, IReadOnlySet<int>? changed = null)
     {
         if (_workspace.Get(dbId) is not { } db) return;
+        if (WindowAway)
+        {
+            // В том числе отложенный пересчет строк и результат фонового подбора связей.
+            _localChanges.Add(db.Path, [new("update", structural ? "field" : "record", null)], stamp, remote);
+            _flushOnShow = true;
+            return;
+        }
 
-        var steps = RefreshPlan.After(new RefreshPlan.Screen(
+        // Своя запись ячейки передвигает DataStamp, хотя соседние строки и структура не прочитаны.
+        var screen = new RefreshPlan.Screen(
             CommitStamp:             stamp,
             Structural:              structural,
             ActiveModule:            _activeModule,
@@ -993,11 +1010,12 @@ public partial class MainWindow : Window
             CalendarStamp:           _calendarView?.DataStamp ?? long.MaxValue,
             TasksStamp:              _tasksView?.DataStamp ?? long.MaxValue,
             ConstructorShowsDb:      _currentConstructorDbId == dbId && ConstructorModule.IsVisible,
-            ConstructorStamp:        ConstructorModule.DataStamp,
-            CellEditing:             ConstructorModule.IsCellEditing,
+            ConstructorStamp:        hasRemote ? 0 : ConstructorModule.DataStamp,
+            CellEditing:             ConstructorModule.IsCellEditing ||
+                                     (hasRemote && SharedCellEdits.Busy(CurrentConstructorRepo)),
             RecordPanelShowsDb:      _recordPanelLogicalOpen && (RecordPanel.Shows(db.Constructor)
                                      || RecordPanel.Shown is { } panel && LinksTo(panel.Repo, panel.CollectionId, db)),
-            RecordPanelStamp:        RecordPanel.DataStamp,
+            RecordPanelStamp:        hasRemote ? 0 : RecordPanel.DataStamp,
             RecordPanelFocused:      RecordPanel.IsKeyboardFocusWithin ||
                                      SmartBase.ViewModels.ConstructorDb.SharedCellEdits.Busy(db.Constructor),
             RecordPanelBacklinkSource: links && _recordPanelLogicalOpen && RecordPanel.BacklinksWatch(db.Constructor),
@@ -1005,7 +1023,8 @@ public partial class MainWindow : Window
             ConstructorLinksDb:      ConstructorModule.IsVisible && _currentConstructorDbId != dbId
                                      && ConstructorModule.CurrentCollectionId is int shown
                                      && _workspace.Get(_currentConstructorDbId) is { } viewDb
-                                     && LinksTo(viewDb.Constructor, shown, db)));
+                                     && LinksTo(viewDb.Constructor, shown, db));
+        var steps = RefreshPlan.After(screen);
 
         // Сайдбары — раньше разделов: набор галочек читается уже с перестроенного дерева.
         // Перечитывается только эта база — остальные деревья строят из своих снимков.
@@ -1013,26 +1032,76 @@ public partial class MainWindow : Window
         if (steps.Has(RefreshPlan.Steps.TasksSidebar))       TasksSidebar.Refresh(dbId);
         if (steps.Has(RefreshPlan.Steps.ConstructorSidebar)) ConstructorSidebar.Refresh(dbId);
         // Подсказка календаря «нет полей-дат» опрашивает базы только после правки структуры.
-        if (structural) _calendarView?.ForgetCalendarDates();
+        if (structural && changed is null) _calendarView?.ForgetCalendarDates();
 
         if (steps.Has(RefreshPlan.Steps.Calendar)) _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
-        if (steps.Has(RefreshPlan.Steps.Tasks))    _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true);
+        if (steps.Has(RefreshPlan.Steps.Tasks))    _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true, changed: changed);
 
         if (steps.Has(RefreshPlan.Steps.ConstructorFull))      ConstructorModule.Refresh();
-        else if (steps.Has(RefreshPlan.Steps.ConstructorRows)) RefreshConstructorRows(dbId, stamp, remote);
+        else if (steps.Has(RefreshPlan.Steps.ConstructorRows)) RefreshConstructorRows(remote);
 
         if (steps.Has(RefreshPlan.Steps.RecordPanel)) RecordPanel.ReloadFromDb();
         if (steps.Has(RefreshPlan.Steps.RecordPanelBacklinks)) RecordPanel.RefreshBacklinks();
 
         if (steps.Has(RefreshPlan.Steps.Retry))
-            DispatcherTimer.RunOnce(() => ApplyLocalChanges(dbId, structural, stamp, links, remote), LocalRetryDelay);
+        {
+            // Запоминаем только заблокированные части. Общая отметка боковой панели при чтении
+            // одной базы не меняется, поэтому повтор всего плана снова читал бы три дерева.
+            var waiting = RefreshPlan.After(screen with { CellEditing = false, RecordPanelFocused = false }) & ~steps;
+            if (waiting.Has(RefreshPlan.Steps.ConstructorFull) || waiting.Has(RefreshPlan.Steps.ConstructorRows))
+            {
+                DeferTable(waiting.Has(RefreshPlan.Steps.ConstructorFull));
+            }
+            if (waiting.Has(RefreshPlan.Steps.RecordPanel)) _retryPanel = _lastOpened;
+            ScheduleEditorRetry();
+        }
+    }
+
+    private DispatcherTimer? _retryTimer;
+    private (int DbId, int? Collection)? _retryTable;
+    private (int DbId, int RecordId)? _retryPanel;
+    private bool _retryStructure;
+    private bool HasPendingEditors => _retryTable.HasValue || _retryPanel.HasValue;
+
+    private void DeferTable(bool full)
+    {
+        _retryStructure = full || (_retryTable == CurrentTable && _retryStructure);
+        _retryTable = CurrentTable;
+    }
+
+    private void ScheduleEditorRetry()
+    {
+        if (!HasPendingEditors || _relationChangesClosed) return;
+        _retryTimer ??= new DispatcherTimer(LocalRetryDelay, DispatcherPriority.Background, (_, _) => RetryEditors());
+        if (!_retryTimer.IsEnabled) _retryTimer.Start();
+    }
+
+    private void RetryEditors()
+    {
+        _retryTimer?.Stop();
+        if (!HasPendingEditors || _relationChangesClosed) return;
+        if (WindowAway) { _flushOnShow = true; return; }
+        if (!ConstructorModule.IsVisible || _retryTable != CurrentTable) _retryTable = null;
+        if (_retryTable.HasValue && !ConstructorModule.IsCellEditing && !SharedCellEdits.Busy(CurrentConstructorRepo))
+        {
+            _retryTable = null;
+            if (_retryStructure) ConstructorModule.Refresh();
+            else RefreshConstructorRows(remote: true);
+        }
+        if (!_recordPanelLogicalOpen || _retryPanel != _lastOpened) _retryPanel = null;
+        if (_retryPanel.HasValue && !RecordPanel.IsKeyboardFocusWithin &&
+            (RecordPanel.Shown is not { } panel || !SharedCellEdits.Busy(panel.Repo)))
+        {
+            _retryPanel = null;
+            RecordPanel.ReloadFromDb();
+        }
+        ScheduleEditorRetry();
     }
 
     // Строки открытой таблицы. Чужая правка при отборе или сортировке пересчитывает весь список не
     // чаще RefreshPlan.RemoteFullReloadGapMs: правки, пришедшие в паузу, применяются одним
-    // пересчетом в ее конце. Отметка таблицы до тех пор старая, так что любой другой повод
-    // (своя правка, смена вида) обновит ее раньше, и отложенный пересчет окажется не нужен.
-    private void RefreshConstructorRows(int dbId, long stamp, bool remote)
+    // пересчетом в ее конце. Свое сохранение ячейки не отменяет этот пересчет.
+    private void RefreshConstructorRows(bool remote)
     {
         if (remote && ConstructorModule.RowsReloadAll)
         {
@@ -1040,9 +1109,9 @@ public partial class MainWindow : Window
             var wait = RefreshPlan.RemoteFullReloadWait(_remoteFullReloadAt, now);
             if (wait > 0)
             {
-                if (_remoteRowsDue.Count == 0)
+                if (!_remoteRowsDue.HasValue)
                     DispatcherTimer.RunOnce(ApplyDueRemoteRows, TimeSpan.FromMilliseconds(wait));
-                _remoteRowsDue[dbId] = Math.Max(_remoteRowsDue.GetValueOrDefault(dbId), stamp);
+                _remoteRowsDue = CurrentTable;
                 return;
             }
             _remoteFullReloadAt = now;
@@ -1052,11 +1121,11 @@ public partial class MainWindow : Window
 
     private void ApplyDueRemoteRows()
     {
-        var due = _remoteRowsDue.ToList();
-        _remoteRowsDue.Clear();
-        // Первая обновит таблицу, остальные увидят свежую отметку и ничего не сделают.
-        foreach (var (dbId, stamp) in due)
-            ApplyLocalChanges(dbId, structural: false, stamp, links: false, remote: true);
+        var due = _remoteRowsDue;
+        _remoteRowsDue = null;
+        if (_relationChangesClosed || !ConstructorModule.IsVisible || due != CurrentTable) return;
+        DeferTable(full: false);
+        RetryEditors();
     }
 
     // Коллекция другой базы показывает данные этой через свойство «Связь» (названия целей,

@@ -18,13 +18,13 @@ public sealed class ChangeBatch
     /// колонки таблицы перестраиваются; иначе достаточно обновить строки и события.</param>
     /// <param name="Remote">В пачке только чужие правки (поллер): своих среди них нет.</param>
     public sealed record Entry(string DbPath, IReadOnlySet<string> Types, long Stamp, bool Structural,
-                               bool Remote = false);
+                               bool Remote = false, bool HasRemote = false);
 
     private sealed class Bucket
     {
         public readonly HashSet<string> Types = [];
         public long Stamp;
-        public bool Local;
+        public bool Local, HasRemote;
     }
 
     private readonly Dictionary<string, Bucket> _byDb = new(StringComparer.OrdinalIgnoreCase);
@@ -50,6 +50,7 @@ public sealed class ChangeBatch
                 _byDb[dbPath] = bucket = new Bucket();
 
             bucket.Local |= !remote;
+            bucket.HasRemote |= remote;
             foreach (var c in changes) bucket.Types.Add(c.TargetType);
             if (stamp > bucket.Stamp) bucket.Stamp = stamp;
             return wasEmpty;
@@ -63,7 +64,7 @@ public sealed class ChangeBatch
         {
             var list = new List<Entry>(_byDb.Count);
             foreach (var (path, b) in _byDb)
-                list.Add(new Entry(path, b.Types, b.Stamp, b.Types.Any(ChangeBus.IsStructural), Remote: !b.Local));
+                list.Add(new Entry(path, b.Types, b.Stamp, b.Types.Any(ChangeBus.IsStructural), Remote: !b.Local, HasRemote: b.HasRemote));
             _byDb.Clear();
             return list;
         }

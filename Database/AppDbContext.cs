@@ -104,6 +104,10 @@ public class AppDbContext : DbContext
         }
     }
 
+    // Только свежее открытие общей SQLite без пула, после сверки постоянного номера файла.
+    private bool _unpooledSharedFile;
+    internal static event Action<string, int>? SharedFileVerified;
+
     private void CheckExpectedFile(DbConnection conn)
     {
         using var cmd = conn.CreateCommand();
@@ -111,7 +115,11 @@ public class AppDbContext : DbContext
         try
         {
             if (int.TryParse(cmd.ExecuteScalar() as string, System.Globalization.NumberStyles.None,
-                             System.Globalization.CultureInfo.InvariantCulture, out var id) && id == ExpectedBaseId) return;
+                             System.Globalization.CultureInfo.InvariantCulture, out var id) && id == ExpectedBaseId)
+            {
+                if (_unpooledSharedFile) SharedFileVerified?.Invoke(_dbPath, id);
+                return;
+            }
         }
         catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode == 1)
         {
@@ -316,6 +324,7 @@ public class AppDbContext : DbContext
             // Подключение — из SqliteGate: открывается под замком своего пула (обход гонки пула
             // Microsoft.Data.Sqlite, см. там). Закрывает его сам контекст.
             var shared = NetworkPath.IsNetwork(_dbPath);
+            _unpooledSharedFile = shared;
             options.UseSqlite(SqliteGate.NewConnection(SqliteConnectionString(_dbPath, shared), shared),
                               contextOwnsConnection: true,
                               o => o.CommandTimeout(WaitSeconds(shared)));

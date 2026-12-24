@@ -37,12 +37,13 @@ public sealed class TaskEventReader(Func<IReadOnlyList<DatabaseManager>> openedD
     private Dictionary<int, long> _cursors = AppSettings.LoadTaskEventCursors();
     private Dictionary<int, long> _pending = [];
     // Последнее пустое чтение базы: подключение, счет правок до чтения, курсор и время.
-    private readonly Dictionary<int, (DatabaseManager Db, long Version, long Cursor, long At)> _quiet = [];
+    private readonly Dictionary<int, (WeakReference<DatabaseManager> Db, long Version, long Cursor, long At)> _quiet = [];
 
     private bool Quiet(DatabaseManager db, long version, long cursor)
     {
         lock (_lock)
-            return _quiet.TryGetValue(db.DbId, out var q) && ReferenceEquals(q.Db, db) && q.Version == version
+            return _quiet.TryGetValue(db.DbId, out var q) && q.Db.TryGetTarget(out var target)
+                   && ReferenceEquals(target, db) && q.Version == version
                    && q.Cursor == cursor && Environment.TickCount64 - q.At < (long)QuietLimit.TotalMilliseconds;
     }
 
@@ -54,7 +55,14 @@ public sealed class TaskEventReader(Func<IReadOnlyList<DatabaseManager>> openedD
         Dictionary<int, long> cursors;
         lock (_lock) cursors = new Dictionary<int, long>(_cursors);
 
-        foreach (var db in openedDbs())
+        var mounted = openedDbs();
+        lock (_lock)
+        {
+            var ids = mounted.Select(db => db.DbId).ToHashSet();
+            foreach (var id in _quiet.Keys.Where(id => !ids.Contains(id)).ToArray()) _quiet.Remove(id);
+        }
+
+        foreach (var db in mounted)
         {
             try
             {
@@ -74,7 +82,7 @@ public sealed class TaskEventReader(Func<IReadOnlyList<DatabaseManager>> openedD
                 lock (_lock)
                 {
                     if (version is { } read && rows.Count == 0 && next == cursor)
-                        _quiet[db.DbId] = (db, read, cursor, Environment.TickCount64);
+                        _quiet[db.DbId] = (new(db), read, cursor, Environment.TickCount64);
                     else _quiet.Remove(db.DbId);
                 }
 
@@ -124,6 +132,10 @@ public sealed class TaskEventReader(Func<IReadOnlyList<DatabaseManager>> openedD
 
         // Намеченное чтением отбрасываем: включили тумблер — показываем только то, что
         // случится дальше.
-        lock (_lock) _pending = tails;
+        lock (_lock)
+        {
+            _quiet.Clear();
+            _pending = tails;
+        }
     }
 }

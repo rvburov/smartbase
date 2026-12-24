@@ -49,6 +49,8 @@ public partial class MainWindow
         ScheduleRelationChanges();
     }
 
+    private long _lastRemotePass;
+
     private void ScheduleRelationChanges()
     {
         if (_relationChangesRunning) return;
@@ -57,7 +59,11 @@ public partial class MainWindow
             _relationChangesTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
             _relationChangesTimer.Tick += FlushRelationChanges;
         }
-        if (!_relationChangesTimer.IsEnabled) _relationChangesTimer.Start();
+        if (!_relationChangesTimer.IsEnabled)
+        {
+            _relationChangesTimer.Interval = TimeSpan.FromMilliseconds(250);
+            _relationChangesTimer.Start();
+        }
     }
 
     private bool MountsInProgress() =>
@@ -96,6 +102,20 @@ public partial class MainWindow
         {
             _relationChangesTimer?.Start();
             return;
+        }
+        // Журнал не сообщает номера строк. Объединяем частые широкие пересчеты,
+        // не задерживая свои точечные правки и проверку после подключения базы.
+        if (!_relationRefreshAll && _relationChanges.Values.All(c => c.CollectionId == RelationDataChange.AnyCollection))
+        {
+            var now = Environment.TickCount64;
+            var gap = WindowAway ? 15000 : RefreshPlan.RemoteFullReloadGapMs;
+            if (_lastRemotePass != 0 && now - _lastRemotePass < gap)
+            {
+                _relationChangesTimer!.Interval = TimeSpan.FromMilliseconds(gap - (now - _lastRemotePass));
+                _relationChangesTimer.Start();
+                return;
+            }
+            _lastRemotePass = now;
         }
         var refreshAll = _relationRefreshAll;
         _relationRefreshAll = false;

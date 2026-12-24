@@ -125,7 +125,7 @@ internal static class DatabaseLoadChecks
                     // Чужая правка читает только свою базу: при разделе без данных этих баз (фазы без
                     // module) остальные базы почти не читаются — допускаем обновление списка свойств-
                     // связей по сроку (одна-две команды). До правки 23.12.2026 было 7–91 на базу.
-                    if (module is null && phase.StartsWith("remote", StringComparison.Ordinal))
+                    if (phase.StartsWith("remote", StringComparison.Ordinal) || phase == "tasks_remote4")
                     {
                         var touched = targets.Select(Path.GetFileName).ToHashSet();
                         var extra = byDb.Where(p => p.Key != "app.db" && !touched.Contains(p.Key) && p.Value > 2)
@@ -140,11 +140,84 @@ internal static class DatabaseLoadChecks
                         if (used >= 100) Console.WriteLine($"thread={id} cpu_ms={used}");
                     }
                 }
+                // Одно изменение при уже открытых задачах. Помимо регулярной сверки правил
+                // ожидаем чтение раздела только по измененной базе.
+                RemoteWrite(sharedPaths[0], "record");
+                ((ChangePoller)typeof(MainWindow).GetField("_changes",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                    .GetValue(window)!).PollNow();
+                while (clock.ElapsedMilliseconds < 3500) Pump();
+                var single = Report("tasks_remote1");
+                var oneDb = Path.GetFileName(sharedPaths[0]);
+                var oneOk = single.GetValueOrDefault(oneDb) >= 2 &&
+                    single.All(p => p.Key == oneDb || p.Key == "app.db" || p.Value <= 1);
+                Console.WriteLine(oneOk ? "tasks_remote1_check ok" : "tasks_remote1_check НЕ ПРОШЛО");
+                if (!oneOk) faults++;
                 faults += MinimizedPhase(sharedPaths);
+                faults += EditorPhase(sharedPaths[0]);
                 if (ws.Mounted.Count != expected) throw new InvalidOperationException("Потеряно подключение.");
                 return faults;
             }
             finally { window.Close(); Dispatcher.UIThread.RunJobs(); }
+
+            // Коллега переименовал коллекцию во время ввода. Повтор не должен снова
+            // читать деревья и не должен потеряться из-за последующей своей записи.
+            int EditorPhase(string path)
+            {
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic |
+                                                              System.Reflection.BindingFlags.Instance;
+                void Wait(int ms)
+                {
+                    var until = clock.ElapsedMilliseconds + ms;
+                    while (clock.ElapsedMilliseconds < until) Pump();
+                }
+                var db = ws.Mounted.Single(m => m.Path == path);
+                var col = db.Constructor.GetAllCollections().First();
+                var record = db.Constructor.AddRecord(new DbRecord { CollectionId = col.Id!.Value, Title = "Старая" });
+                var module = window.FindControl<Views.ConstructorDb.ConstructorControllerView>("ConstructorModule")!;
+                var table = module.FindControl<Views.ConstructorDb.TableView>("TableViewCtrl")!;
+                var grid = table.FindControl<Views.ConstructorDb.DrawnGrid.GridPanel>("RecordsGrid")!;
+                var title = module.FindControl<Controls.Components.NavbarConstructor>("NavbarConstructor")!
+                                  .FindControl<TextBlock>("TitleDisplay")!;
+                var tree = window.FindControl<Controls.Components.SidebarTree>("ConstructorSidebar")!;
+                var poller = (ChangePoller)typeof(MainWindow).GetField("_changes", flags)!.GetValue(window)!;
+                typeof(MainWindow).GetMethod("ShowModule", flags)!.Invoke(window, ["constructor"]);
+                typeof(MainWindow).GetField("_currentConstructorDbId", flags)!.SetValue(window, db.DbId);
+                module.OpenFrom(db.Constructor, col.Id.Value, col.Name);
+                typeof(MainWindow).GetMethod("ApplyConstructorContentVisibility", flags)!.Invoke(window, [true]);
+                Wait(2000);
+                grid.Rows!.EnsureRange(0, 0);
+                Wait(800);
+                var row = grid.Rows![0];
+                var editing = table.GetType().GetProperty("IsCellEditing")!;
+                editing.SetValue(table, true);
+                var before = tree.ReadStampOf(db.DbId);
+                using (var conn = SqliteGate.NewConnection($"Data Source={path};Pooling=False"))
+                {
+                    conn.Open();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "UPDATE db_collections SET Name='Новое имя' WHERE Id=$id";
+                    cmd.Parameters.AddWithValue("$id", col.Id.Value);
+                    cmd.ExecuteNonQuery();
+                }
+                RemoteWrite(path, "collection");
+                poller.PollNow();
+                Wait(1300);
+                var once = tree.ReadStampOf(db.DbId);
+                Wait(2300);
+                window.WindowState = WindowState.Minimized;
+                Wait(2400);
+                var stable = once > before && tree.ReadStampOf(db.DbId) == once;
+                row["__title__"] = "Своё значение";
+                editing.SetValue(table, false);
+                Wait(1200);
+                window.WindowState = WindowState.Normal;
+                Wait(3500);
+                var saved = db.Constructor.GetRecord(record.Id!.Value, true)?.Title == "Своё значение";
+                var ok = stable && saved && title.Text == "Новое имя";
+                Console.WriteLine(ok ? "editor_check ok" : $"editor_check НЕ ПРОШЛО: дерево={stable}, запись={saved}, заголовок={title.Text}");
+                return ok ? 0 : 1;
+            }
 
             // Свернутое окно копит чужие правки и применяет их одним обновлением при возврате:
             // пока свернуто, боковые панели не перечитывают общие базы, после возврата — перечитывают.

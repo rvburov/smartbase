@@ -84,6 +84,23 @@ public sealed class TaskEventReaderTests
     }
 
     [Fact]
+    public void Removing_database_invalidates_the_quiet_period_but_keeps_the_cursor()
+    {
+        AppSettings.AttachStore(new FakeSettingsDatabase());
+        using var db = new TempDatabase();
+        IReadOnlyList<DatabaseManager> mounted = [db.Manager];
+        var reader = new TaskEventReader(() => mounted, _ => 0);
+        reader.Read();
+        reader.Commit();
+        Assert.Empty(reader.Read());
+        mounted = [];
+        Assert.Empty(reader.Read());
+        Enqueue(db, CurrentUser.Key, CurrentUser.DisplayName, recordId: 11);
+        mounted = [db.Manager];
+        Assert.Equal(11, Assert.Single(reader.Read()).RecordId);
+    }
+
+    [Fact]
     public void First_acquaintance_seeds_the_cursor_and_replays_nothing()
     {
         AppSettings.AttachStore(new FakeSettingsDatabase());

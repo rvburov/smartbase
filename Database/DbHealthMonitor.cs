@@ -80,6 +80,7 @@ public sealed class DbHealthMonitor : IDisposable
         _ws    = ws;
         _queue = queue;
         _timer = new Timer(_ => Tick(), null, Timeout.Infinite, Timeout.Infinite);
+        AppDbContext.SharedFileVerified += NoteVerifiedFile;
     }
 
     public void Start() => _timer.Change(ProbePeriodMs, ProbePeriodMs);
@@ -87,6 +88,7 @@ public sealed class DbHealthMonitor : IDisposable
     public void Dispose()
     {
         lock (_gate) { _disposed = true; _lost.Clear(); _probing.Clear(); }
+        AppDbContext.SharedFileVerified -= NoteVerifiedFile;
         _timer.Dispose();
     }
 
@@ -210,6 +212,16 @@ public sealed class DbHealthMonitor : IDisposable
 
     // ── Основной цикл ───────────────────────────────────────────────────────────
 
+    // Повторная проба после свежего подключения с тем же номером файла ничего не добавляет.
+    // Старый дескриптор поллера сюда не попадает. Сигналы ошибок проверяются без пропусков.
+    private void NoteVerifiedFile(string path, int baseId)
+    {
+        if (FindMounted(path) is not { IsShared: true } db || db.Constructor.MountedBaseId != baseId ||
+            !string.Equals(db.Path, path, StringComparison.Ordinal)) return;
+        lock (_gate)
+            if (!_disposed && _ws.Get(db.DbId) == db) _serverResponse[db.DbId] = Environment.TickCount64;
+    }
+
     // Успешный запрос к журналу PostgreSQL уже проверил связь с сервером.
     // Для файлов SQLite даже успешное чтение старого дескриптора не заменяет свежую пробу.
     internal void NoteServerResponse(DatabaseManager db)
@@ -223,25 +235,27 @@ public sealed class DbHealthMonitor : IDisposable
 
     // Внеплановый сигнал об одной базе не должен создавать по запросу ко всем остальным.
     // Одновременные сигналы объединяются с уже идущей проверкой.
-    private void RequestProbe(DatabaseManager db, bool urgent, bool fromBusy = false)
+    // Возвращает true, если проверка действительно отправлена в фон.
+    internal bool RequestProbe(DatabaseManager db, bool urgent, bool fromBusy = false)
     {
         var id = db.DbId;
-        if (id == _ws.Default.DbId) return;
+        if (id == _ws.Default.DbId) return false;
         lock (_gate)
         {
-            if (_disposed || _lost.ContainsKey(id) || _ws.Get(id) != db) return;
+            if (_disposed || _lost.ContainsKey(id) || _ws.Get(id) != db) return false;
             if (urgent) _urgent.Add(id);
             if (fromBusy) _busyReported.Add(id);
-            if (_probing.ContainsKey(id)) return;
-            if (!_urgent.Contains(id) && _serverResponse.Remove(id, out var seen)
+            if (_probing.ContainsKey(id)) return false;
+            if (_serverResponse.Remove(id, out var seen) && !_urgent.Contains(id) && !_busyShown.Contains(id)
                 && Environment.TickCount64 - seen < ProbeWaitMs)
             {
                 _failStreak.Remove(id);
-                return;
+                return false;
             }
             _probing[id] = db;
         }
         _ = Task.Run(() => ProbeMounted(db));
+        return true;
     }
 
     private void Tick()

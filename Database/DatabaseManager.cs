@@ -324,7 +324,7 @@ public sealed partial class DatabaseManager : IDisposable
     /// недоступной сетевой шаре не должна вешать закрытие приложения. Вышли за предел —
     /// закрываемся как раньше: хуже, чем было, не станет.
     /// </summary>
-    private void WaitMaintenance()
+    internal void WaitMaintenance()
     {
         if (_maintenance.Count == 0) return;
         try { Task.WaitAll([.. _maintenance], MaintenanceWaitMs); }

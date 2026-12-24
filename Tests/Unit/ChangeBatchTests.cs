@@ -27,6 +27,7 @@ public sealed class ChangeBatchTests
 
         Assert.True(entries[@"C:\db\a.db"].Remote);
         Assert.False(entries[@"C:\db\b.db"].Remote);
+        Assert.True(entries[@"C:\db\b.db"].HasRemote);
     }
 
     [Fact]

@@ -19,7 +19,10 @@ internal static class SectionRead
     internal static Task<T> Isolated<T>(ConstructorRepository source, Func<ConstructorRepository, T> read) =>
         Task.Run(() =>
         {
-            using var context = new AppDbContext(source.DbPath);
+            using var context = new AppDbContext(source.DbPath)
+            {
+                ExpectedBaseId = source.UsesSharedCellQueue ? source.MountedBaseId : 0,
+            };
             context.ApplyPerformancePragmas();
             return read(new ConstructorRepository(context) { Permissions = source.Permissions });
         });

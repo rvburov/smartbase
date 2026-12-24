@@ -547,7 +547,7 @@ public partial class CalendarControllerView : UserControl
     // включенным показом. Считаем по ФЛАГАМ, а не по числу событий в окне: пустой март у
     // размеченной коллекции — это просто пустой март, и подсказка там была бы неправдой.
     // Галочки коллекций в сайдбаре тоже не смотрим — снятая галочка это осознанный фильтр.
-    // Запрос дешевый (db_fields — десятки строк), но идет на потоке окна и по каждой базе, а у
+    // Проверка идет в фоне по каждой базе, а у
     // сетевой базы каждый запрос заново открывает файл. Поэтому ответ помнится до правки
     // структуры (ForgetCalendarDates — главное окно: свой коммит сразу, чужая правка через
     // копилку) или смены набора баз, а не спрашивается на каждом обновлении: чужая правка
@@ -569,22 +569,45 @@ public partial class CalendarControllerView : UserControl
         }
     }
 
-    private void UpdateNoCalendarDatesHint()
+    private int? _checkingDates;
+
+    private async void UpdateNoCalendarDatesHint()
     {
-        bool? known;
-        int forgotten;
-        lock (_calendarDatesLock) (known, forgotten) = (_calendarDates, _calendarDatesForgotten);
-        var any = known == true;
-        if (known is null)
+        int version;
+        lock (_calendarDatesLock)
         {
-            foreach (var d in _dbs)
-                if (d.Repo.HasAnyCalendarDateField()) { any = true; break; }
-            lock (_calendarDatesLock)
-                if (_calendarDatesForgotten == forgotten) _calendarDates = any;
+            if (_calendarDates is bool known)
+            {
+                NoCalendarDatesHint.IsVisible = !known && _dbs.Count > 0;
+                return;
+            }
+            version = _calendarDatesForgotten;
+            if (_checkingDates == version) return;
+            _checkingDates = version;
         }
 
-        NoCalendarDatesHint.IsVisible = !any && _dbs.Count > 0;
+        // Не показываем пустой календарь как подтвержденный результат при сбое чтения.
+        NoCalendarDatesHint.IsVisible = false;
+        bool any = false, failed = false;
+        foreach (var d in _dbs.ToArray())
+        {
+            var result = await SectionRead.RunAsync(d.Repo, d.Name, () =>
+                SectionRead.Isolated(d.Repo, r => new DateHint(r.HasAnyCalendarDateField())));
+            lock (_calendarDatesLock)
+                if (version != _calendarDatesForgotten) return;
+            if (result?.Any == true) { any = true; break; }
+            failed |= result is null;
+        }
+        lock (_calendarDatesLock)
+        {
+            if (version != _calendarDatesForgotten) return;
+            _checkingDates = null;
+            if (any || !failed) _calendarDates = any;
+        }
+        NoCalendarDatesHint.IsVisible = !any && !failed && _dbs.Count > 0;
     }
+
+    private sealed record DateHint(bool Any);
 
     // Точечная правка сетки НА МЕСТЕ: мутирует снимок последней загрузки и перерисовывает
     // текущий вид без чтения окна из БД. false — снимок не соответствует текущему окну/виду

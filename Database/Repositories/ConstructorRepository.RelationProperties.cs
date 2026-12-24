@@ -61,21 +61,28 @@ public partial class ConstructorRepository
         if (fieldKey.Contains(RelationConfig.KeySeparator)) return ReadCompositePropertyValues(collectionId, fieldKey, ids);
         var query = db.DbRecords.AsNoTracking().Where(r => r.CollectionId == collectionId);
         if (ids is not null) query = query.Where(r => ids.Contains(r.Id));
-        var records = query.OrderBy(r => r.Position).ThenBy(r => r.Id).ToList();
-        if (records.Count == 0) return [];
+        var ordered = query.OrderBy(r => r.Position).ThenBy(r => r.Id);
+        // Название — частый ключ автосвязи. Не загружаем прочие колонки записи.
         if (fieldKey == RelationConfig.TitleField)
-            return records.Select(r => new RelationPropertyValue(r.Id, r.Title ?? "", r.Title ?? "", r.Title ?? "", "text", null)).ToList();
+            return ordered.Select(r => new RelationPropertyValue(r.Id, r.Title, r.Title, r.Title, "text", null)).ToList();
+        var records = ordered.ToList();
+        if (records.Count == 0) return [];
         var field = int.TryParse(fieldKey, out var fid)
             ? db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fid && f.CollectionId == collectionId)
             : null;
         if (field is null)
             return records.Select(r => new RelationPropertyValue(r.Id, r.Title ?? "", "", RelationProperty.MissingField, "", null)).ToList();
         var recordIds = records.Select(r => r.Id).ToList();
-        var rawValues = db.DbFieldValues.AsNoTracking()
-            .Where(v => v.FieldId == field.Id && recordIds.Contains(v.RecordId))
-            .ToDictionary(v => v.RecordId, v => v.Value);
+        // Для производных и системных свойств сырые значения из db_field_values не используются.
+        Dictionary<int, string> rawValues = [];
         if (field.FieldType == "date_period")
             rawValues = DatePeriodColumnValues(ToDbField(field), recordIds);
+        else if (field.FieldType is not ("lookup" or "rollup" or "relation" or "created_at" or "updated_at" or "created_by" or "updated_by"))
+        {
+            var values = db.DbFieldValues.AsNoTracking().Where(v => v.FieldId == field.Id);
+            if (ids is not null) values = values.Where(v => recordIds.Contains(v.RecordId));
+            rawValues = values.ToDictionary(v => v.RecordId, v => v.Value);
+        }
         Dictionary<int, string>? relationDisplay = null;
         Dictionary<int, string>? relationRaw = null;
         if (field.FieldType is "lookup" or "rollup")
