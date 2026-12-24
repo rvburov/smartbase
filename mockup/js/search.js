@@ -30,23 +30,16 @@ export const plural = (count, one, few, many) => {
 const counted = (count, one, few, many) => `${count} ${plural(count, one, few, many)}`;
 
 // Что ищет поиск — в порядке разделов панели: от групп дерева к записям.
+// hint — коротко для плитки «Где искать», where — полностью, в ее подсказке.
 export const kinds = [
-  { key: 'group', title: 'Группы', icon: 'IconFolder', where: 'по названию' },
-  { key: 'collection', title: 'Коллекции', icon: 'IconCollection', where: 'по названию' },
-  { key: 'property', title: 'Свойства', icon: 'IconSliders', where: 'по названию и типу («Дата», «Файл», «Пользователь»…)' },
-  { key: 'record', title: 'Записи', icon: 'IconFileText', where: 'по названию и значениям всех свойств (текст, числа, даты, статусы, люди, файлы и описание)' },
+  { key: 'group', title: 'Группы', icon: 'IconFolder', hint: 'по названию', where: 'по названию' },
+  { key: 'collection', title: 'Коллекции', icon: 'IconCollection', hint: 'по названию', where: 'по названию' },
+  { key: 'property', title: 'Свойства', icon: 'IconSliders', hint: 'название и тип', where: 'по названию и типу («Дата», «Файл», «Пользователь»…)' },
+  { key: 'record', title: 'Записи', icon: 'IconFileText', hint: 'все значения', where: 'по названию и значениям всех свойств (текст, числа, даты, статусы, люди, файлы и описание)' },
 ];
 
 // Где искать: место в дереве. Значение — часть названия группы или коллекции.
 const placeKeys = ['группа', 'коллекция'];
-// Как уточнить запрос: что значит и пример на данных макета. Щелчок по строке выполняет пример.
-export const refinements = [
-  { title: 'Точная фраза', example: '"исходные данные"' },
-  { title: 'Значение свойства записи', example: '[Статус:В работе]' },
-  { title: 'Без этого условия', example: 'комплект -[Статус:Выполнено]' },
-  { title: 'Только в одной коллекции', example: 'коллекция:"Рабочие материалы" отчет' },
-  { title: 'Любое из слов', example: 'план ИЛИ отчет' },
-];
 
 // Описание записи хранится в Markdown: ищется и показывается текст без разметки.
 const stripMarkdown = text => String(text || '')

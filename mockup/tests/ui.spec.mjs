@@ -508,17 +508,28 @@ test('общий поиск ищет только данные: группы, к
   await expect(input).toHaveAttribute('placeholder', 'Поиск по данным'); await expect(input).toHaveValue('');
   await page.keyboard.press('Control+Shift+F');
   await expect(panel).toBeVisible(); await expect(input).toBeFocused(); await expect(input).toHaveAttribute('aria-expanded', 'true');
-  // Где ищет поиск, видно сразу; значков регистра, пояснения и фильтра нет.
-  await expect(panel.locator('.sb-search-scope')).toHaveText(['Все', 'Группы', 'Коллекции', 'Свойства', 'Записи']);
-  await expect(scope('all')).toHaveAttribute('aria-checked', 'true');
-  await expect(panel.locator('.sb-search-about li b')).toHaveText(['Группы', 'Коллекции', 'Свойства', 'Записи']);
-  // Вид данных и где он ищется — через двоеточие, без длинного тире; углы блока — как у кнопок, 8.
-  await expect(panel.locator('.sb-search-about li').first()).toHaveText('Группы: по названию');
-  await expect(panel.locator('.sb-search-about li').nth(2)).toHaveText('Свойства: по названию и типу («Дата», «Файл», «Пользователь»…)');
-  await expect(panel.locator('.sb-search-about')).not.toContainText('—');
-  expect(await panel.locator('.sb-search-about').evaluate(element => getComputedStyle(element).borderRadius)).toBe('8px');
-  await expect(panel.locator('[data-search-option], .sb-search-explain')).toHaveCount(0);
-  await expect(panel.locator('.sb-search-example .sb-search-refine')).toHaveCount(5);
+  // Пока запрос пуст, где ищет поиск — плитками «Где искать»: название, что ищется и сколько этого в базе;
+  // «Все» выбрана, кнопок разделов сверху нет. Полностью «где ищет» — в подсказке плитки; углы — 8.
+  const tile = name => panel.locator(`[data-search-tile="${name}"]`);
+  await expect(panel.locator('.sb-search-scopes')).toBeHidden();
+  await expect(panel.locator('.sb-search-tile-title')).toHaveText(['Все', 'Группы', 'Коллекции', 'Свойства', 'Записи']);
+  await expect(panel.locator('.sb-search-tile-hint')).toHaveText(['везде сразу', 'по названию', 'по названию', 'название и тип', 'все значения']);
+  await expect(panel.locator('.sb-search-tile-count')).toHaveText(['19', '1', '2', '9', '7']);
+  await expect(tile('all')).toHaveAttribute('aria-checked', 'true');
+  await expect(tile('property')).toHaveAttribute('title', 'Свойства: по названию и типу («Дата», «Файл», «Пользователь»…)');
+  expect(await tile('all').evaluate(element => getComputedStyle(element).borderRadius)).toBe('8px');
+  // Справки «Как уточнить поиск» нет: пока ничего не искали, в панели одна «Где искать».
+  expect(await panel.locator('.sb-search-section').evaluateAll(items => items.map(item => item.getAttribute('aria-label')))).toEqual(['Где искать']);
+  await expect(panel.locator('.sb-search-about, [data-search-option], .sb-search-explain, [data-search-toggle], .sb-search-example')).toHaveCount(0);
+  // Плитка выбирает раздел: набранный запрос ищет только там, сверху — тот же раздел кнопкой.
+  await tile('record').click(); await expect(input).toBeFocused(); await expect(tile('record')).toHaveAttribute('aria-checked', 'true');
+  await input.fill('материал'); await expect(panel.locator('.sb-search-scopes')).toBeVisible();
+  await expect(scope('record')).toHaveAttribute('aria-checked', 'true'); await expect(results).toHaveCount(2);
+  await scope('all').click(); await input.fill('');
+  // С клавиатуры: Tab из поля — к выбранной плитке, стрелки и Home переключают раздел.
+  await input.press('Tab'); await expect(tile('all')).toBeFocused();
+  await page.keyboard.press('ArrowRight'); await expect(tile('group')).toBeFocused(); await expect(tile('group')).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Home'); await expect(tile('all')).toBeFocused(); await expect(tile('all')).toHaveAttribute('aria-checked', 'true');
   // Клавиши внизу — плашки одной высоты, стрелки — значками программы.
   const keys = panel.locator('.sb-search-keys kbd');
   expect(await keys.evaluateAll(items => items.map(item => [item.textContent, item.querySelector('[data-icon-resource]')?.dataset.iconResource || '',
@@ -604,11 +615,12 @@ test('общий поиск ищет только данные: группы, к
   await expect(stage(page).locator('.sb-record-pane [data-record-field="title"]')).toHaveValue('Отчет по этапу');
   await expect(stage(page).locator('.sb-constructor-table tr.sb-current-record')).toHaveAttribute('data-record-id', '7');
   await expect(stage(page).locator('.sb-record-pane .sb-property-card[data-property="code"]')).toHaveClass(/sb-search-found/);
-  // Пустой запрос показывает недавние; пример из «Как уточнить поиск» выполняется щелчком.
+  // Пустой запрос показывает недавние; щелчок по недавнему запросу выполняет его.
   await page.keyboard.press('Control+Shift+F'); await input.fill('');
   await expect(panel.locator('.sb-search-recent')).toHaveText(['ПР-024.07', 'пользователь', 'материал']);
-  await panel.locator('.sb-search-example', { hasText: 'Значение свойства записи' }).click();
-  await expect(input).toHaveValue('[Статус:В работе]'); await expect(results).toHaveCount(2);
+  await panel.locator('.sb-search-recent', { hasText: 'ПР-024.07' }).click(); await expect(input).toBeFocused();
+  await expect(input).toHaveValue('ПР-024.07'); await expect(results.locator('.sb-search-title')).toHaveText(['Отчет по этапу']);
+  await input.fill('[Статус:В работе]'); await expect(results).toHaveCount(2);
   // Escape закрывает только поиск: окно без панелей просмотра остается развернутым.
   await page.locator('#window-max').click(); await expect(page.locator('.studio-bar')).toBeHidden();
   await page.keyboard.press('Control+Shift+F'); await expect(input).toBeFocused();
@@ -617,6 +629,12 @@ test('общий поиск ищет только данные: группы, к
   // Поле отпускает фокус и снова показывает подпись; запрос вернется при следующем открытии.
   await expect(input).not.toBeFocused(); await expect(input).toHaveValue(''); await expect(input).toHaveAttribute('aria-expanded', 'false');
   await page.keyboard.press('Control+Shift+F'); await expect(input).toHaveValue('[Статус:В работе]');
+  await page.keyboard.press('Escape');
+  // «Очистить» убирает недавние запросы вместе с заголовком, курсор остается в поле.
+  await page.keyboard.press('Control+Shift+F'); await input.fill('');
+  await panel.locator('[data-search-clear="recent"]').click(); await expect(input).toBeFocused();
+  await expect(panel.locator('.sb-search-recent')).toHaveCount(0);
+  await expect(panel.locator('[role="group"][aria-label="Недавние запросы"]')).toHaveCount(0);
   await page.keyboard.press('Escape');
 });
 
@@ -726,13 +744,15 @@ test('запись, скрытую отбором таблицы, поиск о�
   await expect(page.locator('#workbench-status')).toHaveText('');
 });
 
-test('пока открыт поиск, окно затемнено вместе с полосой, кроме поля и кнопок окна; щелчок по затемнению только закрывает поиск', async ({ page }) => {
+test('пока открыт поиск, затемнено все окно, и место кнопок окна тоже; кнопки окна над затемнением; щелчок по затемнению только закрывает поиск', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1100 });
   await page.goto('/index.html?theme=light&os=windows&search-delay=0#/screen/constructor'); await enter(page);
   await page.locator('#scale-picker').selectOption('1');
   const panel = root(page).locator('.sb-search-panel'), scrim = root(page).locator('.sb-window > .sb-search-scrim');
   const barScrim = root(page).locator('.sb-titlebar > .sb-search-scrim');
   const at = (x, y) => page.evaluate(([x, y]) => { const element = document.elementFromPoint(x, y); return element?.closest('.sb-search-scrim') ? 'scrim' : element?.closest('.sb-search-panel') ? 'panel' : element?.closest('.sb-titlebar') ? 'bar' : element?.closest('#window-caption') ? 'caption' : element?.closest('.sb-stage') ? 'stage' : 'other'; }, [x, y]);
+  // Что лежит под верхним элементом точки: затемнение под кнопкой окна видно сквозь ее прозрачный фон.
+  const dimmedUnder = (x, y) => page.evaluate(([x, y]) => document.elementsFromPoint(x, y).some(element => element.matches('.sb-titlebar > .sb-search-scrim')), [x, y]);
   const center = box => [box.x + box.width / 2, box.y + box.height / 2];
   const row = stage(page).locator('.sb-constructor-table tr[data-record-id="4"] .sb-number-cell button');
   const rowPoint = center(await row.boundingBox());
@@ -743,11 +763,11 @@ test('пока открыт поиск, окно затемнено вместе
   await create.focus();
   await page.keyboard.press('Control+Shift+F');
   await expect(panel).toBeVisible(); await expect(scrim).toBeVisible(); await expect(barScrim).toBeVisible();
-  // Затемнение накрывает всю рабочую область под полосой: 1331 × 813, и саму полосу до кнопок окна
-  // Windows (3 × 46); цвет — затемнение за окнами макета.
+  // Затемнение накрывает всю рабочую область под полосой: 1331 × 813, и всю полосу 1331 × 40, вместе
+  // с местом кнопок окна Windows (3 × 46); цвет — затемнение за окнами макета.
   const [win, layer, barLayer] = [await root(page).locator('.sb-window').boundingBox(), await scrim.boundingBox(), await barScrim.boundingBox()];
   expect([layer.x - win.x, layer.y - win.y, layer.width, layer.height].map(Math.round)).toEqual([0, 40, 1331, 813]);
-  expect([barLayer.x - win.x, barLayer.y - win.y, barLayer.width, barLayer.height].map(Math.round)).toEqual([0, 0, 1331 - 138, 40]);
+  expect([barLayer.x - win.x, barLayer.y - win.y, barLayer.width, barLayer.height].map(Math.round)).toEqual([0, 0, 1331, 40]);
   for (const element of [scrim, barScrim]) expect(await element.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(await tokenColor(page, '--overlay'));
   // Поле, кнопки окна и список найденного — над затемнением; значок с названием, тема, масштаб, угол
   // полосы за скруглением поля и таблица — под ним.
@@ -757,8 +777,11 @@ test('пока открыт поиск, окно затемнено вместе
   expect(await at(...center(await root(page).locator('[data-titlebar="theme"]').boundingBox()))).toBe('scrim');
   expect(await at(...center(await root(page).locator('.sb-titlebar-name').boundingBox()))).toBe('scrim');
   expect(await at(...center(await root(page).locator('[data-titlebar="zoom-in"]').boundingBox()))).toBe('scrim');
-  expect(await at(...center(await page.locator('#window-close').boundingBox()))).toBe('caption');
-  expect(await at(...center(await page.locator('#window-min').boundingBox()))).toBe('caption');
+  for (const id of ['#window-close', '#window-min']) {
+    const point = center(await page.locator(id).boundingBox());
+    expect(await at(...point)).toBe('caption');
+    expect(await dimmedUnder(...point)).toBe(true);
+  }
   expect(await at(...center(await panel.boundingBox()))).toBe('panel');
   expect(await at(...rowPoint)).toBe('scrim');
   // Щелчок по затемненной кнопке темы только закрывает поиск: тема прежняя.
@@ -777,13 +800,15 @@ test('пока открыт поиск, окно затемнено вместе
   // Следующий щелчок уже попадает в таблицу.
   await page.mouse.click(...rowPoint);
   await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/constructor-record');
-  // В macOS светофор слева не затемнен: затемнение полосы начинается с 80, где значок программы.
+  // В macOS полоса затемнена тоже целиком; светофор слева — над затемнением.
   await page.goto('/index.html?theme=light&os=mac&search-delay=0#/screen/constructor'); await enter(page);
   await page.keyboard.press('Control+Shift+F');
   await expect(barScrim).toBeVisible();
   const [macWin, macBar] = [await root(page).locator('.sb-window').boundingBox(), await barScrim.boundingBox()];
-  expect([macBar.x - macWin.x, macBar.y - macWin.y, macBar.width, macBar.height].map(Math.round)).toEqual([80, 0, 1331 - 80, 40]);
-  expect(await at(...center(await page.locator('#window-close').boundingBox()))).toBe('caption');
+  expect([macBar.x - macWin.x, macBar.y - macWin.y, macBar.width, macBar.height].map(Math.round)).toEqual([0, 0, 1331, 40]);
+  const light = center(await page.locator('#window-close').boundingBox());
+  expect(await at(...light)).toBe('caption');
+  expect(await dimmedUnder(...light)).toBe(true);
   expect(await at(...center(await root(page).locator('.sb-titlebar-icon').boundingBox()))).toBe('scrim');
   // В темной теме затемнение сильнее — свой цвет темы.
   await page.goto('/index.html?theme=dark&os=windows&search-delay=0#/screen/constructor'); await enter(page);
@@ -795,6 +820,24 @@ test('пока открыт поиск, окно затемнено вместе
   await panel.locator('.sb-search-result').first().waitFor();
   await page.keyboard.press('Enter');
   await expect(scrim).toBeHidden(); await expect(barScrim).toBeHidden();
+});
+
+test('панели начинаются сразу под полосой заголовка, вплотную к кнопкам окна; по бокам и снизу — зазор 6', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await page.goto('/index.html?theme=light&os=windows#/screen/constructor'); await enter(page);
+  await page.locator('#scale-picker').selectOption('1');
+  const [win, caption, navigation, content] = [await root(page).locator('.sb-window').boundingBox(), await page.locator('#window-caption').boundingBox(),
+    await stage(page).locator('.pane-navigation').boundingBox(), await stage(page).locator('.sb-collection-pane').boundingBox()];
+  expect(Math.round(caption.y + caption.height - win.y)).toBe(40);
+  for (const pane of [navigation, content]) {
+    expect(Math.round(pane.y - win.y)).toBe(40);
+    expect(Math.round(win.y + win.height - (pane.y + pane.height))).toBe(6);
+  }
+  expect(Math.round(navigation.x - win.x)).toBe(6);
+  expect(Math.round(win.x + win.width - (content.x + content.width))).toBe(6);
+  // Под крестиком — сама панель, а не подложка окна.
+  const [closeX, closeBottom] = [caption.x + caption.width - 23, caption.y + caption.height + 1];
+  expect(await page.evaluate(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('.sb-collection-pane')), [closeX, closeBottom])).toBe(true);
 });
 
 test('у записи — значки разделов календаря, задач и конструктора; Enter открывает ее там, где пользователь', async ({ page }) => {
@@ -809,9 +852,9 @@ test('у записи — значки разделов календаря, за
     await expect(result.locator('.sb-search-title')).not.toHaveText('');
     return result;
   };
-  // Пояснение пустой панели — только о том, что и как ищется.
+  // Пустая панель: где искать — пятью плитками, рамки-пояснения нет.
   await page.keyboard.press('Control+Shift+F');
-  await expect(panel.locator('.sb-search-about li')).toHaveCount(4); await expect(panel.locator('.sb-search-about p')).toHaveCount(0);
+  await expect(panel.locator('.sb-search-tile')).toHaveCount(5); await expect(panel.locator('.sb-search-about')).toHaveCount(0);
   // Справа под путем — значки разделов без текста, в порядке и цветах левой панели; дата, исполнитель
   // и стадия — в подсказке.
   let result = await find('ПР-024.07');
@@ -976,7 +1019,7 @@ for (const module of modules) {
   });
 }
 
-test('окно 1331×813, значки 50, дерево 252, зазоры 6 и навбар 56', async ({ page }) => {
+test('окно 1331×813, значки 50, дерево 252, зазоры 6 по бокам, сверху вплотную и навбар 56', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1100 });
   await go(page);
   await page.locator('#scale-picker').selectOption('1');
@@ -992,7 +1035,7 @@ test('окно 1331×813, значки 50, дерево 252, зазоры 6 и �
   expect(actual.width).toBeCloseTo(1331, 0); expect(actual.height).toBeCloseTo(813, 0);
   expect(actual.activity.x).toBeCloseTo(6, 0); expect(actual.activity.width).toBeCloseTo(50, 0);
   expect(actual.sidebar.x).toBeCloseTo(56, 0); expect(actual.sidebar.width).toBeCloseTo(252, 0);
-  expect(actual.main.x).toBeCloseTo(314, 0); expect(actual.main.y).toBeCloseTo(6, 0);
+  expect(actual.main.x).toBeCloseTo(314, 0); expect(actual.main.y).toBeCloseTo(0, 0);
   expect(actual.navbar.height).toBeCloseTo(56, 0); expect(actual.fontSize).toBe('12px');
 });
 

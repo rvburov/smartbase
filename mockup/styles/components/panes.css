@@ -1,7 +1,7 @@
 /* Рабочие панели окна: навигация, рабочая область, карточка записи, оглавление.
    Панели скруглены и разделены зазором, размеры меняют разделители (js/studio/panes.js).
-   В программе панели разделены линиями без зазоров (Views/MainWindow.axaml) —
-   это новый вид, который сначала согласуется в макете.
+   Сверху зазора нет: панели начинаются сразу под полосой заголовка, вплотную к кнопкам окна.
+   В программе — Views/MainWindow.axaml (Border.pane, зазор PaneGap); там сверху пока зазор 6.
    Слой: компонент. Цвета — через переменные tokens.css. Подключается после разделов. */
 
 .sb-stage.sb-panes {
@@ -9,7 +9,7 @@
   --pane-side:252px; --pane-record:384px; --pane-properties:300px; --pane-guide:280px; --pane-allday:40px;
   --panel-radius:9px; --gap:6px; --pane-rail:50px;
   --panel-lift:0 0 0 1px var(--pane-edge),0 2px 5px var(--pane-shadow);
-  padding:var(--gap);
+  padding:0 var(--gap) var(--gap);
   grid-template-columns:calc(var(--pane-rail) + var(--pane-side)) var(--gap) minmax(0,1fr);
   grid-template-rows:minmax(0,1fr);
   background:var(--pane-bed);

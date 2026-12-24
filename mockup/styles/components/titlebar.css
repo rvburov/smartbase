@@ -100,16 +100,16 @@
 .sb-titlebar-rule { flex:none; width:1px; height:18px; margin:0 6px; background:var(--border-strong); }
 [data-os=mac] .sb-titlebar-rule-caption { display:none; }
 
-/* Пока открыт поиск, окно затемнено, чтобы список найденного не сливался с окном под ним: рабочая
-   область и сама полоса — значок с названием, тема и масштаб. Яркими остаются поле поиска, список
-   найденного и место кнопок окна — в Windows справа (3 × 46), в macOS светофор слева (80). Щелчок по
-   затемнению только закрывает поиск. Цвет — ColorOverlay программы (--overlay). В программе это один
-   слой с вырезами (CutoutScrim), здесь — два: под полосой и на ней, под полем и списком. Рабочая
-   область изолирована: ее слои не поднимаются над затемнением. */
+/* Пока открыт поиск, затемнено все окно, чтобы список найденного не сливался с окном под ним: рабочая
+   область и вся полоса — значок с названием, тема, масштаб и место кнопок окна. Яркими остаются только
+   поле поиска и список найденного. Кнопки окна (в Windows справа, светофор macOS слева) рисует рамка
+   окна поверх затемнения: их знаки четкие, а нажимаются они с первого щелчка. Щелчок по затемнению
+   только закрывает поиск. Цвет — ColorOverlay программы (--overlay). Здесь два слоя: под полосой и на
+   ней, под полем и списком. В программе — один слой CutoutScrim; вырез под кнопками окна там пока
+   есть, его убирают при переносе (ROADMAP). Рабочая область изолирована: ее слои не поднимаются над
+   затемнением. */
 .sb-search-scrim { position:absolute; z-index:5; inset:var(--titlebar-height) 0 0; background:var(--overlay); }
 .sb-titlebar > .sb-search-scrim { z-index:1; inset:0; }
-[data-os=windows] .sb-titlebar > .sb-search-scrim { right:calc(3 * 46px); }
-[data-os=mac] .sb-titlebar > .sb-search-scrim { left:80px; }
 .sb-titlebar-search { position:relative; z-index:2; }
 
 /* Список найденного раскрывается под полем, через 4 от его края, поверх рабочей области. Он шире поля,
@@ -165,18 +165,36 @@
 .sb-search-scope[aria-checked=true] .sb-search-scope-count { color:inherit; }
 .sb-search-scope-empty:not([aria-checked=true]) { color:var(--muted); }
 
-/* Где ищет поиск — пока запрос пуст. Скругление как у кнопок и самой панели. */
-.sb-search-about {
-  margin:8px 12px 2px;
-  padding:9px 12px 10px;
+/* Кнопки разделов — только у набранного запроса; у пустого разделы — плитки «Где искать». */
+.sb-search-scopes[hidden] { display:none; }
+
+/* Где искать — пока запрос пуст: пять плиток в ряд, название целиком, под ним что ищется и сколько этого
+   в базе. Выбранная — синей рамкой и фоном, как раздел сверху у набранного запроса. */
+.sb-search-tiles { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; padding:2px 12px 4px; }
+.sb-search-tile {
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  min-width:0;
+  padding:9px 10px;
+  border:1px solid var(--border);
   border-radius:var(--radius-medium);
-  background:var(--surface-2);
+  background:var(--bg);
+  color:var(--heading);
+  font:inherit;
+  text-align:left;
+  cursor:pointer;
 }
-.sb-search-about strong { display:block; margin-bottom:5px; color:var(--heading); font-weight:var(--font-weight-bold); }
-.sb-search-about ul { display:grid; gap:4px; margin:0; padding:0; list-style:none; }
-.sb-search-about li { display:flex; align-items:flex-start; gap:8px; color:var(--muted); }
-.sb-search-about li > svg { flex:none; margin-top:1px; }
-.sb-search-about b { color:var(--text); font-weight:var(--font-weight-bold); }
+.sb-search-tile:hover { background:var(--hover); }
+.sb-search-tile[aria-checked=true] { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
+.sb-search-tile:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
+.sb-search-tile-top { display:flex; align-items:center; gap:7px; min-width:0; }
+.sb-search-tile-top > svg { flex:none; color:var(--muted); }
+.sb-search-tile[aria-checked=true] .sb-search-tile-top > svg { color:currentColor; }
+.sb-search-tile-title, .sb-search-tile-hint { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sb-search-tile-low { display:flex; align-items:baseline; gap:6px; min-width:0; }
+.sb-search-tile-hint { flex:1; color:var(--muted); font-size:var(--font-size-small); }
+.sb-search-tile-count { flex:none; font-size:var(--font-size-medium); line-height:18px; font-weight:var(--font-weight-bold); font-variant-numeric:tabular-nums; }
 
 .sb-search-results {
   flex:1;
@@ -196,6 +214,22 @@
 .sb-search-heading strong { color:var(--heading); font-weight:var(--font-weight-bold); }
 .sb-search-heading > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .sb-search-heading-note { margin-left:auto; }
+/* Ссылка-действие справа в заголовке: «Очистить» у недавних запросов. */
+.sb-search-heading-action {
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  margin-left:auto;
+  padding:0;
+  border:0;
+  border-radius:var(--radius-x-s);
+  background:none;
+  color:var(--link);
+  font:inherit;
+  cursor:pointer;
+}
+.sb-search-heading-action:hover { text-decoration:underline; }
+.sb-search-heading-action:focus-visible { outline:1px solid var(--accent); outline-offset:2px; }
 .sb-search-group-count { margin-left:auto; padding:0 6px; border-radius:var(--radius-pill); background:var(--surface-2); font-variant-numeric:tabular-nums; }
 
 .sb-search-item {
@@ -230,7 +264,6 @@
 .sb-search-mark[data-search-open=calendar] { --icon-tint:var(--warning); }
 .sb-search-mark[data-search-open=task] { --icon-tint:var(--success); }
 .sb-search-mark[data-search-open=constructor] { --icon-tint:var(--link); }
-.sb-search-refine { flex:none; width:200px; color:var(--text); }
 .sb-search-token {
   flex:none;
   padding:1px 6px;
