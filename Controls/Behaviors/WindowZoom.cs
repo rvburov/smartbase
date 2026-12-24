@@ -88,11 +88,15 @@ public static class WindowZoom
     }
 
     // Умножает габарит, только если он задан конечным положительным числом
-    // (NaN = авторазмер, Infinity = без ограничения — не трогаем).
+    // (NaN = авторазмер, Infinity = без ограничения — не трогаем). Полоса заголовка окна
+    // (WindowChrome) масштабу не подчиняется: ее добавку к высотам он не трогает.
     private static void ScaleSize(Window w, StyledProperty<double> prop, double ratio)
     {
         var v = w.GetValue(prop);
-        if (double.IsFinite(v) && v > 0) w.SetValue(prop, v * ratio);
+        if (!double.IsFinite(v) || v <= 0) return;
+        var bar = prop == Layoutable.WidthProperty || prop == Layoutable.MinWidthProperty || prop == Layoutable.MaxWidthProperty
+            ? 0 : WindowChrome.GetAddedHeight(w);
+        w.SetValue(prop, (v - bar) * ratio + bar);
     }
 
     /// <summary>Оборачивает контент попапа/флайаута, созданного в коде, в

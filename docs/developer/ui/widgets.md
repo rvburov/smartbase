@@ -124,6 +124,7 @@ attached-свойствами, которые навешивают поведе�
 |---|---|---|
 | [LineMetrics](../../../Controls/Behaviors/LineMetrics.cs) | `Window` (`IsManaged`, `FollowsAppZoom`), `Visual` (`Aliased`) | единая толщина линий ~1px при любом зуме и DPI — токены в `Resources` окна |
 | [WindowZoom](../../../Controls/Behaviors/WindowZoom.cs) | `Window` (`Enabled`) | зум приложения для отдельных окон: диалоги, окна расширений, сплэш |
+| [WindowChrome](../../../Controls/Behaviors/WindowChrome.cs) | `Window` (`Enabled`) | своя полоса заголовка у окон, кроме главного: как у главного, в цвет темы; см. [dialogs.md](dialogs.md), «Полоса заголовка окон» |
 | [ScrollBarLink](../../../Controls/Behaviors/ScrollBarLink.cs) | `ScrollBar` (`Source`) | связывает вынесенную наружу полосу прокрутки со `ScrollViewer` — полоса начинается на уровне закрепленной шапки |
 | [TitleEditing](../../../Controls/Behaviors/TitleEditing.cs) | пара `TextBlock` показа + `TextBox` правки | вход в правку названия: каретка встает в точку клика, а не `SelectAll` |
 

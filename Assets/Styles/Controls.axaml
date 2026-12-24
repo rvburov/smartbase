@@ -1,6 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:b="using:SmartBase.Controls.Behaviors">
+        xmlns:b="using:SmartBase.Controls.Behaviors"
+        xmlns:comp="using:SmartBase.Controls.Components">
 
     <Styles.Resources>
         <!-- Радиусы скругления -->
@@ -130,6 +131,11 @@
                 </ControlTemplate>
             </Setter>
         </ControlTheme>
+        <!-- Кнопки окна Windows на полосе заголовка (главное окно и остальные, WindowChrome): их
+             рисует Avalonia (PreferSystemChrome: системные кнопки Windows не умеют лежать поверх
+             содержимого). Наведение — подложкой наведения, «Закрыть» остается красной. -->
+        <StaticResource x:Key="CaptionButtonBackground" ResourceKey="BrushHover" />
+        <StaticResource x:Key="CaptionButtonBorderBrush" ResourceKey="BrushHover" />
     </Styles.Resources>
 
     <!-- Window -->
@@ -148,6 +154,53 @@
         <!-- Геометрия всех дополнительных окон привязана к главному окну, даже если
              модальный владелец — другой диалог. После ручного перемещения не мешаем. -->
         <Setter Property="(b:WindowPlacement.CenterOnMainWindow)" Value="True" />
+        <!-- Своя полоса заголовка, как у главного окна: продленная клиентская область и полоса
+             WindowTitleBar из шаблона ниже (Windows, macOS). Главное окно и заставку WindowChrome
+             пропускает. -->
+        <Setter Property="(b:WindowChrome.Enabled)" Value="True" />
+    </Style>
+    <!-- Шаблон окна — шаблон темы Fluent и полоса заголовка над содержимым. Полоса вне
+         масштаба интерфейса (WindowZoom оборачивает только содержимое), как системный
+         заголовок. Содержимое с полосой отступает на OffScreenMargin: развернутое окно Windows
+         заходит за край экрана на толщину рамки. У главного окна шаблон темы: свою полосу
+         (AppTitleBar) оно держит в содержимом. -->
+    <Style Selector="Window:not(.main)">
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Panel>
+                    <Border Name="PART_TransparencyFallback" IsHitTestVisible="False" />
+                    <Border Background="{TemplateBinding Background}" IsHitTestVisible="False" />
+                    <Panel Background="Transparent" Margin="{TemplateBinding WindowDecorationMargin}" />
+                    <VisualLayerManager>
+                        <VisualLayerManager.ChromeOverlayLayer>
+                            <TitleBar />
+                        </VisualLayerManager.ChromeOverlayLayer>
+                        <DockPanel Margin="{TemplateBinding OffScreenMargin}">
+                            <comp:WindowTitleBar Name="PART_WindowTitleBar" DockPanel.Dock="Top" />
+                            <ContentPresenter Name="PART_ContentPresenter"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                        </DockPanel>
+                    </VisualLayerManager>
+                </Panel>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <!-- Кнопки окна Windows под полосу заголовка: высота полосы, знак — цветом текста. Ширина
+         46; высота — по высоте полосы кнопок, которую задает окно (40, у развернутого — видимая
+         часть). В macOS светофор системный, эти стили его не касаются. -->
+    <Style Selector="TitleBar">
+        <Setter Property="Foreground" Value="{StaticResource BrushPrimaryText}" />
+    </Style>
+    <Style Selector="CaptionButtons">
+        <Setter Property="MaxHeight" Value="40" />
+    </Style>
+    <Style Selector="CaptionButtons /template/ Button">
+        <Setter Property="Height" Value="NaN" />
+        <Setter Property="Width"  Value="46" />
     </Style>
     <!-- Минимальный размер только у главного окна, не у диалогов -->
     <Style Selector="Window.main">

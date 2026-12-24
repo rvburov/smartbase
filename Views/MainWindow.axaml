@@ -14,28 +14,8 @@
         ExtendClientAreaTitleBarHeightHint="40"
         b:LineMetrics.FollowsAppZoom="True">
 
-    <!-- Кнопки окна Windows рисует Avalonia (PreferSystemChrome: системные кнопки Windows
-         не умеют лежать поверх содержимого) — красим их под полосу заголовка: высота полосы,
-         знак — цветом текста, наведение — подложкой наведения. «Закрыть» остается красной.
-         В macOS светофор системный, эти стили его не касаются. -->
-    <Window.Resources>
-        <StaticResource x:Key="CaptionButtonBackground" ResourceKey="BrushHover" />
-        <StaticResource x:Key="CaptionButtonBorderBrush" ResourceKey="BrushHover" />
-    </Window.Resources>
-    <Window.Styles>
-        <Style Selector="TitleBar">
-            <Setter Property="Foreground" Value="{StaticResource BrushPrimaryText}" />
-        </Style>
-        <Style Selector="CaptionButtons">
-            <Setter Property="MaxHeight" Value="40" />
-        </Style>
-        <!-- Кнопки 46 в ширину; высота — по высоте полосы кнопок, которую задает окно (40, у
-             развернутого — видимая часть). -->
-        <Style Selector="CaptionButtons /template/ Button">
-            <Setter Property="Height" Value="NaN" />
-            <Setter Property="Width"  Value="46" />
-        </Style>
-    </Window.Styles>
+    <!-- Кнопки окна Windows на полосе — общие стили TitleBar и CaptionButtons в Controls.axaml,
+         те же у полос остальных окон (WindowChrome). -->
 
     <!-- Полоса заголовка 40 (вне масштаба интерфейса, как системный заголовок), под ней — прежняя
          клиентская область. Пока открыт поиск по данным, она затемнена (SearchScrim), а список

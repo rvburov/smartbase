@@ -9,6 +9,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SmartBase.Controls.Components;
+using SmartBase.Controls.Dialogs;
 using SmartBase.Tests.ServiceGrids;
 using SmartBase.Tests.UiCatalog;
 using SmartBase.Utils;
@@ -26,8 +27,10 @@ namespace SmartBase.Tests.Sections;
 /// полосы, открытие поиска клавишей и затемнение под ним, подсказки, разделы, пустой и
 /// ненайденный запрос, значки разделов у записи, переход к записи в календаре, задачах и
 /// конструкторе, к коллекции, свойству и группе с выделением найденного, закрытие клавишей и
-/// щелчком по затемнению, место коллекции между широкими сайдбаром и страницей записи. Кадры — во
-/// временной папке sb-titlebar (с --frames — все, без него — только при расхождении).
+/// щелчком по затемнению, место коллекции между широкими сайдбаром и страницей записи; полоса
+/// заголовка остальных окон (WindowChrome): вид как у главного в обеих темах, место содержимого,
+/// масштаб. Кадры — во временной папке sb-titlebar (с --frames — все, без него — только при
+/// расхождении).
 /// </summary>
 internal static class TitleBarChecks
 {
@@ -316,6 +319,90 @@ internal static class TitleBarChecks
             window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
             AppTheme.Set(false);
             Settle(window);
+
+            // ── Полоса заголовка остальных окон (WindowChrome) ──
+            Check(window.GetVisualDescendants().OfType<WindowTitleBar>().FirstOrDefault() is null,
+                  "у главного окна шаблон темы: своей полосы WindowTitleBar в нем нет");
+            var plain = new ConfirmDialog("Удалить запись?");
+            plain.Show();
+            Settle(plain);
+            var plainBar = Find<WindowTitleBar>(plain, "PART_WindowTitleBar");
+            Check(!plainBar.IsVisible && WindowChromeAdded(plain) == 0,
+                  "без продленной клиентской области у диалога заголовок системный, полосы нет");
+            Check(Layers(plain) == Layers(window),
+                  $"шаблон диалога — слои темы окна ({Layers(plain)} против {Layers(window)})");
+            Check(plain.GetVisualDescendants().OfType<Avalonia.Controls.Chrome.TitleBar>().Any(),
+                  "в шаблоне диалога есть слой кнопок окна (TitleBar), как в шаблоне темы");
+            plain.Close();
+
+            SmartBase.Controls.Behaviors.WindowChrome.Forced = TitleBarChrome.Windows;
+            var confirm = new ConfirmDialog("Удалить запись?");
+            confirm.Show();
+            Settle(confirm, 250);
+            var confirmBar = Find<WindowTitleBar>(confirm, "PART_WindowTitleBar");
+            var confirmBody = Presenter(confirm);
+            Check(confirmBar.IsVisible && Math.Abs(confirmBar.Bounds.Height - 40) < 0.5
+                  && Math.Abs(confirmBar.TranslatePoint(default, confirm)!.Value.Y) < 0.5,
+                  $"Windows: у диалога сверху полоса 40 (есть {confirmBar.Bounds.Height})");
+            Check(Math.Abs(confirmBody.TranslatePoint(default, confirm)!.Value.Y - 40) < 0.5,
+                  "содержимое диалога — под полосой");
+            Check(Math.Abs(confirm.ClientSize.Height - confirmBody.Bounds.Height - 40) < 1,
+                  $"высота по содержимому выросла на полосу ({confirm.ClientSize.Height} = {confirmBody.Bounds.Height} + 40)");
+            Check(Find<TextBlock>(confirmBar, "TitleText").Text == confirm.Title && Find<Image>(confirmBar, "AppIcon").Source is not null,
+                  "на полосе значок программы и название окна");
+            Check(Math.Abs(Find<Control>(confirmBar, "StartPart").Margin.Right - (8 + AppTitleBar.DefaultCaptionButtonsWidth)) < 0.5
+                  && Math.Abs(Find<Control>(confirmBar, "StartPart").Margin.Left - 12) < 0.5,
+                  "Windows: справа место под кнопки окна");
+            Check(SameColor(confirmBar.Background, bar.Background) && SameColor(confirmBar.Background, ThemeResource(window, "ColorPaneBed")),
+                  "светлая тема: полоса диалога цвета полосы главного окна (ColorPaneBed)");
+            confirm.Title = "Удаление записи";
+            Settle(confirm);
+            Check(Find<TextBlock>(confirmBar, "TitleText").Text == "Удаление записи", "новое название окна сразу на полосе");
+            Save(confirm, "dialog-windows-light", frames, output);
+
+            AppTheme.Set(true);
+            Settle(confirm, 250);
+            Settle(window, 100);
+            Check(SameColor(confirmBar.Background, bar.Background) && SameColor(confirmBar.Background, ThemeResource(window, "ColorPaneBed")),
+                  "темная тема: полоса диалога меняет цвет вместе с полосой главного окна");
+            Check(SameColor(Find<TextBlock>(confirmBar, "TitleText").Foreground, ThemeResource(window, "ColorPrimaryText")),
+                  "темная тема: название окна цветом текста темы");
+            Save(confirm, "dialog-windows-dark", frames, output);
+            AppTheme.Set(false);
+            Settle(confirm, 250);
+
+            SmartBase.Controls.Behaviors.WindowChrome.Forced = TitleBarChrome.Mac;
+            Settle(confirm);
+            Check(Math.Abs(Find<Control>(confirmBar, "StartPart").Margin.Left - 80) < 0.5
+                  && Math.Abs(Find<Control>(confirmBar, "StartPart").Margin.Right - 8) < 0.5,
+                  "macOS: у диалога место под светофор слева");
+            Save(confirm, "dialog-mac-light", frames, output);
+            SmartBase.Controls.Behaviors.WindowChrome.Forced = TitleBarChrome.Windows;
+            confirm.Close();
+
+            // Окно заданной высоты (собранное в коде, как окна расширений без разметки): полоса
+            // встает на место системного заголовка, содержимому остается прежняя высота — и при
+            // другом масштабе интерфейса.
+            var drafts = new Window { Title = "Окно заданной высоты", Width = 520, Height = 420, MinHeight = 370, Content = new Border() };
+            drafts.Show();
+            Settle(drafts, 250);
+            Check(Math.Abs(drafts.Height - 460) < 0.5 && Math.Abs(drafts.MinHeight - 410) < 0.5,
+                  $"окно высоты 420 (наименьшая 370) с полосой — 460 и 410 (есть {drafts.Height} и {drafts.MinHeight})");
+            Check(Math.Abs(Presenter(drafts).Bounds.Height - 420) < 1, $"содержимому окна остается 420 (есть {Presenter(drafts).Bounds.Height})");
+            Scaling.SetScale(1.2);
+            Settle(drafts, 250);
+            Check(Math.Abs(drafts.Height - (420 * 1.2 + 40)) < 1 && Math.Abs(StripOf(drafts).Bounds.Height - 40) < 0.5,
+                  $"масштаб 120 %: содержимое 504, полоса по-прежнему 40 (окно {drafts.Height})");
+            Scaling.SetScale(1);
+            Settle(drafts, 250);
+            Check(Math.Abs(drafts.Height - 460) < 1, $"масштаб 100 %: окно снова 460 (есть {drafts.Height})");
+            SmartBase.Controls.Behaviors.WindowChrome.Forced = null;
+            Settle(drafts);
+            Check(!StripOf(drafts).IsVisible
+                  && Math.Abs(drafts.Height - 420) < 0.5 && Math.Abs(drafts.MinHeight - 370) < 0.5,
+                  $"без полосы высоты окна прежние (есть {drafts.Height} и {drafts.MinHeight})");
+            drafts.Close();
+            Settle(window);
         }
         catch (Exception error)
         {
@@ -408,6 +495,36 @@ internal static class TitleBarChecks
         (owner.GetType().GetMethod(name, Private) ?? throw new MissingMethodException(owner.GetType().Name, name)).Invoke(owner, null);
 
     private static object? Resource(Window window, string key) => window.TryFindResource(key, out var value) ? value : null;
+
+    // Цвет темы, в которой окно сейчас (Resource без темы берет светлый словарь).
+    private static object? ThemeResource(Window window, string key) =>
+        window.TryFindResource(key, window.ActualThemeVariant, out var value) ? value : null;
+
+    private static WindowTitleBar StripOf(Window window) =>
+        window.GetVisualDescendants().OfType<WindowTitleBar>().First(bar => bar.Name == "PART_WindowTitleBar");
+
+    private static double WindowChromeAdded(Window window) => SmartBase.Controls.Behaviors.WindowChrome.GetAddedHeight(window);
+
+    // Верхние слои шаблона окна: типы и имена (сверка своего шаблона с шаблоном темы).
+    private static string Layers(Window window) =>
+        string.Join(", ", window.GetVisualChildren().OfType<Visual>().SelectMany(root => root.GetVisualChildren())
+            .Select(layer => layer.GetType().Name + (layer is Control { Name: { Length: > 0 } name } ? "#" + name : "")));
+
+    // Место содержимого окна в его шаблоне (у кнопок внутри — свои PART_ContentPresenter).
+    private static Avalonia.Controls.Presenters.ContentPresenter Presenter(Window window) =>
+        window.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>()
+            .First(presenter => presenter.Name == "PART_ContentPresenter" && ReferenceEquals(presenter.TemplatedParent, window));
+
+    private static bool SameColor(object? brush, object? other)
+    {
+        static Color? Of(object? value) => value switch
+        {
+            ISolidColorBrush solid => solid.Color,
+            Color color => color,
+            _ => null,
+        };
+        return Of(brush) is { } a && Of(other) is { } b && a == b;
+    }
 
     private static void Save(Window window, string name, bool save, string output)
     {

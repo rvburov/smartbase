@@ -154,7 +154,8 @@ public partial class AppTitleBar : UserControl
         AppIcon.Source = IconFrame((int)Math.Ceiling(16 * scaling));
     }
 
-    private static Bitmap? IconFrame(int size)
+    // Им же берет значок полоса заголовка остальных окон (WindowTitleBar).
+    internal static Bitmap? IconFrame(int size)
     {
         try
         {

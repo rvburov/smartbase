@@ -180,16 +180,20 @@ body.presenting .sb-window { --window-width:var(--expanded-width,1331px); --wind
 #app-window, #splash { border:1px solid var(--frame-line); background:var(--bg); color:var(--text); }
 #app-window { position:relative; flex:none; width:max-content; margin:auto; }
 #app-window, #splash, .modal-wrapper { box-shadow:0 4px 12px -3px var(--mockup-shadow); }
+/* Окна поверх главного (диалоги, расширения) — со своей полосой программы, как у главного окна
+   (WindowChrome в программе): высота 40, подложка полосы главного окна в обеих темах, значок и название
+   окна полужирным слева. Система рисует поверх нее только кнопки окна. */
 #window-caption, .modal-caption {
-  display:flex; align-items:center; height:30px; padding-left:8px;
-  background:var(--surface-2); color:var(--text); user-select:none; white-space:nowrap;
-  font:12px/1 "Segoe UI",Tahoma,Arial,sans-serif;
+  display:flex; align-items:center; height:var(--titlebar-height); padding-left:12px;
+  background:var(--pane-bed); color:var(--text); user-select:none; white-space:nowrap;
+  font:var(--font-weight-bold) var(--font-size-base)/17px var(--font-base);
 }
-#window-caption { position:sticky; z-index:2; top:0; zoom:var(--caption-scale,1); box-shadow:inset 0 -1px var(--border); }
-#window-title, .modal-caption strong { flex:1; overflow:hidden; padding-left:5px; font-weight:400; line-height:16px; text-overflow:ellipsis; }
+#window-caption { position:sticky; z-index:2; top:0; zoom:var(--caption-scale,1); }
+#window-title { padding-left:8px; }
+#window-title, .modal-caption strong { flex:1; overflow:hidden; font-weight:inherit; text-overflow:ellipsis; }
 #window-caption button, .modal-caption button {
-  display:grid; place-items:center; width:46px; height:30px; padding:0;
-  border:0; border-radius:0; background:transparent; color:inherit; cursor:default;
+  display:grid; place-items:center; width:46px; height:var(--titlebar-height); padding:0;
+  border:0; border-radius:0; background:transparent; color:inherit; cursor:default; font-weight:400;
 }
 #window-caption svg, .modal-caption svg { fill:none; stroke:currentColor; stroke-width:1; }
 #window-caption button:hover { background:var(--hover); }
@@ -206,12 +210,13 @@ body.presenting .sb-window { --window-width:var(--expanded-width,1331px); --wind
 #app-window[data-chrome=extended] #window-caption button { height:var(--titlebar-height); }
 [data-os=windows] #app-window[data-chrome=extended] #window-caption button:not(#window-close):hover { background:color-mix(in srgb,var(--text) 9%,transparent); }
 
-/* macOS: светофор слева — закрыть, свернуть, развернуть; название по центру. Цвета — самой macOS,
-   одинаковые в обеих темах. Значки кнопок видны при наведении на светофор. */
+/* macOS: светофор слева — закрыть, свернуть, развернуть, по середине полосы; значок и название окна —
+   после него, с 80, как на полосе главного окна. Цвета светофора — самой macOS, одинаковые в обеих
+   темах. Значки кнопок видны при наведении на светофор. */
 [data-os=mac] #app-window { border-radius:10px; overflow:clip; }
-[data-os=mac] #window-caption { gap:8px; height:28px; padding-left:13px; font:600 13px/1 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; }
-[data-os=mac] #window-caption img { display:none; }
-[data-os=mac] #window-title { position:absolute; inset:0 70px; display:grid; place-items:center; padding:0; pointer-events:none; }
+[data-os=mac] #window-caption { gap:8px; padding-left:14px; }
+[data-os=mac] #window-caption img { position:absolute; left:80px; }
+[data-os=mac] #window-title { position:absolute; left:96px; right:8px; pointer-events:none; }
 [data-os=mac] #window-caption button { width:12px; height:12px; border-radius:50%; box-shadow:inset 0 0 0 .5px rgba(0,0,0,.18); color:rgba(0,0,0,.55); }
 [data-os=mac] #window-caption button svg { width:6px; height:6px; stroke-width:1.6; opacity:0; }
 [data-os=mac] #window-caption:hover button svg, [data-os=mac] #window-caption button:focus-visible svg { opacity:1; }
@@ -253,7 +258,6 @@ body.presenting .sb-window { --window-width:var(--expanded-width,1331px); --wind
   padding:20px; overflow:auto; background:var(--overlay);
 }
 .modal-wrapper { flex:none; margin:auto; overflow:hidden; outline:1px solid var(--frame-line); background:var(--bg); }
-.modal-caption { border-bottom:1px solid var(--border); }
 
 /* --- Узкий экран --- */
 @media (max-width:900px) {

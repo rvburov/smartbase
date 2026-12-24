@@ -1072,7 +1072,7 @@ export const iconAliases = {
 export const iconSourceHashes = {
   "Assets/Styles/Colors.axaml": "bf1e6a36bb8fa58eddef185471102d586366c19607863b5c91063b184edeeec3",
   "Assets/Styles/Typography.axaml": "5d4ef55a95556fb813b8236480d68bcdfea8466e88bbd8bc375bb14a83b3f961",
-  "Assets/Styles/Controls.axaml": "4faea8cd7f1bca9552baae63ca2d1fb9165895c2129e2baeef9afb37003eef07",
+  "Assets/Styles/Controls.axaml": "d379e19591fe460d0338ca12dd33b8b96ebba49e590bf567462edb6303a3ec90",
   "Assets/Styles/WindowMetrics.axaml": "d60ab555982f3cb9334a29f9b0afdfd92c5b1995bfaffa0b74588ac32e896067",
   "Assets/Styles/Icons.axaml": "df07a28b9089fa45b5b946572fe9d73dbef650d4dcb45e9a0bd94b34009b7d3b",
   "Assets/Styles/SettingRows.axaml": "13fca1d00a579d635938162ee629d826551887fb32cb0bd3b9597289de405c36",
@@ -1086,7 +1086,7 @@ export const iconSourceHashes = {
   "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
   "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
   "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
-  "Views/MainWindow.axaml": "714dd002de0aeb3d05b817734728e8656a1ab5af9fe9040c893eb11fa1929312"
+  "Views/MainWindow.axaml": "495fe85f198ff9ca1198d7c5f6ceed2979666dc16e868aad3f7c6f0d56091a99"
 };
 export const iconTokens = {
   "IconSizeSmall": "16",

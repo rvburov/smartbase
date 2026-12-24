@@ -90,6 +90,12 @@
   `BrushOnAccentFill`;
 - новый цвет заводится сразу в обоих словарях, затем `sync-tokens.py pull`.
 
+**Заголовок окон.** Полоса заголовка главного окна (`AppTitleBar`) и полосы остальных окон
+(`WindowTitleBar`, правило `WindowChrome`) — одной подложки `BrushPaneBed` и текста
+`BrushPrimaryText`, кнопки окна Windows — общих стилей `TitleBar` и `CaptionButtons` в
+`Controls.axaml`: смена темы перекрашивает их вместе. Подробно — [dialogs.md](dialogs.md),
+«Полоса заголовка окон». В Linux заголовок у окон системный.
+
 **Заставка** показывается до открытия app.db. Ее тему подсказывает пустой файл `splash.dark` в папке
 данных: `App.MarkSplashTheme` пишет его при каждой смене темы. Окно установщика всегда светлое.
 

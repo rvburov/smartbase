@@ -67,8 +67,10 @@ public static class DialogSize
     {
         var zoom = Scaling.Current > 0 ? Scaling.Current : 1.0;
 
+        // Полоса заголовка окна (WindowChrome) стоит на месте системного заголовка и масштабу не
+        // подчиняется: помнится высота без нее, как у окна с системным заголовком.
         var width  = window.Bounds.Width  / zoom;
-        var height = window.Bounds.Height / zoom;
+        var height = (window.Bounds.Height - WindowChrome.GetAddedHeight(window)) / zoom;
 
         // Свернутое или еще не показанное окно ничего не говорит о желании человека.
         if (width < 1 || height < 1) return;

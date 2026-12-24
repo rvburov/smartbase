@@ -1,0 +1,24 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SmartBase.Controls.Components.WindowTitleBar"
+             Height="40"
+             Background="{StaticResource BrushPaneBed}"
+             IsVisible="False">
+
+    <!-- Полоса заголовка диалогов и окон расширений — как у главного окна (AppTitleBar): та же
+         высота 40 и подложка BrushPaneBed в обеих темах, слева значок и название окна. Стоит в
+         шаблоне окна над содержимым (стиль Window:not(.main) в Controls.axaml), вне масштаба
+         интерфейса, как системный заголовок. Показывает ее WindowChrome, когда клиентская область
+         продлена на место системного заголовка. Пустое место двигает окно, двойной щелчок
+         разворачивает окно, которое можно растягивать. -->
+    <Grid x:Name="StartPart" ColumnDefinitions="Auto,*" Margin="12,0,148,0"
+          VerticalAlignment="Center" IsHitTestVisible="False">
+        <Image x:Name="AppIcon" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center"
+               RenderOptions.BitmapInterpolationMode="HighQuality" />
+        <TextBlock x:Name="TitleText" Grid.Column="1" VerticalAlignment="Center"
+                   FontWeight="{StaticResource FontWeightBold}"
+                   Foreground="{StaticResource BrushPrimaryText}"
+                   TextTrimming="CharacterEllipsis" />
+    </Grid>
+
+</UserControl>

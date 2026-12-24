@@ -332,13 +332,27 @@ test('полоса заголовка входит в окно: поиск по 
   expect(actual.icon.y + actual.icon.height / 2).toBeCloseTo(actual.bar.y + actual.bar.height / 2, 0);
   // Подписи клавиш — как у программы: на Mac «Ctrl» читается как «Cmd».
   await expect(root(page).locator('.sb-titlebar-search kbd')).toHaveText('Cmd+Shift+F');
-  // Выбор системы запоминается, окна поверх макета получают ее заголовок.
+  // Выбор системы запоминается. Окна поверх главного — со своей полосой программы, как у главного:
+  // высота 40, подложка полосы главного окна, значок и название полужирным слева (в macOS — после
+  // светофора, с 80), кнопки окна поверх полосы.
   await page.goto('about:blank'); await page.goto('/index.html?theme=light#/dialog/create-item'); await enter(page);
   await expect(page.locator('html')).toHaveAttribute('data-os', 'mac');
   await expect(page.locator('#window-title')).toBeVisible();
-  expect(await page.locator('#window-caption').evaluate(element => element.getBoundingClientRect().height / (element.getBoundingClientRect().width / element.offsetWidth))).toBeCloseTo(28, 0);
+  const strip = () => page.evaluate(() => {
+    const caption = document.querySelector('#window-caption'), scale = caption.getBoundingClientRect().width / caption.offsetWidth;
+    const left = selector => (document.querySelector(selector).getBoundingClientRect().left - caption.getBoundingClientRect().left) / scale;
+    return { height: caption.getBoundingClientRect().height / scale, background: getComputedStyle(caption).backgroundColor,
+      icon: left('#window-caption img'), weight: getComputedStyle(document.querySelector('#window-title')).fontWeight };
+  });
+  let dialogStrip = await strip();
+  expect(dialogStrip.height).toBeCloseTo(40, 0); expect(dialogStrip.icon).toBeCloseTo(80, 0);
+  expect(dialogStrip.background).toBe(await tokenColor(page, '--pane-bed')); expect(Number(dialogStrip.weight)).toBeGreaterThanOrEqual(600);
   await page.locator('#os-switch [data-os="windows"]').press('ArrowLeft');
   await expect(page.locator('html')).toHaveAttribute('data-os', 'windows');
+  dialogStrip = await strip();
+  expect(dialogStrip.height).toBeCloseTo(40, 0); expect(dialogStrip.icon).toBeCloseTo(12, 0);
+  await page.locator('#theme-toggle').click(); await expect(page.locator('#theme-toggle')).toHaveAttribute('aria-checked', 'true');
+  expect((await strip()).background).toBe(await tokenColor(page, '--pane-bed'));
 });
 
 // Цвет переменной темы в виде, в каком его отдает getComputedStyle.
