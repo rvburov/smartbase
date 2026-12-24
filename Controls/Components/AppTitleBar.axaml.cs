@@ -44,6 +44,9 @@ public partial class AppTitleBar : UserControl
     /// <summary>Поле поиска получило фокус или его нажали: под ним раскрывается список найденного.</summary>
     public event EventHandler? SearchRequested;
 
+    /// <summary>Поле поиска или место кнопок окна сдвинулось: вырезы затемнения (<see cref="Uncovered"/>) — другие.</summary>
+    public event EventHandler? UncoveredChanged;
+
     public AppTitleBar()
     {
         InitializeComponent();
@@ -56,6 +59,10 @@ public partial class AppTitleBar : UserControl
         {
             if (SearchBox.IsFocused) SearchRequested?.Invoke(this, EventArgs.Empty);
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        SearchBox.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == BoundsProperty) UncoveredChanged?.Invoke(this, EventArgs.Empty);
+        };
         ApplyChrome();
     }
 
@@ -85,6 +92,34 @@ public partial class AppTitleBar : UserControl
             _captionButtonsWidth = value;
             ApplyChrome();
         }
+    }
+
+    /// <summary>
+    /// Что на полосе остается ярким, пока открыт поиск и окно затемнено (MainWindow, SearchScrim):
+    /// поле поиска со своим скруглением и место кнопок окна — в Windows справа, в macOS светофор
+    /// слева. Кнопки окна рисует система поверх полосы, затемнение их не накрывает и нажатия к ним
+    /// пропускает. Прямоугольники — в координатах <paramref name="relativeTo"/>.
+    /// </summary>
+    public IReadOnlyList<ScrimCutout> Uncovered(Visual relativeTo)
+    {
+        var cutouts = new List<ScrimCutout>(2);
+        if (SearchBox.IsEffectivelyVisible && SearchBox.TransformToVisual(relativeTo) is { } field)
+            cutouts.Add(new(new Rect(SearchBox.Bounds.Size).TransformToAABB(field), SearchBox.CornerRadius.TopLeft));
+        var caption = _chrome switch
+        {
+            TitleBarChrome.Windows => new Rect(Math.Max(0, Bounds.Width - _captionButtonsWidth), 0, Math.Min(_captionButtonsWidth, Bounds.Width), Bounds.Height),
+            TitleBarChrome.Mac     => new Rect(0, 0, MacStartInset, Bounds.Height),
+            _                      => default,
+        };
+        if (caption.Width > 0 && this.TransformToVisual(relativeTo) is { } bar)
+            cutouts.Add(new(caption.TransformToAABB(bar), 0));
+        return cutouts;
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == BoundsProperty) UncoveredChanged?.Invoke(this, EventArgs.Empty);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -118,6 +153,7 @@ public partial class AppTitleBar : UserControl
         EndPart.Margin = new Thickness(0, 0, EndInset + (_chrome == TitleBarChrome.Windows ? _captionButtonsWidth : 0), 0);
         // Черта после «+» отделяет масштаб от кнопок окна — они справа только в Windows.
         CaptionRule.IsVisible = _chrome == TitleBarChrome.Windows;
+        UncoveredChanged?.Invoke(this, EventArgs.Empty);
     }
 
     // Подписи и состояние кнопок: тема, масштаб, клавиши (их можно переназначить в настройках).

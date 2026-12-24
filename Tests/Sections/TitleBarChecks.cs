@@ -24,7 +24,8 @@ namespace SmartBase.Tests.Sections;
 /// <summary>
 /// Полоса заголовка и поиск по данным в настоящем главном окне на собственной малой базе:
 /// раскладка полосы 40 для Windows и macOS (поле поиска, кнопки 30, черты), тема и масштаб с
-/// полосы, открытие поиска клавишей и затемнение под ним, подсказки, разделы, пустой и
+/// полосы, открытие поиска клавишей и затемнение окна вместе с полосой (яркими остаются поле
+/// поиска и место кнопок окна Windows и macOS), подсказки, разделы, пустой и
 /// ненайденный запрос, значки разделов у записи, переход к записи в календаре, задачах и
 /// конструкторе, к коллекции, свойству и группе с выделением найденного, закрытие клавишей и
 /// щелчком по затемнению, место коллекции между широкими сайдбаром и страницей записи; полоса
@@ -79,7 +80,7 @@ internal static class TitleBarChecks
             var end      = Find<Control>(bar, "EndPart");
             var count    = Find<TextBlock>(panel, "Count");
             var scaleHost = Find<LayoutTransformControl>(window, "ScaleHost");
-            var scrim    = Find<Border>(window, "SearchScrim");
+            var scrim    = Find<CutoutScrim>(window, "SearchScrim");
             var rule     = Find<Border>(bar, "CaptionRule");
 
             // ── Полоса ──
@@ -146,7 +147,8 @@ internal static class TitleBarChecks
             window.KeyPressQwerty(PhysicalKey.F, RawInputModifiers.Control | RawInputModifiers.Shift);
             Settle(window, 300);
             Check(panel.IsVisible && query.IsFocused, "Ctrl+Shift+F открывает поиск, фокус в поле полосы");
-            Check(scrim.IsVisible && !keys.IsVisible, "рабочая область затемнена, подсказки клавиш в поле нет");
+            Check(scrim.IsVisible && !keys.IsVisible, "окно затемнено, подсказки клавиш в поле нет");
+            ScrimCovers(window, bar, query, scrim, start, Check);
             var box = Find<Border>(panel, "Box");
             Check(Math.Abs(box.TranslatePoint(default, window)!.Value.Y - 39) < 1, "список — под полем через 4");
             Check(Texts(panel).Contains("Поиск идет только по вашим данным") && Texts(panel).Contains("Как уточнить поиск")
@@ -524,6 +526,85 @@ internal static class TitleBarChecks
             _ => null,
         };
         return Of(brush) is { } a && Of(other) is { } b && a == b;
+    }
+
+    // Затемнение открытого поиска накрывает все окно вместе с полосой заголовка; яркими остаются
+    // поле поиска (со своим скруглением) и место кнопок окна — в Windows справа, в macOS слева.
+    // Проверяется и нажатием (что под точкой), и кадром: тот же кадр без затемнения.
+    private static void ScrimCovers(MainWindow window, AppTitleBar bar, TextBox query, CutoutScrim scrim, Control start,
+                                    Action<bool, string> check)
+    {
+        var field = new Rect(query.TranslatePoint(default, window)!.Value, query.Bounds.Size);
+        check(scrim.TranslatePoint(default, window) == new Point(0, 0)
+              && Math.Abs(scrim.Bounds.Width - window.Bounds.Width) < 0.5 && Math.Abs(scrim.Bounds.Height - window.Bounds.Height) < 0.5,
+              $"затемнение — на все окно вместе с полосой ({scrim.Bounds})");
+        var cutouts = scrim.Cutouts?.Invoke(window) ?? [];
+        check(cutouts.Count == 2 && cutouts[0].Rect == field && Math.Abs(cutouts[0].Radius - 8) < 0.01,
+              "в затемнении вырезано поле поиска со скруглением 8");
+        check(cutouts.Count == 2 && Math.Abs(cutouts[1].Rect.Right - window.Bounds.Width) < 0.5 && cutouts[1].Rect.Top == 0
+              && Math.Abs(cutouts[1].Rect.Width - AppTitleBar.DefaultCaptionButtonsWidth) < 0.5 && Math.Abs(cutouts[1].Rect.Height - 40) < 0.5,
+              "Windows: место кнопок окна справа не затемнено");
+
+        bool Scrim(Point point) => ReferenceEquals(window.InputHitTest(point), scrim);
+        bool Inside(Point point, Visual target) => window.InputHitTest(point) is Visual hit
+                                                     && (ReferenceEquals(hit, target) || hit.GetVisualAncestors().Contains(target));
+        Point Middle(Control control) => control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
+        var theme  = Find<Button>(bar, "ThemeButton");
+        var gap    = new Point(field.Left - 30, 20);
+        var inside = new Point(field.Right - 40, field.Center.Y);
+        var corner = new Point(field.Left + 1, field.Top + 1);
+        var caption = new Point(window.Bounds.Width - 70, 20);
+        var work   = new Point(300, window.Bounds.Height - 200);
+        check(Scrim(Middle(theme)) && Scrim(Middle(start)) && Scrim(gap), "кнопка темы, название и пустое место полосы — под затемнением");
+        check(Inside(inside, query), "поле поиска — над затемнением: нажатие доходит до него");
+        check(!Scrim(caption) && Inside(caption, bar), "место кнопок окна Windows — не под затемнением");
+        check(Scrim(work), "рабочая область — под затемнением");
+
+        var dimmed = Pixels(window);
+        scrim.IsVisible = false;
+        var plain = Pixels(window);
+        scrim.IsVisible = true;
+        Settle(window);
+        static int Sum(Color c) => c.R + c.G + c.B;
+        static int Diff(Color a, Color b) => Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+        check(Sum(dimmed(gap)) < Sum(plain(gap)) - 30 && Sum(dimmed(work)) < Sum(plain(work)) - 30,
+              $"полоса и рабочая область на кадре темнее ({dimmed(gap)} против {plain(gap)})");
+        check(Sum(dimmed(corner)) < Sum(plain(corner)) - 30, "за скругленным углом поля полоса тоже затемнена");
+        check(Diff(dimmed(inside), plain(inside)) <= 3 && Diff(dimmed(caption), plain(caption)) <= 3,
+              $"поле поиска и место кнопок окна на кадре — как без затемнения ({dimmed(inside)}, {dimmed(caption)})");
+
+        window.ForcedTitleBarChrome = TitleBarChrome.Mac;
+        Settle(window);
+        cutouts = scrim.Cutouts?.Invoke(window) ?? [];
+        var lights = new Point(40, 20);
+        var icon   = new Point(start.TranslatePoint(default, window)!.Value.X + 20, 20);
+        check(cutouts.Count == 2 && cutouts[1].Rect == new Rect(0, 0, 80, 40) && !Scrim(lights) && Scrim(icon),
+              "macOS: светофор слева не затемнен, значок и название — под затемнением");
+        dimmed = Pixels(window);
+        scrim.IsVisible = false;
+        plain = Pixels(window);
+        scrim.IsVisible = true;
+        check(Diff(dimmed(lights), plain(lights)) <= 3 && Sum(dimmed(icon)) < Sum(plain(icon)) - 30,
+              "macOS: на кадре место светофора яркое, полоса после него темнее");
+        window.ForcedTitleBarChrome = TitleBarChrome.Windows;
+        Settle(window);
+    }
+
+    // Снятый кадр окна: цвет точки в координатах окна.
+    private static Func<Point, Color> Pixels(Window window)
+    {
+        Settle(window, 100);
+        using var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Кадр не снят.");
+        using var buffer = frame.Lock();
+        var stride = buffer.RowBytes;
+        var pixels = new byte[stride * buffer.Size.Height];
+        System.Runtime.InteropServices.Marshal.Copy(buffer.Address, pixels, 0, pixels.Length);
+        var scale = buffer.Size.Width / window.Bounds.Width;
+        return point =>
+        {
+            var i = (int)(point.Y * scale) * stride + (int)(point.X * scale) * 4;
+            return Color.FromRgb(pixels[i + 2], pixels[i + 1], pixels[i]);
+        };
     }
 
     private static void Save(Window window, string name, bool save, string output)

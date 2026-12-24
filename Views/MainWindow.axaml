@@ -18,8 +18,9 @@
          те же у полос остальных окон (WindowChrome). -->
 
     <!-- Полоса заголовка 40 (вне масштаба интерфейса, как системный заголовок), под ней — прежняя
-         клиентская область. Пока открыт поиск по данным, она затемнена (SearchScrim), а список
-         найденного раскрывается под полем поиска поверх нее. -->
+         клиентская область. Пока открыт поиск по данным, окно затемнено вместе с полосой
+         (SearchScrim) — яркими остаются только поле поиска и кнопки окна, а список найденного
+         раскрывается под полем поверх затемнения. -->
     <Grid x:Name="WindowRoot" RowDefinitions="Auto,*">
     <comp:AppTitleBar x:Name="AppBar" />
 
@@ -137,9 +138,10 @@
     </Grid>
     </LayoutTransformControl>
 
-    <!-- Затемнение: список найденного не сливается с окном под ним. Щелчок по нему только
-         закрывает поиск (MainWindow.DataSearch.cs). -->
-    <Border x:Name="SearchScrim" Grid.Row="1" Background="{DynamicResource BrushOverlay}" IsVisible="False" />
+    <!-- Затемнение: список найденного не сливается с окном под ним. Накрывает и полосу заголовка,
+         кроме поля поиска и места кнопок окна (вырезы — AppTitleBar.Uncovered). Щелчок по нему
+         только закрывает поиск (MainWindow.DataSearch.cs). -->
+    <comp:CutoutScrim x:Name="SearchScrim" Grid.RowSpan="2" Background="{DynamicResource BrushOverlay}" IsVisible="False" />
     <comp:DataSearchPanel x:Name="DataSearch" Grid.RowSpan="2" />
     </Grid>
 

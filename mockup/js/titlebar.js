@@ -34,9 +34,10 @@ export function appIcon(image) {
 // Поле поиска — обычное поле ввода: щелчок ставит в него курсор, рамка становится синей, найденное
 // раскрывается списком под полем. Панель найденного стоит в разметке сразу за полем: Tab из поля ведет
 // к ее разделам. Кнопки темы и масштаба — без рамки, под указателем серая подложка; черты отделяют тему
-// от масштаба и масштаб от кнопок окна Windows.
+// от масштаба и масштаб от кнопок окна Windows. Пока открыт поиск, полоса затемнена вместе с окном:
+// яркими остаются поле, список найденного и место кнопок окна.
 function renderTitlebar() {
-  return `<header class="sb-titlebar" aria-label="Заголовок окна">
+  return `<header class="sb-titlebar" aria-label="Заголовок окна"><div class="sb-search-scrim" hidden></div>
     <div class="sb-titlebar-start"><span class="sb-titlebar-app"><img class="sb-titlebar-icon" data-app-icon width="16" height="16" draggable="false" alt=""><span class="sb-titlebar-name">SmartBase</span></span></div>
     <div class="sb-titlebar-center">
       <div class="sb-screen-search sb-titlebar-search" data-titlebar="search">${icon('IconSearch', 16)}<input type="text" class="sb-search-input" role="combobox" aria-expanded="false" aria-haspopup="dialog" aria-controls="sb-search-results" aria-autocomplete="list" aria-label="Поиск по данным" placeholder="Поиск по данным" autocomplete="off" spellcheck="false"><kbd></kbd></div>
@@ -57,7 +58,7 @@ export function renderWindow(content) {
   template.innerHTML = renderTitlebar();
   labels(template.content.querySelector('.sb-titlebar'));
   appIcon(template.content.querySelector('[data-app-icon]'));
-  // Затемнение под полосой: пока открыт поиск, рабочая область за списком найденного темнее.
+  // Затемнение: пока открыт поиск, рабочая область за списком найденного темнее, полоса — тоже.
   return `<div class="sb-window" data-source="Views/MainWindow.axaml" style="--app-zoom:${appZoom() / 100}">${template.innerHTML}${content}<div class="sb-search-scrim" hidden></div></div>`;
 }
 
@@ -106,8 +107,8 @@ export function startTitlebar({ open, where = () => '' }) {
   const panel = () => root.querySelector('.sb-search-panel');
   // Запрос набирают в самом поле на полосе: оно не прячется и не меняет размер, у него синеет рамка.
   const input = () => root.querySelector('.sb-titlebar-search .sb-search-input');
-  // Затемнение рабочей области открывается и закрывается вместе со списком найденного.
-  const scrim = open => { const layer = root.querySelector('.sb-search-scrim'); if (layer) layer.hidden = !open; };
+  // Затемнение окна и полосы открывается и закрывается вместе со списком найденного.
+  const scrim = open => { for (const layer of root.querySelectorAll('.sb-search-scrim')) layer.hidden = !open; };
   // Куда вернуть фокус по Escape: последний элемент вне поиска, на котором он был.
   let appFocused = false, flashTimer, recordsTimer, returnTo = null;
 

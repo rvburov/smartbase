@@ -100,18 +100,24 @@
 .sb-titlebar-rule { flex:none; width:1px; height:18px; margin:0 6px; background:var(--border-strong); }
 [data-os=mac] .sb-titlebar-rule-caption { display:none; }
 
-/* Пока открыт поиск, рабочая область под полосой затемнена, чтобы список найденного не сливался с
-   окном под ним; полоса с полем остается яркой. Щелчок по затемнению только закрывает поиск. Цвет —
-   ColorOverlay программы (--overlay). Рабочая область изолирована: ее слои не поднимаются над
-   затемнением. */
+/* Пока открыт поиск, окно затемнено, чтобы список найденного не сливался с окном под ним: рабочая
+   область и сама полоса — значок с названием, тема и масштаб. Яркими остаются поле поиска, список
+   найденного и место кнопок окна — в Windows справа (3 × 46), в macOS светофор слева (80). Щелчок по
+   затемнению только закрывает поиск. Цвет — ColorOverlay программы (--overlay). В программе это один
+   слой с вырезами (CutoutScrim), здесь — два: под полосой и на ней, под полем и списком. Рабочая
+   область изолирована: ее слои не поднимаются над затемнением. */
 .sb-search-scrim { position:absolute; z-index:5; inset:var(--titlebar-height) 0 0; background:var(--overlay); }
+.sb-titlebar > .sb-search-scrim { z-index:1; inset:0; }
+[data-os=windows] .sb-titlebar > .sb-search-scrim { right:calc(3 * 46px); }
+[data-os=mac] .sb-titlebar > .sb-search-scrim { left:80px; }
+.sb-titlebar-search { position:relative; z-index:2; }
 
 /* Список найденного раскрывается под полем, через 4 от его края, поверх рабочей области. Он шире поля,
    по центру окна, как и само поле: путь к найденному помещается справа от названия. */
 .sb-search-panel {
   --search-top:calc((var(--titlebar-height) + var(--control-height)) / 2 + 4px);
   position:absolute;
-  z-index:1;
+  z-index:3;
   top:var(--search-top);
   left:50%;
   translate:-50% 0;

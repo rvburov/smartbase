@@ -2429,7 +2429,7 @@ export const tokens = {
     "Views/MainWindow.axaml"
   ],
   "sourceHashes": {
-    "Assets/Styles/Colors.axaml": "bf1e6a36bb8fa58eddef185471102d586366c19607863b5c91063b184edeeec3",
+    "Assets/Styles/Colors.axaml": "4ca3a9830b6832f225496f176c9d05f9867a0029a1630850e093a7d863689e57",
     "Assets/Styles/Typography.axaml": "5d4ef55a95556fb813b8236480d68bcdfea8466e88bbd8bc375bb14a83b3f961",
     "Assets/Styles/Controls.axaml": "d379e19591fe460d0338ca12dd33b8b96ebba49e590bf567462edb6303a3ec90",
     "Assets/Styles/WindowMetrics.axaml": "d60ab555982f3cb9334a29f9b0afdfd92c5b1995bfaffa0b74588ac32e896067",
@@ -2445,7 +2445,7 @@ export const tokens = {
     "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
     "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
     "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
-    "Views/MainWindow.axaml": "495fe85f198ff9ca1198d7c5f6ceed2979666dc16e868aad3f7c6f0d56091a99"
+    "Views/MainWindow.axaml": "181e7466bef3f83cd235c3e5080ff096a86866aab1ffe8fc6599cbcbdff1059a"
   },
   "metadata": {
     "schemaVersion": 3,
@@ -2453,6 +2453,6 @@ export const tokens = {
     "generator": "mockup/scripts/sync-tokens.py",
     "generatorSha256": "590ccac4a8ba26056afbf00c6d34923b763e4259e50808ebbe05d98325442881",
     "tokensSha256": "79a73eef21f51f41fbcbc2d48f4b38f4ed473862de958c8c763189dd26f458e3",
-    "sourceDigest": "a24a30c0c7e53b4064d9168f6d25e55658ebc27fdb0441ba2d2b3f52c514c690"
+    "sourceDigest": "5731d6e49681962d3a1c86f0ff6e709183606ae6091201d924d88972e33648bb"
   }
 };

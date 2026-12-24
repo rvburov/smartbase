@@ -416,9 +416,11 @@ test('поле поиска на полосе — с рамкой кнопок, 
   expect(list.y - (before.y + before.height)).toBeCloseTo(4, 0);
   await page.keyboard.type('отчет');
   await expect(input).toHaveValue('отчет'); await expect(panel.locator('.sb-search-result').first()).toBeVisible();
-  // Tab из поля ведет к разделам списка; щелчок мимо закрывает список, поле снова обычное.
+  // Tab из поля ведет к разделам списка; щелчок мимо — по названию программы, оно под затемнением —
+  // закрывает список, поле снова обычное.
   await page.keyboard.press('Tab'); await expect(panel.locator('[data-search-scope="all"]')).toBeFocused();
-  await root(page).locator('.sb-titlebar-name').click();
+  const name = await root(page).locator('.sb-titlebar-name').boundingBox();
+  await page.mouse.click(name.x + name.width / 2, name.y + name.height / 2);
   await expect(panel).toBeHidden(); await expect(input).not.toBeFocused(); await expect(input).toHaveValue('');
   expect(await look(field)).toEqual(idle);
 });
@@ -724,32 +726,48 @@ test('запись, скрытую отбором таблицы, поиск о�
   await expect(page.locator('#workbench-status')).toHaveText('');
 });
 
-test('пока открыт поиск, рабочая область под полосой затемнена; щелчок по затемнению только закрывает поиск', async ({ page }) => {
+test('пока открыт поиск, окно затемнено вместе с полосой, кроме поля и кнопок окна; щелчок по затемнению только закрывает поиск', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1100 });
   await page.goto('/index.html?theme=light&os=windows&search-delay=0#/screen/constructor'); await enter(page);
   await page.locator('#scale-picker').selectOption('1');
-  const panel = root(page).locator('.sb-search-panel'), scrim = root(page).locator('.sb-search-scrim');
+  const panel = root(page).locator('.sb-search-panel'), scrim = root(page).locator('.sb-window > .sb-search-scrim');
+  const barScrim = root(page).locator('.sb-titlebar > .sb-search-scrim');
   const at = (x, y) => page.evaluate(([x, y]) => { const element = document.elementFromPoint(x, y); return element?.closest('.sb-search-scrim') ? 'scrim' : element?.closest('.sb-search-panel') ? 'panel' : element?.closest('.sb-titlebar') ? 'bar' : element?.closest('#window-caption') ? 'caption' : element?.closest('.sb-stage') ? 'stage' : 'other'; }, [x, y]);
   const center = box => [box.x + box.width / 2, box.y + box.height / 2];
   const row = stage(page).locator('.sb-constructor-table tr[data-record-id="4"] .sb-number-cell button');
   const rowPoint = center(await row.boundingBox());
-  await expect(scrim).toBeHidden();
+  await expect(scrim).toBeHidden(); await expect(barScrim).toBeHidden();
   expect(await at(...rowPoint)).toBe('stage');
   // Фокус был на кнопке над деревом: щелчок по затемнению вернет его туда.
   const create = stage(page).locator('.sb-tree-toolbar .sb-nav-button').first();
   await create.focus();
   await page.keyboard.press('Control+Shift+F');
-  await expect(panel).toBeVisible(); await expect(scrim).toBeVisible();
-  // Затемнение накрывает всю рабочую область под полосой: 1331 × 813, цвет — затемнение за окнами макета.
-  const [win, layer] = [await root(page).locator('.sb-window').boundingBox(), await scrim.boundingBox()];
+  await expect(panel).toBeVisible(); await expect(scrim).toBeVisible(); await expect(barScrim).toBeVisible();
+  // Затемнение накрывает всю рабочую область под полосой: 1331 × 813, и саму полосу до кнопок окна
+  // Windows (3 × 46); цвет — затемнение за окнами макета.
+  const [win, layer, barLayer] = [await root(page).locator('.sb-window').boundingBox(), await scrim.boundingBox(), await barScrim.boundingBox()];
   expect([layer.x - win.x, layer.y - win.y, layer.width, layer.height].map(Math.round)).toEqual([0, 40, 1331, 813]);
-  expect(await scrim.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(await tokenColor(page, '--overlay'));
-  // Полоса с полем, кнопки окна и список найденного — над затемнением, таблица — под ним.
-  expect(await at(...center(await root(page).locator('[data-titlebar="search"]').boundingBox()))).toBe('bar');
-  expect(await at(...center(await root(page).locator('[data-titlebar="theme"]').boundingBox()))).toBe('bar');
+  expect([barLayer.x - win.x, barLayer.y - win.y, barLayer.width, barLayer.height].map(Math.round)).toEqual([0, 0, 1331 - 138, 40]);
+  for (const element of [scrim, barScrim]) expect(await element.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(await tokenColor(page, '--overlay'));
+  // Поле, кнопки окна и список найденного — над затемнением; значок с названием, тема, масштаб, угол
+  // полосы за скруглением поля и таблица — под ним.
+  const field = await root(page).locator('[data-titlebar="search"]').boundingBox();
+  expect(await at(...center(field))).toBe('bar');
+  expect(await at(field.x + 1, field.y + 1)).toBe('scrim');
+  expect(await at(...center(await root(page).locator('[data-titlebar="theme"]').boundingBox()))).toBe('scrim');
+  expect(await at(...center(await root(page).locator('.sb-titlebar-name').boundingBox()))).toBe('scrim');
+  expect(await at(...center(await root(page).locator('[data-titlebar="zoom-in"]').boundingBox()))).toBe('scrim');
   expect(await at(...center(await page.locator('#window-close').boundingBox()))).toBe('caption');
+  expect(await at(...center(await page.locator('#window-min').boundingBox()))).toBe('caption');
   expect(await at(...center(await panel.boundingBox()))).toBe('panel');
   expect(await at(...rowPoint)).toBe('scrim');
+  // Щелчок по затемненной кнопке темы только закрывает поиск: тема прежняя.
+  await page.mouse.click(...center(await root(page).locator('[data-titlebar="theme"]').boundingBox()));
+  await expect(panel).toBeHidden(); await expect(barScrim).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
+  await create.focus();
+  await page.keyboard.press('Control+Shift+F');
+  await expect(panel).toBeVisible();
   // Щелчок по затемнению над строкой 4 закрывает поиск, строку не открывает, фокус — на прежнем месте.
   await page.mouse.click(...rowPoint);
   await expect(panel).toBeHidden(); await expect(scrim).toBeHidden();
@@ -759,16 +777,24 @@ test('пока открыт поиск, рабочая область под п�
   // Следующий щелчок уже попадает в таблицу.
   await page.mouse.click(...rowPoint);
   await expect.poll(() => new URL(page.url()).hash).toBe('#/screen/constructor-record');
+  // В macOS светофор слева не затемнен: затемнение полосы начинается с 80, где значок программы.
+  await page.goto('/index.html?theme=light&os=mac&search-delay=0#/screen/constructor'); await enter(page);
+  await page.keyboard.press('Control+Shift+F');
+  await expect(barScrim).toBeVisible();
+  const [macWin, macBar] = [await root(page).locator('.sb-window').boundingBox(), await barScrim.boundingBox()];
+  expect([macBar.x - macWin.x, macBar.y - macWin.y, macBar.width, macBar.height].map(Math.round)).toEqual([80, 0, 1331 - 80, 40]);
+  expect(await at(...center(await page.locator('#window-close').boundingBox()))).toBe('caption');
+  expect(await at(...center(await root(page).locator('.sb-titlebar-icon').boundingBox()))).toBe('scrim');
   // В темной теме затемнение сильнее — свой цвет темы.
   await page.goto('/index.html?theme=dark&os=windows&search-delay=0#/screen/constructor'); await enter(page);
   await page.keyboard.press('Control+Shift+F');
-  await expect(scrim).toBeVisible();
-  expect(await scrim.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(await tokenColor(page, '--overlay'));
+  await expect(scrim).toBeVisible(); await expect(barScrim).toBeVisible();
+  for (const element of [scrim, barScrim]) expect(await element.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(await tokenColor(page, '--overlay'));
   // Переход к найденному убирает затемнение.
   await root(page).locator('.sb-titlebar-search .sb-search-input').fill('ПР-024.03');
   await panel.locator('.sb-search-result').first().waitFor();
   await page.keyboard.press('Enter');
-  await expect(scrim).toBeHidden();
+  await expect(scrim).toBeHidden(); await expect(barScrim).toBeHidden();
 });
 
 test('у записи — значки разделов календаря, задач и конструктора; Enter открывает ее там, где пользователь', async ({ page }) => {
