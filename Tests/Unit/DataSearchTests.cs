@@ -284,4 +284,27 @@ public sealed class DataSearchTests
         var or = SearchPlanner.RecordScans(SearchQuery.Parse("план ИЛИ [Категория:отчет]"), catalog, source);
         Assert.Equal([(20, "план"), (21, "план"), (21, "отчет")], or.Select(s => (s.CollectionId, s.Word!)));
     }
+
+    // Плитка «Записи» пустой панели: записи всех баз; «+» — только если счет какой-то базы
+    // остановился на пределе, а не если сумма баз его переросла.
+    [Fact]
+    public void Record_count_sums_bases_and_knows_when_it_stopped()
+    {
+        SearchBaseSource Base(int id, int records) => new(id, "База " + id, [], [], [], records);
+        var under = new SearchCatalog([Base(1, 6_000), Base(2, 7_000)]);
+        Assert.Equal(13_000, under.RecordCount);
+        Assert.False(under.RecordCountCapped);
+        var capped = new SearchCatalog([Base(1, 5), Base(2, SearchCatalog.RecordCountLimit)]);
+        Assert.Equal(SearchCatalog.RecordCountLimit + 5, capped.RecordCount);
+        Assert.True(capped.RecordCountCapped);
+    }
+
+    // Плитки «Где искать»: у каждого вида — короткая подсказка и полное «где ищет».
+    [Fact]
+    public void Every_kind_has_a_hint_and_where()
+    {
+        Assert.Equal(["Группы", "Коллекции", "Свойства", "Записи"], SearchCatalog.Kinds.Select(k => k.Title));
+        Assert.Equal(["по названию", "по названию", "название и тип", "все значения"], SearchCatalog.Kinds.Select(k => k.Hint));
+        Assert.All(SearchCatalog.Kinds, kind => Assert.StartsWith("по ", kind.Where, StringComparison.Ordinal));
+    }
 }

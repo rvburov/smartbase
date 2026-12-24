@@ -28,8 +28,9 @@
          в логических пикселях и заполняет окно (см. Utils/Scaling + MainWindow.ApplyScale). -->
     <LayoutTransformControl x:Name="ScaleHost" Grid.Row="1">
     <!-- Три панели на подложке: навигация (разделы и сайдбар), рабочая область, запись.
-         Между ними и по краям окна — зазор 6, в зазорах ручки ширины. Линия под шапкой (56)
-         у каждой панели своя: сплошная полоса пересекала бы зазоры. -->
+         Сверху зазора нет: панели начинаются сразу под полосой заголовка, вплотную к кнопкам
+         окна. Между панелями, по бокам и снизу — зазор 6, в зазорах ручки ширины. Линия под
+         шапкой (56) у каждой панели своя: сплошная полоса пересекала бы зазоры. -->
     <Grid x:Name="RootGrid"
           Background="{StaticResource BrushPaneBed}">
         <Grid.ColumnDefinitions>
@@ -45,8 +46,8 @@
         </Grid.ColumnDefinitions>
 
         <!-- ── Навигация ── -->
-        <Border Grid.ColumnSpan="2" Classes="paneShade" Margin="6,6,0,6" />
-        <Border Grid.ColumnSpan="2" Classes="pane" Margin="6,6,0,6"
+        <Border Grid.ColumnSpan="2" Classes="paneShade" Margin="6,0,0,6" />
+        <Border Grid.ColumnSpan="2" Classes="pane" Margin="6,0,0,6"
                 Background="{StaticResource BrushActivityBar}">
             <Grid ColumnDefinitions="Auto,Auto,*">
                 <comp:ActivityBar Grid.Column="0"
@@ -75,8 +76,8 @@
         <!-- ── Рабочая область ── -->
         <!-- Остальные разделы (календарь, задачи, профиль, расширения,
              настройки) добавляет в ModulesHost первый показ (MainWindow.Sections.cs). -->
-        <Border Grid.Column="3" x:Name="ModulesShade" Classes="paneShade" Margin="0,6" />
-        <Border Grid.Column="3" x:Name="ModulesPane" Classes="pane" Margin="0,6">
+        <Border Grid.Column="3" x:Name="ModulesShade" Classes="paneShade" Margin="0,0,0,6" />
+        <Border Grid.Column="3" x:Name="ModulesPane" Classes="pane" Margin="0,0,0,6">
             <Grid RowDefinitions="*,Auto">
                 <Grid x:Name="ModulesHost">
                     <con:ConstructorControllerView x:Name="ConstructorModule" IsVisible="False" />
@@ -91,8 +92,8 @@
         </Border>
 
         <!-- ── Запись конструктора ── -->
-        <Border Grid.Column="5" x:Name="RecordShade" Classes="paneShade" Margin="0,6" IsVisible="False" />
-        <Border Grid.Column="5" x:Name="RecordPane" Classes="pane" Margin="0,6" IsVisible="False">
+        <Border Grid.Column="5" x:Name="RecordShade" Classes="paneShade" Margin="0,0,0,6" IsVisible="False" />
+        <Border Grid.Column="5" x:Name="RecordPane" Classes="pane" Margin="0,0,0,6" IsVisible="False">
             <Grid>
                 <con:RecordPageView x:Name="RecordPanel" IsVisible="False" />
                 <Border Classes="separator h"
@@ -138,9 +139,10 @@
     </Grid>
     </LayoutTransformControl>
 
-    <!-- Затемнение: список найденного не сливается с окном под ним. Накрывает и полосу заголовка,
-         кроме поля поиска и места кнопок окна (вырезы — AppTitleBar.Uncovered). Щелчок по нему
-         только закрывает поиск (MainWindow.DataSearch.cs). -->
+    <!-- Затемнение: список найденного не сливается с окном под ним. Накрывает все окно вместе с
+         полосой заголовка и местом кнопок окна, кроме поля поиска (вырез — AppTitleBar.Uncovered).
+         Кнопки окна лежат в слое рамки над содержимым: остаются четкими и нажимаются. Щелчок по
+         затемнению только закрывает поиск (MainWindow.DataSearch.cs). -->
     <comp:CutoutScrim x:Name="SearchScrim" Grid.RowSpan="2" Background="{DynamicResource BrushOverlay}" IsVisible="False" />
     <comp:DataSearchPanel x:Name="DataSearch" Grid.RowSpan="2" />
     <!-- Ореол вокруг окон поверх главного (диалоги, окна расширений): мягкое затемнение у их края,

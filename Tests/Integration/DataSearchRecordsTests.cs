@@ -52,6 +52,9 @@ public sealed class DataSearchRecordsTests
         Assert.Equal("[]", Answer("закрытая"));
         // Предел: найдено больше — показаны первые, и это видно.
         Assert.Equal("2 из 3+", Answer("предел «отчет»"));
+        // Сколько записей в базе (плитка «Записи» пустой панели) — не дальше предела счета.
+        Assert.Equal("12", Answer("записей в строении"));
+        Assert.Equal("5", Answer("записей до предела 5"));
     }
 
     [SkippableFact]
@@ -180,6 +183,8 @@ public sealed class DataSearchRecordsTests
         var more = DataSearchService.SearchRecords(bases, catalog, SearchQuery.Parse("отчет"), limited.AddRange,
                                                    CancellationToken.None, limit: 2);
         lines.Add($"предел «отчет»: {limited.Count} из 3{(more ? "+" : "")}");
+        lines.Add($"записей в строении: {source.Records}");
+        lines.Add($"записей до предела 5: {repo.ReadSearchSourceIsolated(1, "База", CancellationToken.None, recordLimit: 5).Records}");
         return lines;
     }
 }

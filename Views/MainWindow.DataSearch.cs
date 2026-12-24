@@ -23,7 +23,7 @@ public partial class MainWindow
         DataSearch.FocusBefore = () => _focusOutsideSearch;
         DataSearch.Revealed   += (_, hit) => RevealFound(hit);
         DataSearch.Closed     += (_, _) => SearchScrim.IsVisible = false;
-        // Затемнение накрывает и полосу заголовка; поле поиска и кнопки окна в нем вырезаны.
+        // Затемнение накрывает и полосу заголовка с местом кнопок окна; вырезано только поле поиска.
         SearchScrim.Cutouts = AppBar.Uncovered;
         AppBar.UncoveredChanged += (_, _) => SearchScrim.Refresh();
 
@@ -51,7 +51,7 @@ public partial class MainWindow
     }
 
     // Курсор в поле поиска (щелчок, Tab, Ctrl+Shift+F): под полем раскрывается список, окно
-    // затемняется вместе с полосой — кроме поля и кнопок окна.
+    // затемняется вместе с полосой — кроме поля.
     private void OpenDataSearch()
     {
         SearchScrim.IsVisible = true;

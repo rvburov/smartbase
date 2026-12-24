@@ -2343,14 +2343,14 @@ export const tokens = {
     {
       "source": "Views/MainWindow.axaml",
       "property": "Margin",
-      "value": "6,6,0,6",
-      "cssValue": "6px 0px 6px 6px"
+      "value": "6,0,0,6",
+      "cssValue": "0px 0px 6px 6px"
     },
     {
       "source": "Views/MainWindow.axaml",
       "property": "Margin",
-      "value": "6,6,0,6",
-      "cssValue": "6px 0px 6px 6px"
+      "value": "6,0,0,6",
+      "cssValue": "0px 0px 6px 6px"
     },
     {
       "source": "Views/MainWindow.axaml",
@@ -2361,14 +2361,14 @@ export const tokens = {
     {
       "source": "Views/MainWindow.axaml",
       "property": "Margin",
-      "value": "0,6",
-      "cssValue": "6px 0px"
+      "value": "0,0,0,6",
+      "cssValue": "0px 0px 6px 0px"
     },
     {
       "source": "Views/MainWindow.axaml",
       "property": "Margin",
-      "value": "0,6",
-      "cssValue": "6px 0px"
+      "value": "0,0,0,6",
+      "cssValue": "0px 0px 6px 0px"
     },
     {
       "source": "Views/MainWindow.axaml",
@@ -2385,14 +2385,14 @@ export const tokens = {
     {
       "source": "Views/MainWindow.axaml",
       "property": "Margin",
-      "value": "0,6",
-      "cssValue": "6px 0px"
+      "value": "0,0,0,6",
+      "cssValue": "0px 0px 6px 0px"
     },
     {
       "source": "Views/MainWindow.axaml",
       "property": "Margin",
-      "value": "0,6",
-      "cssValue": "6px 0px"
+      "value": "0,0,0,6",
+      "cssValue": "0px 0px 6px 0px"
     },
     {
       "source": "Views/MainWindow.axaml",
@@ -2461,7 +2461,7 @@ export const tokens = {
     "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
     "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
     "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
-    "Views/MainWindow.axaml": "84ed494a8682c6b828c2b884e2ac726f211462e01363711a59f26829d148e700"
+    "Views/MainWindow.axaml": "bd198f356ae15f4814a204e9b50be0ff6eadd7453547d4b62997aa94ee884583"
   },
   "metadata": {
     "schemaVersion": 3,
@@ -2469,6 +2469,6 @@ export const tokens = {
     "generator": "mockup/scripts/sync-tokens.py",
     "generatorSha256": "590ccac4a8ba26056afbf00c6d34923b763e4259e50808ebbe05d98325442881",
     "tokensSha256": "d3d4faff140d4e453d5995b1a091ec605844a37800d3cc9de4ce4dde2566a1e9",
-    "sourceDigest": "671aa978e150010b1cef32eaf8d022bb11d8d54ae1d155617ca85b25b2f27d53"
+    "sourceDigest": "5ed4986c9acfc80745fdd1724c58db63d66e386196732ed6f536567cb8d959f2"
   }
 };

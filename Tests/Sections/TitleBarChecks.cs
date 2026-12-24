@@ -24,9 +24,10 @@ namespace SmartBase.Tests.Sections;
 /// <summary>
 /// Полоса заголовка и поиск по данным в настоящем главном окне на собственной малой базе:
 /// раскладка полосы 40 для Windows и macOS (поле поиска, кнопки 30, черты), тема и масштаб с
-/// полосы, открытие поиска клавишей и затемнение окна вместе с полосой (яркими остаются поле
-/// поиска и место кнопок окна Windows и macOS), подсказки, разделы, пустой и
-/// ненайденный запрос, значки разделов у записи, переход к записи в календаре, задачах и
+/// полосы, панели вплотную под полосой, открытие поиска клавишей и затемнение окна вместе с полосой
+/// и местом кнопок окна (ярким остается только поле поиска, кнопки окна — над затемнением и
+/// нажимаются первым щелчком), подсказки, разделы, пустой запрос (плитки «Где искать» с числами,
+/// недавние запросы и «Очистить»), ненайденный запрос, значки разделов у записи, переход к записи в календаре, задачах и
 /// конструкторе, к коллекции, свойству и группе с выделением найденного, закрытие клавишей и
 /// щелчком по затемнению, место коллекции между широкими сайдбаром и страницей записи; полоса
 /// заголовка остальных окон (WindowChrome): вид как у главного в обеих темах, место содержимого,
@@ -86,6 +87,10 @@ internal static class TitleBarChecks
             // ── Полоса ──
             Check(Math.Abs(bar.Bounds.Height - 40) < 0.5, $"полоса высотой 40 (есть {bar.Bounds.Height})");
             Check(Math.Abs(scaleHost.Bounds.Top - 40) < 0.5, "рабочая область — под полосой");
+            var panes = window.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("pane") && b.IsEffectivelyVisible).ToList();
+            Check(panes.Count >= 2 && panes.All(pane => Math.Abs(pane.TranslatePoint(default, window)!.Value.Y - 40) < 0.5
+                                                       && Math.Abs(window.Bounds.Height - pane.TranslatePoint(new Point(0, pane.Bounds.Height), window)!.Value.Y - 6) < 0.5),
+                  $"панели начинаются сразу под полосой, снизу зазор 6 ({string.Join(", ", panes.Select(pane => pane.TranslatePoint(default, window)!.Value.Y))})");
             Check(!panel.IsVisible && !scrim.IsVisible, "поиск при запуске закрыт, затемнения нет");
             Check(bar.Chrome == TitleBarChrome.None && !start.IsVisible,
                   "без продленной клиентской области значок и название показывает система");
@@ -151,11 +156,9 @@ internal static class TitleBarChecks
             ScrimCovers(window, bar, query, scrim, start, Check);
             var box = Find<Border>(panel, "Box");
             Check(Math.Abs(box.TranslatePoint(default, window)!.Value.Y - 39) < 1, "список — под полем через 4");
-            Check(Texts(panel).Contains("Поиск идет только по вашим данным") && Texts(panel).Contains("Как уточнить поиск")
-                  && Texts(panel).Contains("Группы: по названию"),
-                  "пустой запрос: где ищет поиск и как уточнить");
-            Check(count.Text == "Введите название или любое значение записи", "подвал пустого запроса");
+            EmptyQuery(window, panel, query, count, Check);
             Save(window, "search-empty-light", frames, output);
+            ChooseTiles(window, panel, query, Check);
 
             // ── Набор запроса и записи ──
             Type(window, query, "план");
@@ -298,6 +301,14 @@ internal static class TitleBarChecks
             Type(window, query, "");
             Settle(window, 200);
             Check(Texts(panel).Contains("Недавние запросы") && Texts(panel).Contains("комплектность"), "недавние запросы запомнены");
+            Save(window, "search-recent-light", frames, output);
+            var clear = panel.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("headingAction") && b.IsEffectivelyVisible);
+            Check(Texts(clear) == "Очистить" && SameColor(clear.GetVisualDescendants().OfType<TextBlock>().Single().Foreground, Resource(window, "BrushLink")),
+                  "у недавних запросов — ссылка «Очистить»");
+            Press(window, clear);
+            Settle(window, 200);
+            Check(!Texts(panel).Contains("Недавние запросы") && !Texts(panel).Contains("комплектность") && panel.IsVisible && query.IsFocused,
+                  "«Очистить» убирает недавние запросы, курсор остается в поле");
             var before = Prop(grid, "SelectedRecordIds") is IEnumerable<int> was ? was.ToList() : [];
             // Нижний левый угол таблицы — под затемнением, но вне списка найденного.
             var under = grid.TranslatePoint(new Point(30, grid.Bounds.Height - 30), window)!.Value;
@@ -466,6 +477,101 @@ internal static class TitleBarChecks
         Find<WrapPanel>(panel, "Scopes").Children.OfType<Button>()
             .First(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
 
+    // Плитки «Где искать» пустого запроса.
+    private static List<Button> Tiles(DataSearchPanel panel) =>
+        panel.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("tile")).ToList();
+
+    private static Button Tile(DataSearchPanel panel, string title) =>
+        Tiles(panel).First(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
+
+    private static TextBlock TileTitle(Button tile) => tile.GetVisualDescendants().OfType<TextBlock>().First();
+
+    // Число на плитке.
+    private static string? TileCount(Button tile) =>
+        tile.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("tileCount")).Text;
+
+    // Пустой запрос: «Где искать» — пять плиток с подсказкой и числом того, что есть в базе, кнопок
+    // разделов над списком нет, справки по записи запроса нет.
+    private static void EmptyQuery(MainWindow window, DataSearchPanel panel, TextBox query, TextBlock count, Action<bool, string> check)
+    {
+        Wait(window, () => Field(panel, "_catalog") is not null);
+        Settle(window, 200);
+        var texts = Texts(panel);
+        check(texts.Contains("Где искать") && texts.Contains("щелчок \u2014 искать только там"), "пустой запрос: раздел «Где искать»");
+        check(!texts.Contains("Поиск идет только по вашим данным") && !texts.Contains("Как уточнить поиск"),
+              "справки «где ищет» и «как уточнить» больше нет");
+        check(!Find<Border>(panel, "ScopesBar").IsVisible, "у пустого запроса кнопок разделов над списком нет");
+        var tiles = Tiles(panel);
+        check(tiles.Count == 5 && tiles.All(t => t.IsEffectivelyVisible)
+              && tiles.Select(t => t.GetVisualDescendants().OfType<TextBlock>().First().Text).SequenceEqual(["Все", "Группы", "Коллекции", "Свойства", "Записи"]),
+              "пять плиток: «Все», «Группы», «Коллекции», «Свойства», «Записи»");
+        check(Texts(Tile(panel, "Все")).Contains("везде сразу") && Texts(Tile(panel, "Свойства")).Contains("название и тип")
+              && Texts(Tile(panel, "Записи")).Contains("все значения"), "на плитках — что в разделе ищется");
+        check(Equals(ToolTip.GetTip(Tile(panel, "Записи")), "Записи: по названию и значениям всех свойств (текст, числа, даты, статусы, люди, файлы и описание)"),
+              "в подсказке плитки — полностью, где ищет");
+        var catalog = (SmartBase.Core.Search.SearchCatalog)Field(panel, "_catalog")!;
+        int Of(SmartBase.Core.Search.SearchKind kind) => catalog.StructureItems.Count(item => item.Kind == kind);
+        static string N(int value) => value.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+        var groups = Of(SmartBase.Core.Search.SearchKind.Group);
+        var records = catalog.RecordCount;
+        check(groups > 0 && records > 0 && TileCount(Tile(panel, "Группы")) == N(groups)
+              && TileCount(Tile(panel, "Коллекции")) == N(Of(SmartBase.Core.Search.SearchKind.Collection))
+              && TileCount(Tile(panel, "Свойства")) == N(Of(SmartBase.Core.Search.SearchKind.Property))
+              && TileCount(Tile(panel, "Записи")) == N(records)
+              && TileCount(Tile(panel, "Все")) == N(catalog.StructureItems.Count + records),
+              $"на плитках — сколько этого в базе (записей {TileCount(Tile(panel, "Записи"))}, всего {TileCount(Tile(panel, "Все"))})");
+        check(Tile(panel, "Все").Classes.Contains("checked") && tiles.Count(t => t.Classes.Contains("checked")) == 1, "выбрана плитка «Все»");
+        var accent = Resource(window, "BrushAccent");
+        check(SameColor(TileTitle(Tile(panel, "Все")).Foreground, accent) && SameColor(Tile(panel, "Все").GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("tileCount")).Foreground, accent)
+              && SameColor(TileTitle(Tile(panel, "Группы")).Foreground, Resource(window, "BrushHeading")),
+              "у выбранной плитки название и число синие, у остальных — цвета заголовка");
+        var tops = tiles.Select(t => t.TranslatePoint(default, window)!.Value.Y).ToList();
+        var widths = tiles.Select(t => t.Bounds.Width).ToList();
+        check(tops.Max() - tops.Min() < 0.5 && widths.Max() - widths.Min() < 1.5,
+              $"плитки — в один ряд одной ширины ({string.Join(", ", widths.Select(w => w.ToString("0.#")))})");
+        check(count.Text == "Введите название или любое значение записи", "подвал пустого запроса");
+        check(string.IsNullOrEmpty(query.Text), "поле пустое");
+    }
+
+    // Плитка выбирает раздел, как кнопки над найденным: щелчком (фокус остается в поле) и
+    // клавишами (Tab из поля — на выбранную плитку, стрелки переключают, Tab — обратно в поле).
+    private static void ChooseTiles(MainWindow window, DataSearchPanel panel, TextBox query, Action<bool, string> check)
+    {
+        Press(window, Tile(panel, "Записи"));
+        Settle(window, 200);
+        check(Equals(Field(panel, "_scope"), SmartBase.Core.Search.SearchKind.Record) && Tile(panel, "Записи").Classes.Contains("checked")
+              && !Tile(panel, "Все").Classes.Contains("checked") && query.IsFocused,
+              "щелчок по плитке выбирает раздел, фокус остается в поле");
+        Type(window, query, "план");
+        Wait(window, () => !Running(panel) && Equals(Field(panel, "_recordsFor"), "план"));
+        Settle(window, 200);
+        check(Find<Border>(panel, "ScopesBar").IsVisible && Chip(panel, "Записи").Classes.Contains("checked")
+              && !Texts(Find<StackPanel>(panel, "Results")).Contains("Коллекции") && !Find<StackPanel>(panel, "Where").IsVisible,
+              "набранный запрос ищет в разделе плитки, сверху — кнопки разделов");
+        Type(window, query, "");
+        Settle(window, 200);
+        check(Tile(panel, "Записи").Classes.Contains("checked") && !Find<Border>(panel, "ScopesBar").IsVisible,
+              "запрос стерт — снова плитки, выбор прежний");
+
+        window.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
+        Settle(window, 150);
+        check(Tile(panel, "Записи").IsFocused, "Tab из пустого поля — на выбранную плитку");
+        window.KeyPressQwerty(PhysicalKey.ArrowRight, RawInputModifiers.None);
+        Settle(window, 150);
+        check(Field(panel, "_scope") is null && Tile(panel, "Все").IsFocused && Tile(panel, "Все").Classes.Contains("checked"),
+              "стрелка вправо с последней плитки — на «Все»");
+        window.KeyPressQwerty(PhysicalKey.ArrowRight, RawInputModifiers.None);
+        Settle(window, 150);
+        check(Equals(Field(panel, "_scope"), SmartBase.Core.Search.SearchKind.Group) && Tile(panel, "Группы").IsFocused,
+              "стрелка вправо — следующая плитка");
+        window.KeyPressQwerty(PhysicalKey.Home, RawInputModifiers.None);
+        Settle(window, 150);
+        check(Field(panel, "_scope") is null && Tile(panel, "Все").IsFocused, "Home — первая плитка");
+        window.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
+        Settle(window, 150);
+        check(query.IsFocused && panel.IsVisible, "Tab с плитки возвращает в поле");
+    }
+
     // Все надписи панели (вместе с отрезками подсвеченного текста) одной строкой.
     private static string Texts(Control root) => string.Join("\n", root.GetVisualDescendants().OfType<TextBlock>()
         .Where(t => t.IsEffectivelyVisible)
@@ -531,9 +637,11 @@ internal static class TitleBarChecks
         return Of(brush) is { } a && Of(other) is { } b && a == b;
     }
 
-    // Затемнение открытого поиска накрывает все окно вместе с полосой заголовка; яркими остаются
-    // поле поиска (со своим скруглением) и место кнопок окна — в Windows справа, в macOS слева.
-    // Проверяется и нажатием (что под точкой), и кадром: тот же кадр без затемнения.
+    // Затемнение открытого поиска накрывает все окно вместе с полосой заголовка и местом кнопок
+    // окна; ярким остается только поле поиска (со своим скруглением). Проверяется и нажатием (что под
+    // точкой), и кадром: тот же кадр без затемнения. Кнопки окна лежат в слое рамки окна над
+    // содержимым (ChromeOverlayLayer): у окна стенда их нет, и вместо них в этот слой кладется кнопка
+    // на их месте — она над затемнением, и первый щелчок по ней и закрывает поиск, и нажимает ее.
     private static void ScrimCovers(MainWindow window, AppTitleBar bar, TextBox query, CutoutScrim scrim, Control start,
                                     Action<bool, string> check)
     {
@@ -542,11 +650,8 @@ internal static class TitleBarChecks
               && Math.Abs(scrim.Bounds.Width - window.Bounds.Width) < 0.5 && Math.Abs(scrim.Bounds.Height - window.Bounds.Height) < 0.5,
               $"затемнение — на все окно вместе с полосой ({scrim.Bounds})");
         var cutouts = scrim.Cutouts?.Invoke(window) ?? [];
-        check(cutouts.Count == 2 && cutouts[0].Rect == field && Math.Abs(cutouts[0].Radius - 8) < 0.01,
-              "в затемнении вырезано поле поиска со скруглением 8");
-        check(cutouts.Count == 2 && Math.Abs(cutouts[1].Rect.Right - window.Bounds.Width) < 0.5 && cutouts[1].Rect.Top == 0
-              && Math.Abs(cutouts[1].Rect.Width - AppTitleBar.DefaultCaptionButtonsWidth) < 0.5 && Math.Abs(cutouts[1].Rect.Height - 40) < 0.5,
-              "Windows: место кнопок окна справа не затемнено");
+        check(cutouts.Count == 1 && cutouts[0].Rect == field && Math.Abs(cutouts[0].Radius - 8) < 0.01,
+              $"в затемнении вырезано только поле поиска со скруглением 8 (вырезов {cutouts.Count})");
 
         bool Scrim(Point point) => ReferenceEquals(window.InputHitTest(point), scrim);
         bool Inside(Point point, Visual target) => window.InputHitTest(point) is Visual hit
@@ -560,7 +665,7 @@ internal static class TitleBarChecks
         var work   = new Point(300, window.Bounds.Height - 200);
         check(Scrim(Middle(theme)) && Scrim(Middle(start)) && Scrim(gap), "кнопка темы, название и пустое место полосы — под затемнением");
         check(Inside(inside, query), "поле поиска — над затемнением: нажатие доходит до него");
-        check(!Scrim(caption) && Inside(caption, bar), "место кнопок окна Windows — не под затемнением");
+        check(Scrim(caption), "место кнопок окна Windows — под затемнением");
         check(Scrim(work), "рабочая область — под затемнением");
 
         var dimmed = Pixels(window);
@@ -572,24 +677,52 @@ internal static class TitleBarChecks
         check(Sum(dimmed(gap)) < Sum(plain(gap)) - 30 && Sum(dimmed(work)) < Sum(plain(work)) - 30,
               $"полоса и рабочая область на кадре темнее ({dimmed(gap)} против {plain(gap)})");
         check(Sum(dimmed(corner)) < Sum(plain(corner)) - 30, "за скругленным углом поля полоса тоже затемнена");
-        check(Diff(dimmed(inside), plain(inside)) <= 3 && Diff(dimmed(caption), plain(caption)) <= 3,
-              $"поле поиска и место кнопок окна на кадре — как без затемнения ({dimmed(inside)}, {dimmed(caption)})");
+        check(Sum(dimmed(caption)) < Sum(plain(caption)) - 30, $"место кнопок окна на кадре темнее ({dimmed(caption)} против {plain(caption)})");
+        check(Diff(dimmed(inside), plain(inside)) <= 3, $"поле поиска на кадре — как без затемнения ({dimmed(inside)})");
 
         window.ForcedTitleBarChrome = TitleBarChrome.Mac;
         Settle(window);
         cutouts = scrim.Cutouts?.Invoke(window) ?? [];
         var lights = new Point(40, 20);
         var icon   = new Point(start.TranslatePoint(default, window)!.Value.X + 20, 20);
-        check(cutouts.Count == 2 && cutouts[1].Rect == new Rect(0, 0, 80, 40) && !Scrim(lights) && Scrim(icon),
-              "macOS: светофор слева не затемнен, значок и название — под затемнением");
+        check(cutouts.Count == 1 && Scrim(lights) && Scrim(icon), "macOS: место светофора, значок и название — под затемнением");
         dimmed = Pixels(window);
         scrim.IsVisible = false;
         plain = Pixels(window);
         scrim.IsVisible = true;
-        check(Diff(dimmed(lights), plain(lights)) <= 3 && Sum(dimmed(icon)) < Sum(plain(icon)) - 30,
-              "macOS: на кадре место светофора яркое, полоса после него темнее");
+        check(Sum(dimmed(lights)) < Sum(plain(lights)) - 30 && Sum(dimmed(icon)) < Sum(plain(icon)) - 30,
+              "macOS: на кадре место светофора и полоса после него темнее");
         window.ForcedTitleBarChrome = TitleBarChrome.Windows;
         Settle(window);
+
+        // Кнопка на месте кнопок окна в слое рамки — над затемнением и нажимается первым щелчком.
+        var layers = window.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.VisualLayerManager>().First();
+        var chrome = layers.ChromeOverlayLayer;
+        var clicks = 0;
+        var stand = new Button
+        {
+            Width = AppTitleBar.DefaultCaptionButtonsWidth, Height = 40, Background = Brushes.Transparent,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top,
+        };
+        stand.Click += (_, _) => clicks++;
+        chrome.Children.Add(stand);
+        Settle(window);
+        try
+        {
+            check(Inside(caption, stand), "кнопки окна — над затемнением: нажатие доходит до них");
+            window.MouseMove(caption);
+            window.MouseDown(caption, MouseButton.Left);
+            window.MouseUp(caption, MouseButton.Left);
+            Settle(window);
+            check(clicks == 1 && !scrim.IsVisible, $"первый щелчок по кнопке окна и закрывает поиск, и нажимает ее (нажатий {clicks})");
+        }
+        finally
+        {
+            chrome.Children.Remove(stand);
+            Settle(window);
+        }
+        OpenSearch(window);
+        check(scrim.IsVisible && query.IsFocused, "поиск открыт снова");
     }
 
     // Ореол: окно под окном мягко затемняет полосу вокруг его края — по месту и размеру окна, следом

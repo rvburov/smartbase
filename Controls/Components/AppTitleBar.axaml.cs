@@ -44,7 +44,7 @@ public partial class AppTitleBar : UserControl
     /// <summary>Поле поиска получило фокус или его нажали: под ним раскрывается список найденного.</summary>
     public event EventHandler? SearchRequested;
 
-    /// <summary>Поле поиска или место кнопок окна сдвинулось: вырезы затемнения (<see cref="Uncovered"/>) — другие.</summary>
+    /// <summary>Поле поиска сдвинулось: вырез затемнения (<see cref="Uncovered"/>) — другой.</summary>
     public event EventHandler? UncoveredChanged;
 
     public AppTitleBar()
@@ -96,24 +96,15 @@ public partial class AppTitleBar : UserControl
 
     /// <summary>
     /// Что на полосе остается ярким, пока открыт поиск и окно затемнено (MainWindow, SearchScrim):
-    /// поле поиска со своим скруглением и место кнопок окна — в Windows справа, в macOS светофор
-    /// слева. Кнопки окна рисует система поверх полосы, затемнение их не накрывает и нажатия к ним
-    /// пропускает. Прямоугольники — в координатах <paramref name="relativeTo"/>.
+    /// только поле поиска со своим скруглением. Место кнопок окна затемнено вместе с полосой, а сами
+    /// кнопки лежат над затемнением — их рисует слой рамки окна (Windows) или система (светофор
+    /// macOS): они четкие и нажимаются. Прямоугольник — в координатах <paramref name="relativeTo"/>.
     /// </summary>
     public IReadOnlyList<ScrimCutout> Uncovered(Visual relativeTo)
     {
-        var cutouts = new List<ScrimCutout>(2);
         if (SearchBox.IsEffectivelyVisible && SearchBox.TransformToVisual(relativeTo) is { } field)
-            cutouts.Add(new(new Rect(SearchBox.Bounds.Size).TransformToAABB(field), SearchBox.CornerRadius.TopLeft));
-        var caption = _chrome switch
-        {
-            TitleBarChrome.Windows => new Rect(Math.Max(0, Bounds.Width - _captionButtonsWidth), 0, Math.Min(_captionButtonsWidth, Bounds.Width), Bounds.Height),
-            TitleBarChrome.Mac     => new Rect(0, 0, MacStartInset, Bounds.Height),
-            _                      => default,
-        };
-        if (caption.Width > 0 && this.TransformToVisual(relativeTo) is { } bar)
-            cutouts.Add(new(caption.TransformToAABB(bar), 0));
-        return cutouts;
+            return [new(new Rect(SearchBox.Bounds.Size).TransformToAABB(field), SearchBox.CornerRadius.TopLeft)];
+        return [];
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)

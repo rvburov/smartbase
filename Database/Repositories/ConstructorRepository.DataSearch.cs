@@ -26,8 +26,10 @@ public partial class ConstructorRepository
     private const int SearchBatch = 200;
 
     /// <summary>Строение базы для поиска по данным, на ОТДЕЛЬНОМ подключении. Права просмотра
-    /// коллекций — из кеша прав этой базы (<see cref="Permissions"/>).</summary>
-    public SearchBaseSource ReadSearchSourceIsolated(int dbId, string baseName, CancellationToken ct)
+    /// коллекций — из кеша прав этой базы (<see cref="Permissions"/>). Записи видимых коллекций
+    /// считаются не дальше <paramref name="recordLimit"/>.</summary>
+    public SearchBaseSource ReadSearchSourceIsolated(int dbId, string baseName, CancellationToken ct,
+                                                     int recordLimit = SearchCatalog.RecordCountLimit)
     {
         using var ctx = new AppDbContext(db.DbPath) { ExpectedBaseId = UsesSharedCellQueue ? MountedBaseId : 0 };
         ctx.ApplyPerformancePragmas();
@@ -43,17 +45,35 @@ public partial class ConstructorRepository
             ? ctx.DbUsers.AsNoTracking().Where(u => u.IsApproved).OrderBy(u => u.DisplayName).Select(u => u.DisplayName).ToList()
             : [];
         var byCollection = fields.ToLookup(f => f.CollectionId);
+        var canView = collections.ToDictionary(c => c.Id, c => Permissions?.Can(PermAction.ViewCollection, c.Id) ?? true);
+        ct.ThrowIfCancellationRequested();
+        var records = CountSearchRecords(ctx, canView, recordLimit);
         return new SearchBaseSource(
             dbId, baseName,
             groups.Select(g => new SearchGroupSource(g.Id, g.Name, g.ParentId)).ToList(),
             collections.Select(c => new SearchCollectionSource(
                 c.Id, c.Name, c.GroupId,
-                Permissions?.Can(PermAction.ViewCollection, c.Id) ?? true,
+                canView[c.Id],
                 byCollection[c.Id].Select(f => new SearchFieldSource(
                     f.Id, f.Name, f.FieldType, f.ConfigJson ?? "{}", f.IsDescription,
                     FieldTypeInfo.IsOptionList(f.FieldType) ? ReadOptions(f.ConfigJson) : [],
                     f.IsCalStart && f.FieldType == "date", f.IsTaskExec && f.FieldType == "user", f.IsTaskStatus)).ToList())).ToList(),
-            users);
+            users, records);
+    }
+
+    // Сколько записей в коллекциях, которые видно, — для плитки «Записи» пустой панели поиска. Не
+    // дальше limit: точный счет большой базы — секунды (EstimateRecordCount), а панель открывают часто.
+    private static int CountSearchRecords(AppDbContext ctx, IReadOnlyDictionary<int, bool> canView, int limit)
+    {
+        var visible = canView.Where(pair => pair.Value).Select(pair => pair.Key).ToList();
+        if (visible.Count == 0) return 0;
+        var where = visible.Count == canView.Count ? "" : $" WHERE CollectionId IN ({IdList(visible)})";
+        var conn = ctx.Database.GetDbConnection();
+        if (conn.State != System.Data.ConnectionState.Open) ctx.Database.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT COUNT(*) FROM (SELECT 1 FROM db_records{where} LIMIT @n) AS r";
+        AddParam(cmd, "@n").Value = limit;
+        return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
     /// <summary>

@@ -3,11 +3,9 @@ namespace SmartBase.Core.Search;
 /// <summary>Что нашел поиск, в порядке разделов панели: от групп дерева к записям.</summary>
 public enum SearchKind { Group, Collection, Property, Record }
 
-/// <summary>Раздел панели: название, значок и где ищет поиск (пояснение при пустом запросе).</summary>
-public sealed record SearchKindInfo(SearchKind Kind, string Title, string Icon, string Where);
-
-/// <summary>Пример уточнения запроса: что значит и как пишется. Щелчок по строке выполняет пример.</summary>
-public sealed record SearchRefinement(string Title, string Example);
+/// <summary>Раздел панели: название, значок и где ищет поиск — коротко (<see cref="Hint"/>, на плитке
+/// «Где искать» пустого запроса) и полностью (<see cref="Where"/>, в ее подсказке).</summary>
+public sealed record SearchKindInfo(SearchKind Kind, string Title, string Icon, string Hint, string Where);
 
 /// <summary>
 /// Текст, в котором ищет поиск: название, тип свойства или значение свойства записи.

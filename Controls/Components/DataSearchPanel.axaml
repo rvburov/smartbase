@@ -58,7 +58,73 @@
             <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
         </Style>
 
-        <!-- Строки списка: подсказка, недавний запрос, пример, найденное. Выбранная (ее откроет
+        <!-- Плитка «Где искать» (пустой запрос): значок и название, под ними что ищется и сколько
+             этого в базе. Выбранная — синяя рамка, голубой фон, синие название, значок и число, как
+             раздел сверху у набранного запроса; подсказка остается серой. -->
+        <Style Selector="Button.tile">
+            <Setter Property="Margin"                     Value="4,0" />
+            <Setter Property="Padding"                    Value="10,9" />
+            <Setter Property="HorizontalAlignment"        Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Background"                 Value="{StaticResource BrushBg}" />
+            <Setter Property="Foreground"                 Value="{StaticResource BrushHeading}" />
+            <Setter Property="BorderBrush"                Value="{StaticResource BrushSeparator}" />
+            <Setter Property="BorderThickness"            Value="{DynamicResource BorderLine}" />
+            <Setter Property="CornerRadius"               Value="{StaticResource RadiusMedium}" />
+            <Setter Property="Cursor"                     Value="Hand" />
+        </Style>
+        <Style Selector="Button.tile:pointerover /template/ ContentPresenter,
+                         Button.tile:pressed /template/ ContentPresenter">
+            <Setter Property="Background"  Value="{StaticResource BrushHover}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BrushSeparator}" />
+            <Setter Property="Foreground"  Value="{StaticResource BrushHeading}" />
+        </Style>
+        <Style Selector="Button.tile.checked /template/ ContentPresenter,
+                         Button.tile.checked:pointerover /template/ ContentPresenter,
+                         Button.tile.checked:pressed /template/ ContentPresenter">
+            <Setter Property="Background"  Value="{StaticResource BrushAccentLight}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
+            <Setter Property="Foreground"  Value="{StaticResource BrushAccent}" />
+        </Style>
+        <Style Selector="Button.tile.checked">
+            <Setter Property="Foreground" Value="{StaticResource BrushAccent}" />
+        </Style>
+        <Style Selector="Button.tile:focus-visible /template/ ContentPresenter">
+            <Setter Property="BorderBrush" Value="{StaticResource BrushAccent}" />
+        </Style>
+        <!-- Надписи плитки: у общих TextBlock свой цвет, цвет кнопки до них не доходит. Подсказка
+             серая всегда (цвет задан у нее самой). -->
+        <Style Selector="Button.tile TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource BrushHeading}" />
+        </Style>
+        <Style Selector="Button.tile.checked TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource BrushAccent}" />
+        </Style>
+
+        <!-- Ссылка-действие справа в заголовке раздела: «Очистить» у недавних запросов. -->
+        <Style Selector="Button.headingAction">
+            <Setter Property="Padding"           Value="0" />
+            <Setter Property="MinHeight"         Value="0" />
+            <Setter Property="Background"        Value="Transparent" />
+            <Setter Property="BorderThickness"   Value="0" />
+            <Setter Property="Foreground"        Value="{StaticResource BrushLink}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Focusable"         Value="False" />
+            <Setter Property="Cursor"            Value="Hand" />
+        </Style>
+        <Style Selector="Button.headingAction:pointerover /template/ ContentPresenter,
+                         Button.headingAction:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource BrushLink}" />
+        </Style>
+        <Style Selector="Button.headingAction TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource BrushLink}" />
+        </Style>
+        <Style Selector="Button.headingAction:pointerover TextBlock">
+            <Setter Property="TextDecorations" Value="Underline" />
+        </Style>
+
+        <!-- Строки списка: подсказка, недавний запрос, найденное. Выбранная (ее откроет
              Enter) — голубая подложка; указатель выбирает строку под собой. -->
         <Style Selector="Border.searchRow">
             <Setter Property="Margin"       Value="4,0" />
@@ -136,8 +202,9 @@
                 <!-- Внутренняя рамка срезает подвал по скруглению; тень у внешней не срезается. -->
                 <Border CornerRadius="7" ClipToBounds="True">
                 <DockPanel>
-                    <!-- Где искать: «Все» и виды данных с числом найденного. -->
-                    <Border DockPanel.Dock="Top" Padding="10,7"
+                    <!-- Где искать у набранного запроса: «Все» и виды данных с числом найденного. У
+                         пустого запроса их нет — вместо них плитки «Где искать» в списке. -->
+                    <Border x:Name="ScopesBar" DockPanel.Dock="Top" Padding="10,7"
                             BorderBrush="{StaticResource BrushSeparator}"
                             BorderThickness="{DynamicResource BorderLineBottom}">
                         <WrapPanel x:Name="Scopes" Orientation="Horizontal"
@@ -160,7 +227,12 @@
 
                     <ScrollViewer x:Name="ResultsScroll" HorizontalScrollBarVisibility="Disabled" Focusable="False"
                                   VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="Results" Margin="0,2,0,6" />
+                        <StackPanel Margin="0,2,0,6">
+                            <!-- Где искать — пока запрос пуст: плитки строятся один раз (BuildTiles),
+                                 выбор и фокус на плитке переживают перерисовку списка. -->
+                            <StackPanel x:Name="Where" IsVisible="False" />
+                            <StackPanel x:Name="Results" />
+                        </StackPanel>
                     </ScrollViewer>
                 </DockPanel>
                 </Border>

@@ -38,9 +38,12 @@ public sealed record SearchGroupSource(int Id, string Name, int? ParentId);
 public sealed record SearchCollectionSource(int Id, string Name, int? GroupId, bool CanView,
                                             IReadOnlyList<SearchFieldSource> Fields);
 
-/// <summary>Строение одной базы для поиска: группы, коллекции, свойства, люди базы.</summary>
+/// <summary>Строение одной базы для поиска: группы, коллекции, свойства, люди базы и сколько в ней
+/// записей, которые видно (<see cref="Records"/>; считается не дальше
+/// <see cref="SearchCatalog.RecordCountLimit"/>).</summary>
 public sealed record SearchBaseSource(int DbId, string Name, IReadOnlyList<SearchGroupSource> Groups,
-                                      IReadOnlyList<SearchCollectionSource> Collections, IReadOnlyList<string> Users);
+                                      IReadOnlyList<SearchCollectionSource> Collections, IReadOnlyList<string> Users,
+                                      int Records = 0);
 
 /// <summary>Запись, прочитанная из базы: колонки и сырые значения свойств.</summary>
 public sealed record SearchRecordRow(int Id, int CollectionId, int Position, string Title,
@@ -67,24 +70,27 @@ public sealed class SearchCatalog
 
     public static IReadOnlyList<SearchKindInfo> Kinds { get; } =
     [
-        new(SearchKind.Group, "Группы", "IconFolder", "по названию"),
-        new(SearchKind.Collection, "Коллекции", "IconCollection", "по названию"),
-        new(SearchKind.Property, "Свойства", "IconSliders", "по названию и типу: «Дата», «Файл», «Пользователь»\u2026"),
-        new(SearchKind.Record, "Записи", "IconFileText",
-            "по названию и значениям свойств: текст, числа, даты, статусы, люди, файлы и описание"),
+        new(SearchKind.Group, "Группы", "IconFolder", "по названию", "по названию"),
+        new(SearchKind.Collection, "Коллекции", "IconCollection", "по названию", "по названию"),
+        new(SearchKind.Property, "Свойства", "IconSliders", "название и тип",
+            "по названию и типу («Дата», «Файл», «Пользователь»\u2026)"),
+        new(SearchKind.Record, "Записи", "IconFileText", "все значения",
+            "по названию и значениям всех свойств (текст, числа, даты, статусы, люди, файлы и описание)"),
     ];
 
     public static SearchKindInfo Kind(SearchKind kind) => Kinds[(int)kind];
 
-    /// <summary>Как уточнить запрос. Примеры — на данных демонстрационной базы.</summary>
-    public static IReadOnlyList<SearchRefinement> Refinements { get; } =
-    [
-        new("Точная фраза", "\"исходные данные\""),
-        new("Значение свойства записи", "[Статус:В работе]"),
-        new("Без этого условия", "комплект -[Статус:Выполнено]"),
-        new("Только в одной коллекции", "коллекция:\"Рабочие материалы\" отчет"),
-        new("Любое из слов", "план ИЛИ отчет"),
-    ];
+    /// <summary>До скольких записей база считает их для плитки «Записи» пустой панели. Точный счет
+    /// большой базы — секунды (на сетевой папке дольше), а открывается панель часто; больше этого
+    /// панель пишет «10 000+».</summary>
+    public const int RecordCountLimit = 10_000;
+
+    /// <summary>Сколько записей во всех базах в коллекциях, которые видно. Если в какой-то базе
+    /// счет дошел до предела (<see cref="RecordCountCapped"/>), записей столько или больше.</summary>
+    public int RecordCount => Bases.Sum(b => b.Records);
+
+    /// <summary>Счет записей хотя бы одной базы остановился на <see cref="RecordCountLimit"/>.</summary>
+    public bool RecordCountCapped => Bases.Any(b => b.Records >= RecordCountLimit);
 
     private sealed record CollectionPlace(SearchBaseSource Base, SearchCollectionSource Collection,
                                           IReadOnlyList<string> Groups, int Order);
