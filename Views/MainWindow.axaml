@@ -143,6 +143,9 @@
          только закрывает поиск (MainWindow.DataSearch.cs). -->
     <comp:CutoutScrim x:Name="SearchScrim" Grid.RowSpan="2" Background="{DynamicResource BrushOverlay}" IsVisible="False" />
     <comp:DataSearchPanel x:Name="DataSearch" Grid.RowSpan="2" />
+    <!-- Ореол вокруг окон поверх главного (диалоги, окна расширений): мягкое затемнение у их края,
+         чтобы они не сливались с главным окном. Нажатий не ловит. -->
+    <comp:WindowHalo x:Name="Halo" Grid.RowSpan="2" Color="{DynamicResource ColorWindowHalo}" />
     </Grid>
 
 </Window>

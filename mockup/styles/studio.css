@@ -179,7 +179,7 @@ body.presenting .sb-window { --window-width:var(--expanded-width,1331px); --wind
 /* --- Рамка окна: она вне клиентской области программы --- */
 #app-window, #splash { border:1px solid var(--frame-line); background:var(--bg); color:var(--text); }
 #app-window { position:relative; flex:none; width:max-content; margin:auto; }
-#app-window, #splash, .modal-wrapper { box-shadow:0 4px 12px -3px var(--mockup-shadow); }
+#app-window, #splash { box-shadow:0 4px 12px -3px var(--mockup-shadow); }
 /* Окна поверх главного (диалоги, расширения) — со своей полосой программы, как у главного окна
    (WindowChrome в программе): высота 40, подложка полосы главного окна в обеих темах, значок и название
    окна полужирным слева. Система рисует поверх нее только кнопки окна. */
@@ -191,6 +191,7 @@ body.presenting .sb-window { --window-width:var(--expanded-width,1331px); --wind
 #window-caption { position:sticky; z-index:2; top:0; zoom:var(--caption-scale,1); }
 #window-title { padding-left:8px; }
 #window-title, .modal-caption strong { flex:1; overflow:hidden; font-weight:inherit; text-overflow:ellipsis; }
+.modal-caption strong { padding-left:8px; }
 #window-caption button, .modal-caption button {
   display:grid; place-items:center; width:46px; height:var(--titlebar-height); padding:0;
   border:0; border-radius:0; background:transparent; color:inherit; cursor:default; font-weight:400;
@@ -253,11 +254,19 @@ body.presenting .sb-window { --window-width:var(--expanded-width,1331px); --wind
 #startup-percent { width:40px; text-align:right; font-variant-numeric:tabular-nums; }
 
 /* --- Окна поверх макета --- */
+/* Диалоги и окна расширений — отдельные окна системы поверх главного, с той же полосой и подложкой. Край —
+   та же линия, что у главного окна (ее рисует система, здесь --frame-line). Главное окно целиком не
+   затемняется; чтобы окно не сливалось с ним, вокруг края — мягкое затемнение, одинаковое со всех сторон
+   (ореол, --window-halo, обе темы). В программе ореол рисует главное окно под окном. Тень системы
+   (Windows, macOS) здесь примерная. */
 #modal-layer {
   position:fixed; z-index:30; inset:0; display:flex; align-items:flex-start; justify-content:center;
-  padding:20px; overflow:auto; background:var(--overlay);
+  padding:20px; overflow:auto; background:transparent;
 }
-.modal-wrapper { flex:none; margin:auto; overflow:hidden; outline:1px solid var(--frame-line); background:var(--bg); }
+.modal-wrapper {
+  flex:none; margin:auto; overflow:hidden; outline:1px solid var(--frame-line); background:var(--bg);
+  box-shadow:0 0 36px 6px var(--window-halo),0 10px 28px var(--mockup-shadow-popup),0 2px 8px var(--mockup-shadow);
+}
 
 /* --- Узкий экран --- */
 @media (max-width:900px) {

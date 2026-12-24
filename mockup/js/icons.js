@@ -1070,9 +1070,9 @@ export const iconAliases = {
   "check-circle": "IconCheckCheck"
 };
 export const iconSourceHashes = {
-  "Assets/Styles/Colors.axaml": "4ca3a9830b6832f225496f176c9d05f9867a0029a1630850e093a7d863689e57",
+  "Assets/Styles/Colors.axaml": "65e08420785de3fe8bdf13838ca2994ab54ea5200c07def85702f5e5b3bc5de4",
   "Assets/Styles/Typography.axaml": "5d4ef55a95556fb813b8236480d68bcdfea8466e88bbd8bc375bb14a83b3f961",
-  "Assets/Styles/Controls.axaml": "d379e19591fe460d0338ca12dd33b8b96ebba49e590bf567462edb6303a3ec90",
+  "Assets/Styles/Controls.axaml": "76331a971fdade0fc885806996b149a7bf8a6300700d55060d4929256adf74c8",
   "Assets/Styles/WindowMetrics.axaml": "d60ab555982f3cb9334a29f9b0afdfd92c5b1995bfaffa0b74588ac32e896067",
   "Assets/Styles/Icons.axaml": "df07a28b9089fa45b5b946572fe9d73dbef650d4dcb45e9a0bd94b34009b7d3b",
   "Assets/Styles/SettingRows.axaml": "13fca1d00a579d635938162ee629d826551887fb32cb0bd3b9597289de405c36",
@@ -1086,7 +1086,7 @@ export const iconSourceHashes = {
   "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
   "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
   "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
-  "Views/MainWindow.axaml": "181e7466bef3f83cd235c3e5080ff096a86866aab1ffe8fc6599cbcbdff1059a"
+  "Views/MainWindow.axaml": "84ed494a8682c6b828c2b884e2ac726f211462e01363711a59f26829d148e700"
 };
 export const iconTokens = {
   "IconSizeSmall": "16",

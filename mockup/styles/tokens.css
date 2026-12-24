@@ -1,5 +1,5 @@
 /* Создано mockup/scripts/sync-tokens.py из mockup/tokens/tokens.json. Не редактировать вручную. */
-/* tokens-sha256: 79a73eef21f51f41fbcbc2d48f4b38f4ed473862de958c8c763189dd26f458e3 */
+/* tokens-sha256: d3d4faff140d4e453d5995b1a091ec605844a37800d3cc9de4ce4dde2566a1e9 */
 
 /* Ресурсы программы */
 :root {
@@ -198,6 +198,9 @@
   --color-overlay: #16202F52;
   --ColorOverlay: var(--color-overlay);
   --colorOverlay: var(--color-overlay);
+  --color-window-halo: #16202F52;
+  --ColorWindowHalo: var(--color-window-halo);
+  --colorWindowHalo: var(--color-window-halo);
   --color-scrollbar-track: #F8F8F8;
   --ColorScrollbarTrack: var(--color-scrollbar-track);
   --colorScrollbarTrack: var(--color-scrollbar-track);
@@ -589,6 +592,8 @@
   --sb-pane-grip: var(--color-pane-grip);
   --sb-canvas: var(--canvas);
   --sb-frame-line: var(--frame-line);
+  --window-halo: var(--color-window-halo);
+  --sb-window-halo: var(--color-window-halo);
   --overlay: var(--color-overlay);
   --sb-overlay: var(--color-overlay);
   --sb-syntax-selection: var(--syntax-selection);
@@ -706,6 +711,7 @@
   --color-pane-shadow: #1F334610;
   --color-pane-grip: #64768D;
   --color-overlay: #16202F52;
+  --color-window-halo: #16202F52;
   --color-scrollbar-track: #F8F8F8;
   --color-scrollbar-thumb: #C1C1C1;
   --color-scrollbar-thumb-hover: #A0A0A0;
@@ -802,6 +808,7 @@
   --color-pane-shadow: #10182626;
   --color-pane-grip: #A2B0C5;
   --color-overlay: #1E263585;
+  --color-window-halo: #000000D9;
   --color-scrollbar-track: #313844;
   --color-scrollbar-thumb: #637187;
   --color-scrollbar-thumb-hover: #7A89A1;

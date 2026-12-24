@@ -134,6 +134,8 @@
             <Color x:Key="ColorPaneGrip">#64768D</Color>
             <!-- Затемнение окна под открытым поиском по данным (яркими остаются поле поиска и кнопки окна). -->
             <Color x:Key="ColorOverlay">#5216202F</Color>
+            <!-- Ореол вокруг окон поверх главного: цвет у их края, дальше гаснет (WindowHalo). -->
+            <Color x:Key="ColorWindowHalo">#5216202F</Color>
 
             <!-- Полоса прокрутки. -->
             <Color x:Key="ColorScrollbarTrack">#F8F8F8</Color>
@@ -226,6 +228,7 @@
             <Color x:Key="ColorPaneShadow">#26101826</Color>
             <Color x:Key="ColorPaneGrip">#A2B0C5</Color>
             <Color x:Key="ColorOverlay">#851E2635</Color>
+            <Color x:Key="ColorWindowHalo">#D9000000</Color>
             <Color x:Key="ColorScrollbarTrack">#313844</Color>
             <Color x:Key="ColorScrollbarThumb">#637187</Color>
             <Color x:Key="ColorScrollbarThumbHover">#7A89A1</Color>

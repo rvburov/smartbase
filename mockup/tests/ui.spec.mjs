@@ -355,6 +355,34 @@ test('полоса заголовка входит в окно: поиск по 
   expect((await strip()).background).toBe(await tokenColor(page, '--pane-bed'));
 });
 
+test('окна поверх главного не сливаются с ним: линия края, как у главного окна, и ореол вокруг; главное окно целиком не затемнено', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  for (const theme of ['light', 'dark']) {
+    await page.goto(`/index.html?theme=${theme}&os=windows#/screen/constructor`); await enter(page);
+    const frame = await page.locator('#app-window').evaluate(element => getComputedStyle(element).borderTopColor);
+    await stage(page).locator('.sb-tree-toolbar .sb-nav-button').first().click();
+    const modal = page.locator('#modal-layer .modal-wrapper'); await expect(modal).toBeVisible();
+    const look = await modal.evaluate(element => {
+      const style = getComputedStyle(element), caption = element.querySelector('.modal-caption');
+      return { outline: `${style.outlineWidth} ${style.outlineStyle} ${style.outlineColor}`, shadow: style.boxShadow,
+        backdrop: getComputedStyle(element.parentElement).backgroundColor,
+        logo: caption.querySelector('img').getBoundingClientRect().right, title: caption.querySelector('strong').getBoundingClientRect().left,
+        titleInset: getComputedStyle(caption.querySelector('strong')).paddingLeft };
+    });
+    // Край — та же линия, что у главного окна, своим цветом темы; вокруг — ореол цветом --window-halo,
+    // одинаковый со всех сторон, и примерная тень системы. Главное окно целиком не затемнено.
+    expect(frame).toBe(await tokenColor(page, '--frame-line'));
+    expect(look.outline).toBe(`1px solid ${frame}`);
+    expect(look.shadow.startsWith(`${await tokenColor(page, '--window-halo')} 0px 0px 36px 6px, `)).toBe(true);
+    expect(look.backdrop).toBe('rgba(0, 0, 0, 0)');
+    // Название в заголовке окна — через 8 от значка, как у главного окна.
+    expect(look.title).toBeCloseTo(look.logo, 0); expect(look.titleInset).toBe('8px');
+    // Окно отдельно: та же линия края, что у главного окна; ореола нет — под ним нет главного окна.
+    await page.goto(`/index.html?theme=${theme}&os=windows#/dialog/create-item`); await enter(page);
+    expect(await page.locator('#app-window').evaluate(element => getComputedStyle(element).borderTopColor)).toBe(frame);
+  }
+});
+
 // Цвет переменной темы в виде, в каком его отдает getComputedStyle.
 const tokenColor = (page, name) => page.evaluate(token => {
   const probe = document.createElement('i');

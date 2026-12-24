@@ -162,8 +162,9 @@
     <!-- Шаблон окна — шаблон темы Fluent и полоса заголовка над содержимым. Полоса вне
          масштаба интерфейса (WindowZoom оборачивает только содержимое), как системный
          заголовок. Содержимое с полосой отступает на OffScreenMargin: развернутое окно Windows
-         заходит за край экрана на толщину рамки. У главного окна шаблон темы: свою полосу
-         (AppTitleBar) оно держит в содержимом. -->
+         заходит за край экрана на толщину рамки. Поверх содержимого — ореол вокруг окон поверх
+         этого (диалог из диалога, WindowHalo), под кнопками окна. У главного окна шаблон темы: свою
+         полосу (AppTitleBar) и ореол оно держит в содержимом. -->
     <Style Selector="Window:not(.main)">
         <Setter Property="Template">
             <ControlTemplate>
@@ -175,15 +176,18 @@
                         <VisualLayerManager.ChromeOverlayLayer>
                             <TitleBar />
                         </VisualLayerManager.ChromeOverlayLayer>
-                        <DockPanel Margin="{TemplateBinding OffScreenMargin}">
-                            <comp:WindowTitleBar Name="PART_WindowTitleBar" DockPanel.Dock="Top" />
-                            <ContentPresenter Name="PART_ContentPresenter"
-                                              ContentTemplate="{TemplateBinding ContentTemplate}"
-                                              Content="{TemplateBinding Content}"
-                                              Margin="{TemplateBinding Padding}"
-                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
-                        </DockPanel>
+                        <Panel Margin="{TemplateBinding OffScreenMargin}">
+                            <DockPanel>
+                                <comp:WindowTitleBar Name="PART_WindowTitleBar" DockPanel.Dock="Top" />
+                                <ContentPresenter Name="PART_ContentPresenter"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                  Content="{TemplateBinding Content}"
+                                                  Margin="{TemplateBinding Padding}"
+                                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            </DockPanel>
+                            <comp:WindowHalo Name="PART_WindowHalo" Color="{DynamicResource ColorWindowHalo}" />
+                        </Panel>
                     </VisualLayerManager>
                 </Panel>
             </ControlTemplate>

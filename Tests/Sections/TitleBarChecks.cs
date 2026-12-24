@@ -30,7 +30,7 @@ namespace SmartBase.Tests.Sections;
 /// конструкторе, к коллекции, свойству и группе с выделением найденного, закрытие клавишей и
 /// щелчком по затемнению, место коллекции между широкими сайдбаром и страницей записи; полоса
 /// заголовка остальных окон (WindowChrome): вид как у главного в обеих темах, место содержимого,
-/// масштаб. Кадры — во временной папке sb-titlebar (с --frames — все, без него — только при
+/// масштаб; ореол вокруг окон поверх главного и окна из окна (WindowHalo). Кадры — во временной папке sb-titlebar (с --frames — все, без него — только при
 /// расхождении).
 /// </summary>
 internal static class TitleBarChecks
@@ -405,6 +405,9 @@ internal static class TitleBarChecks
                   $"без полосы высоты окна прежние (есть {drafts.Height} и {drafts.MinHeight})");
             drafts.Close();
             Settle(window);
+
+            // ── Ореол вокруг окон поверх главного (WindowHalo) ──
+            HaloAround(window, Check, frames, output);
         }
         catch (Exception error)
         {
@@ -566,7 +569,6 @@ internal static class TitleBarChecks
         scrim.IsVisible = true;
         Settle(window);
         static int Sum(Color c) => c.R + c.G + c.B;
-        static int Diff(Color a, Color b) => Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
         check(Sum(dimmed(gap)) < Sum(plain(gap)) - 30 && Sum(dimmed(work)) < Sum(plain(work)) - 30,
               $"полоса и рабочая область на кадре темнее ({dimmed(gap)} против {plain(gap)})");
         check(Sum(dimmed(corner)) < Sum(plain(corner)) - 30, "за скругленным углом поля полоса тоже затемнена");
@@ -588,6 +590,152 @@ internal static class TitleBarChecks
               "macOS: на кадре место светофора яркое, полоса после него темнее");
         window.ForcedTitleBarChrome = TitleBarChrome.Windows;
         Settle(window);
+    }
+
+    // Ореол: окно под окном мягко затемняет полосу вокруг его края — по месту и размеру окна, следом
+    // за ним и только пока оно открыто; внутри окна и вдали от края окно под ним прежнее. Профиль
+    // затемнения у края — как у box-shadow 0 0 36px 6px макета (гаусс с σ 18 от края, отодвинутого
+    // на 6). Окно из окна (шаблон Window:not(.main)) рисует ореол так же.
+    private static void HaloAround(MainWindow window, Action<bool, string> check, bool frames, string output)
+    {
+        var halo = Find<WindowHalo>(window, "Halo");
+        // В окнах без системы PointToScreen места окна не знает: начало окна — его Position.
+        WindowHalo.ForcedOrigin = target => target.Position;
+        try { HaloChecks(window, halo, check, frames, output); }
+        finally { WindowHalo.ForcedOrigin = null; }
+    }
+
+    private static void HaloChecks(MainWindow window, WindowHalo halo, Action<bool, string> check, bool frames, string output)
+    {
+        check(!halo.IsHitTestVisible && Math.Abs(halo.Bounds.Width - window.Bounds.Width) < 0.5
+              && Math.Abs(halo.Bounds.Height - window.Bounds.Height) < 0.5,
+              $"ореол главного окна — слой на все окно, нажатий не ловит ({halo.Bounds.Size})");
+
+        // Окно поверх главного (как окно расширения, Show(owner)) — на заданном месте.
+        var top = new Window { Title = "Окно поверх главного", Width = 760, Height = 520, Content = new Border() };
+        top.Show(window);
+        Settle(top, 250);
+        top.Position = window.Position + new PixelPoint(300, 200);
+        Settle(top, 150);
+        Settle(window, 150);
+        var place = halo.PlaceOf(top);
+        check(place is { } p0 && Math.Abs(p0.Left - 300) < 1 && Math.Abs(p0.Top - 200) < 1
+              && Math.Abs(p0.Width - top.ClientSize.Width) < 1 && Math.Abs(p0.Height - top.ClientSize.Height) < 1,
+              $"ореол — по месту и размеру окна поверх главного ({place}, окно {top.ClientSize}, {top.Position} от {window.Position})");
+        if (place is not { } rect) return;
+
+        var light = ThemeResource(window, "ColorWindowHalo") is Color c1 ? c1 : default;
+        var plainMain = WithoutHalo(window, halo);
+        var litMain = Pixels(window);
+        check(Math.Min(Share(plainMain, litMain, rect, Side.Left, 2, light), Share(plainMain, litMain, rect, Side.Top, 2, light)) > 0.45,
+              $"у края окна главное окно затемнено, слева и сверху ({Share(plainMain, litMain, rect, Side.Left, 2, light):0.00}, "
+              + $"{Share(plainMain, litMain, rect, Side.Top, 2, light):0.00})");
+        check(Math.Abs(Share(plainMain, litMain, rect, Side.Left, 120, light)) < 0.02, "вдали от края главное окно прежнее");
+        var inside = new[] { new Point(rect.Left + 10, rect.Center.Y), rect.Center, new Point(rect.Right - 10, rect.Top + 10) };
+        check(inside.All(point => Diff(plainMain(point), litMain(point)) <= 3),
+              "под самим окном главное окно не затемнено: ореол только снаружи, и пока окно появляется, тоже");
+
+        // Окно из окна: его ореол рисует и окно под ним (шаблон Window:not(.main)); на ровной подложке —
+        // профиль как в макете.
+        var child = new Window { Title = "Окно из окна", Width = 320, Height = 220, Content = new Border() };
+        child.Show(top);
+        Settle(child, 250);
+        child.Position = top.Position + new PixelPoint(220, 160);
+        Settle(child, 150);
+        var topHalo = top.GetVisualDescendants().OfType<WindowHalo>().First(layer => layer.Name == "PART_WindowHalo");
+        var inner = topHalo.PlaceOf(child);
+        check(inner is { } q && Math.Abs(q.Left - 220) < 1 && Math.Abs(q.Top - 160) < 1,
+              $"окно из окна: ореол в окне под ним — по месту окна ({inner})");
+        if (inner is not { } innerRect) return;
+        var profile = new[] { 2.0, 12, 24, 40 };
+        string Profile(double[] shares) => string.Join(", ", profile.Zip(shares).Select(pair => $"{pair.First}: {pair.Second:0.00} при {Expected(pair.First):0.00}"));
+        bool LikeMockup(double[] shares) => profile.Zip(shares).All(pair => Math.Abs(pair.Second - Expected(pair.First)) < 0.06);
+        var plainTop = WithoutHalo(top, topHalo);
+        var litTop = Pixels(top);
+        var shares = profile.Select(d => Share(plainTop, litTop, innerRect, Side.Left, d, light)).ToArray();
+        check(LikeMockup(shares), $"светлая тема: затемнение от края гаснет, как в макете ({Profile(shares)})");
+        Save(top, "halo-light", frames, output);
+        Save(window, "halo-main-light", frames, output);
+
+        AppTheme.Set(true);
+        Settle(top, 250);
+        Settle(window, 100);
+        var dark = ThemeResource(window, "ColorWindowHalo") is Color c2 ? c2 : default;
+        check(dark != light && dark.A > light.A && SameColor(topHalo.Color, dark) && SameColor(halo.Color, dark),
+              $"темная тема: свой цвет ореола, плотнее ({dark} против {light}), у обоих окон");
+        plainTop = WithoutHalo(top, topHalo);
+        litTop = Pixels(top);
+        shares = profile.Select(d => Share(plainTop, litTop, innerRect, Side.Left, d, dark)).ToArray();
+        check(LikeMockup(shares), $"темная тема: затемнение от края, как в макете ({Profile(shares)})");
+        Save(top, "halo-dark", frames, output);
+        Save(window, "halo-main-dark", frames, output);
+        AppTheme.Set(false);
+        Settle(top, 250);
+        Settle(window, 100);
+        plainTop = WithoutHalo(top, topHalo);
+
+        // Окно сдвинули — ореол следом; закрыли — ореола нет.
+        var positionEvents = 0;
+        child.PositionChanged += (_, _) => positionEvents++;
+        child.Position += new PixelPoint(60, 0);
+        Settle(child, 150);
+        var moved = topHalo.PlaceOf(child);
+        check(moved is { } m && Math.Abs(m.Left - innerRect.Left - 60) < 1, $"окно сдвинули — ореол следом ({moved})");
+        litTop = Pixels(top);
+        var oldEdge = new Point(innerRect.Left - 2, innerRect.Center.Y);
+        var newEdge = new Point(innerRect.Left + 58, innerRect.Center.Y);
+        check(Diff(litTop(oldEdge), plainTop(oldEdge)) <= 3 && Diff(litTop(newEdge), plainTop(newEdge)) > 20,
+              $"на кадре ореол у нового места окна, у прежнего края его нет ({Diff(litTop(oldEdge), plainTop(oldEdge))}, "
+              + $"{Diff(litTop(newEdge), plainTop(newEdge))}, событий места {positionEvents})");
+        child.Close();
+        Settle(top, 150);
+        var closed = Pixels(top);
+        check(!top.OwnedWindows.Any() && Diff(closed(newEdge), plainTop(newEdge)) <= 3,
+              $"окно закрыли — ореола у его края нет ({top.OwnedWindows.Count}, {Diff(closed(newEdge), plainTop(newEdge))})");
+        top.Close();
+        Settle(window, 150);
+        var after = Pixels(window);
+        var mainEdge = new Point(rect.Left - 2, rect.Center.Y);
+        check(Diff(after(mainEdge), plainMain(mainEdge)) <= 3, "окно поверх главного закрыли — главное окно прежнее");
+    }
+
+    private enum Side { Left, Top }
+
+    // Доля цвета ореола на расстоянии distance от края окна place (0 — нет затемнения, 1 — весь цвет
+    // ореола): медиана по девяти точкам вдоль середины края — под окном бывают текст и линии.
+    private static double Share(Func<Point, Color> plain, Func<Point, Color> lit, Rect place, Side side, double distance, Color halo)
+    {
+        static int Sum(Color c) => c.R + c.G + c.B;
+        var shares = Enumerable.Range(1, 9).Select(i => 0.2 + 0.6 * i / 10).Select(t => side == Side.Left
+                ? new Point(place.Left - distance, place.Top + place.Height * t)
+                : new Point(place.Left + place.Width * t, place.Top - distance))
+            .Select(point => (Sum(plain(point)) - Sum(lit(point))) / (halo.A / 255.0 * (Sum(plain(point)) - (halo.R + halo.G + halo.B))))
+            .OrderBy(share => share).ToArray();
+        return shares[shares.Length / 2];
+    }
+
+    // Как в макете: доля у прямого края на расстоянии d — гаусс с σ 18 от края, отодвинутого на 6.
+    private static double Expected(double distance) => Gauss((WindowHalo.Spread - distance) / 18);
+
+    private static int Diff(Color a, Color b) => Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+
+    // Кадр окна без ореола: слой на время выключен.
+    private static Func<Point, Color> WithoutHalo(Window window, WindowHalo halo)
+    {
+        halo.IsVisible = false;
+        var frame = Pixels(window);
+        halo.IsVisible = true;
+        Settle(window, 100);
+        return frame;
+    }
+
+    // Функция распределения нормального закона (приближение Абрамовица — Стиган, ошибка < 1e-7).
+    private static double Gauss(double x)
+    {
+        var t = 1 / (1 + 0.2316419 * Math.Abs(x));
+        var d = 0.3989423 * Math.Exp(-x * x / 2);
+        var p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+        return x >= 0 ? 1 - p : p;
     }
 
     // Снятый кадр окна: цвет точки в координатах окна.
