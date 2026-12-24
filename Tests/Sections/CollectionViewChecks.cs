@@ -35,7 +35,7 @@ internal static class CollectionViewChecks
     /// <param name="records">Записей в большой коллекции (--records, по умолчанию 100 000).</param>
     /// <param name="keep">Папка, где база стенда остается между запусками (--big): 10 млн записей
     /// заполняются минутами, второй запуск берет готовую.</param>
-    public static int Run(double stallMs, double opsMs, bool trace, int records = 100_000, string? keep = null)
+    public static int Run(double stallMs, double opsMs, bool trace, int records = 100_000, string? keep = null, bool openOnly = false)
     {
         AppBuilder.Configure<SmartBase.App>()
             .UseSkia()
@@ -120,11 +120,13 @@ internal static class CollectionViewChecks
                 // Прогрев: первое открытие обоих видов на малой коллекции, до пробы.
                 var warm = Stopwatch.StartNew();
                 view.Load(repo, small, mode: CollectionViewLayout.List);
-                await WaitAsync(() => view.Probe is { Busy: false, End: > 0 });
+                if (!await WaitAsync(() => view.Probe is { Busy: false, End: > 0 }))
+                    throw new TimeoutException($"Не удалось открыть вид {view.Mode} при прогреве: {view.Probe}");
                 var warmList = warm.ElapsedMilliseconds;
                 warm.Restart();
                 view.Load(repo, small, mode: CollectionViewLayout.Cards);
-                await WaitAsync(() => view.Probe is { Busy: false, End: > 0 });
+                if (!await WaitAsync(() => view.Probe is { Busy: false, End: > 0 }))
+                    throw new TimeoutException($"Не удалось открыть вид {view.Mode} при прогреве: {view.Probe}");
                 Console.WriteLine($"Первое открытие (до замера, с компиляцией): список {warmList} мс, карточки {warm.ElapsedMilliseconds} мс");
                 view.Clear();
                 await Task.Delay(50);
@@ -136,14 +138,18 @@ internal static class CollectionViewChecks
                 probe.Step = "список: открытие";
                 var open = Stopwatch.StartNew();
                 view.Load(repo, collection, mode: CollectionViewLayout.List);
+                var shellMs = open.ElapsedMilliseconds;
                 Expect(view.Probe is { Visible: > 0, Blank: 0 }, "строки «Загрузка…» на экране в том же кадре, что и открытие");
-                await WaitAsync(() => view.Probe is { Visible: > 0, Loading: 0, Blank: 0 }, 30_000);
-                Console.WriteLine($"  данные на экране за {open.ElapsedMilliseconds} мс");
+                Expect(await WaitAsync(() => view.Probe is { Visible: > 0, Loading: 0, Blank: 0 }, 30_000),
+                    "первый экран заполнен без пустых строк");
+                Console.WriteLine($"  данные на экране за {open.ElapsedMilliseconds} мс, из них первый вызов Load {shellMs} мс");
                 Expect(await WaitAsync(() => view.Probe is { Busy: false, End: > 0 } p && p.Total == records, 30_000),
                     $"первое окно и точное число записей за {open.ElapsedMilliseconds} мс");
                 Expect(view.Probe.Shown.SequenceEqual(["Статус", "Дата"]), $"без выбора — статус и дата: {string.Join(", ", view.Probe.Shown)}");
                 ExpectWindow(view, scroll, "после открытия");
                 ExpectFixedHeights(view, "viewRow");
+
+                if (openOnly) return;
 
                 probe.Step = "список: прокрутка";
                 var (blank, loading) = await ScrollAsync(scroll, view);
@@ -782,7 +788,7 @@ internal static class CollectionViewChecks
         return await done();
     }
 
-    private sealed class MemorySettings : ISettingsDatabase
+    internal sealed class MemorySettings : ISettingsDatabase
     {
         private readonly Dictionary<string, string> _values = [];
         public bool Has(string key) => _values.ContainsKey(key);

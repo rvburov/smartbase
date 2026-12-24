@@ -79,8 +79,16 @@ public partial class SettingsView
 
     // ── Панель ────────────────────────────────────────────────────────────────
 
+    internal void UpdateOpeningTimes()
+    {
+        if (!LogsPanel.IsVisible) return;
+        OpeningTimesText.Text = OpeningTimer.Summary();
+        OpeningTimesText.IsVisible = !string.IsNullOrEmpty(OpeningTimesText.Text);
+    }
+
     private void RebuildLogsPanel()
     {
+        UpdateOpeningTimes();
         if (LogsGrid.Columns.Count == 0) BuildLogsColumns();
         if (!_logsSelectionHooked)
         {

@@ -71,13 +71,16 @@ var repeat   = int.Parse(Arg("--repeat") ?? "1");
 var detailMs = double.Parse(Arg("--detail") ?? "1000");   // пауза не короче — разбор по методам и всем кадрам
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
+if (only is "firstpaint" or "views" && echoInfo)
+    Log.Logger = new LoggerConfiguration().WriteTo.Sink(new MemorySink(Stopwatch.StartNew(), echoInfo: true)).CreateLogger();
+if (only == "firstpaint") return FirstPaintChecks.Run(int.Parse(Arg("--records") ?? "100"), args.Contains("--test-pg"));
 if (only == "views") return CollectionViewChecks.Run(stallMs, opsMs, trace,
-    int.Parse(Arg("--records") ?? "100000"), Arg("--big"));
+    int.Parse(Arg("--records") ?? "100000"), Arg("--big"), args.Contains("--open-only"));
 
 if (only == "sidebarfilter") return SidebarFilterChecks.Run();
 if (only == "dbload") return DatabaseLoadChecks.Run(args.Contains("--test-pg"));
 if (only == "mainwindow") return RemovedLibraryMainWindowChecks.Run();
-if (only == "theme") return ThemeSwitchChecks.Run();
+if (only is "theme" or "timings") return ThemeSwitchChecks.Run(timingsOnly: only == "timings");
 if (only == "titlebar") return TitleBarChecks.Run();
 
 

@@ -147,6 +147,7 @@ internal sealed class MonthCell
 /// <summary>Ячейки «Месяца» с плашками однодневных событий — один контрол вместо ~340 и плашек.</summary>
 internal sealed class MonthCellsSurface : Control
 {
+    internal bool Counting { get; set; }
     private static readonly IBrush White      = AppTheme.Brush("BrushBg");
     private static readonly IBrush OtherMonth = AppTheme.Brush("BrushInactiveBg");
     private static readonly IBrush HoverCell  = AppTheme.Brush("BrushAccentLight");
@@ -281,7 +282,7 @@ internal sealed class MonthCellsSurface : Control
             // «+N еще» — прижата к нижнему краю ячейки, отступ 6 слева и 4 снизу.
             if (cell.More is { } more && more > 0)
             {
-                var text = $"+{more} еще";
+                var text = Counting ? "Загрузка…" : $"+{more} еще";
                 var m    = MonthText.Layout(text, new Typeface(family), fontSize, OtherText, double.PositiveInfinity, double.PositiveInfinity, false);
                 var ds   = MonthText.Desired(m);
                 var l    = MonthText.Layout(text, new Typeface(family), fontSize, OtherText, ds.Width, ds.Height, false);

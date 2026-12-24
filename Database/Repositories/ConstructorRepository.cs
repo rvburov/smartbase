@@ -6995,6 +6995,22 @@ public partial class ConstructorRepository(AppDbContext db)
         var rows = db.ColumnMeta.AsNoTracking()
             .Where(m => m.CollectionId == collectionId && (m.InList == true || m.OnCard == true))
             .Select(m => new { m.Key, m.InList, m.OnCard }).ToList();
+        return PropertyMarks(rows.Select(m => (m.Key, m.InList, m.OnCard)).ToList());
+    }
+
+    // Список и карточки открываются без снимка таблицы. Все три настройки колонок
+    // берем за одно обращение, в том числе при работе с удаленным PostgreSQL.
+    internal (Dictionary<string, int> Order, string Title, ViewPropertyMarks Marks) GetListColumns(int collectionId)
+    {
+        var rows = db.ColumnMeta.AsNoTracking().Where(m => m.CollectionId == collectionId)
+            .Select(m => new { m.Key, m.Position, m.DisplayName, m.InList, m.OnCard }).ToList();
+        return (rows.Where(m => m.Position.HasValue).ToDictionary(m => m.Key, m => m.Position!.Value),
+                rows.FirstOrDefault(m => m.Key == TitleKey)?.DisplayName ?? "Название",
+                PropertyMarks(rows.Select(m => (m.Key, m.InList, m.OnCard)).ToList()));
+    }
+
+    private static ViewPropertyMarks PropertyMarks(List<(string Key, bool? InList, bool? OnCard)> rows)
+    {
         IReadOnlySet<string>? Marks(Func<bool?, bool?, bool?> pick) =>
             rows.Any(r => r.Key == TitleKey && pick(r.InList, r.OnCard) == true)
                 ? rows.Where(r => r.Key != TitleKey && pick(r.InList, r.OnCard) == true).Select(r => r.Key).ToHashSet()
@@ -7037,6 +7053,9 @@ public partial class ConstructorRepository(AppDbContext db)
     }
 
     // ── Отображение записей (видимость + уровень; окно «Отображение записей») ────
+
+    internal bool HasHiddenRecords(int collectionId) =>
+        db.RecordDisplay.Any(d => d.CollectionId == collectionId && !d.Visible);
 
     // recordId → (Visible, Level). Только сохраненные строки; отсутствие ключа = (видима, 1).
     public Dictionary<int, (bool Visible, int Level)> GetRecordDisplay(int collectionId) =>
@@ -7577,15 +7596,21 @@ public partial class ConstructorRepository(AppDbContext db)
     /// <summary>Оформление строк коллекции: recordId → стиль (аспекты record_display с
     /// отметками). Только заданные строки: таблица разрежена, отсутствие ключа = строка без
     /// своего оформления.</summary>
-    public Dictionary<int, RowStyle> GetRowStyles(int collectionId) =>
-        db.RecordDisplay.AsNoTracking()
-          .Where(d => d.CollectionId == collectionId
+    public Dictionary<int, RowStyle> GetRowStyles(int collectionId) => GetRowStyles(collectionId, null);
+
+    internal Dictionary<int, RowStyle> GetRowStyles(int collectionId, int[]? recordIds)
+    {
+        if (recordIds is { Length: 0 }) return [];
+        var query = db.RecordDisplay.AsNoTracking();
+        if (recordIds is not null) query = query.Where(d => Enumerable.Contains(recordIds, d.RecordId));
+        return query.Where(d => d.CollectionId == collectionId
                       && (d.Bg != null || d.Fg != null || d.HAlign != null || d.VAlign != null
                           || d.BgAt != null || d.FgAt != null || d.HAlignAt != null || d.VAlignAt != null))
           .Select(d => new { d.RecordId, d.Bg, d.Fg, d.HAlign, d.VAlign, d.BgAt, d.FgAt, d.HAlignAt, d.VAlignAt })
           .ToList()
           .ToDictionary(d => d.RecordId, d => RowStyle.Clean(d.Bg, d.Fg, d.HAlign, d.VAlign,
               new StyleStamps(d.BgAt ?? 0, d.FgAt ?? 0, d.HAlignAt ?? 0, d.VAlignAt ?? 0)));
+    }
 
     /// <summary>Оформление колонок: key → стиль (аспекты column_meta с отметками).</summary>
     public Dictionary<string, RowStyle> GetColumnStyles(int collectionId) =>

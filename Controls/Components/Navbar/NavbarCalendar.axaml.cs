@@ -38,6 +38,8 @@ public partial class NavbarCalendar : UserControl
         AddBtn.Click   += (_, _) => AddClicked?.Invoke(this, EventArgs.Empty);
     }
 
+    internal void SetLoading(bool pending) => LoadingLabel.IsVisible = pending;
+
     public void SetTitle(string text, Avalonia.Media.IBrush? color = null)
     {
         TitleLabel.Text       = text;

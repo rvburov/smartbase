@@ -13,7 +13,7 @@
         <Grid Grid.Row="1">
             <tasks:TaskListView x:Name="TaskList" />
 
-            <!-- Оверлей: список читается в фоне, оверлей появляется при загрузке дольше 400 мс. -->
+            <!-- Блокируем повторные команды только во время массовой записи. -->
             <Border x:Name="LoadingOverlay" IsVisible="False" Background="{StaticResource BrushBg}">
                 <TextBlock Text="Загрузка…"
                            Foreground="{StaticResource BrushSecondaryText}"

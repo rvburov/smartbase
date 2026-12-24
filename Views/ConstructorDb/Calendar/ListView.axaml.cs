@@ -177,7 +177,13 @@ public partial class ListView : UserControl
         var isPast = currentDate.Date < DateTime.Today;
         var gen    = ++_loadGeneration;
 
-        var fresh = _list is null || _lastDay != dayStart;
+        // Порядок источников фиксируем по DbId — он же порядок конкатенации в виртуальном списке.
+        var sorted = dbs.OrderBy(d => d.dbId).ToList();
+
+        // Кеш счетчиков дня: другой набор источников/активных коллекций — все записи кеша не о том.
+        var sig = string.Join("|", sorted.Select(d =>
+            $"{d.dbId}:{(d.active is null ? "*" : string.Join(",", d.active.OrderBy(x => x)))}"));
+        var fresh = _list is null || _lastDay != dayStart || sig != _dayCountsSig;
         _lastDay = dayStart;
         var oldOffset = ListScroll.Offset.Y;
 
@@ -198,12 +204,6 @@ public partial class ListView : UserControl
                 .Select(t => (t.Rec.DbId, t.Rec.Id!.Value, t.Rec.FieldId))
                 .ToHashSet();
 
-        // Порядок источников фиксируем по DbId — он же порядок конкатенации в виртуальном списке.
-        var sorted = dbs.OrderBy(d => d.dbId).ToList();
-
-        // Кеш счетчиков дня: другой набор источников/активных коллекций — все записи кеша не о том.
-        var sig = string.Join("|", sorted.Select(d =>
-            $"{d.dbId}:{(d.active is null ? "*" : string.Join(",", d.active.OrderBy(x => x)))}"));
         if (sig != _dayCountsSig) { _dayCountsCache.Clear(); _dayCountsSig = sig; }
 
         // Дельта правит кеш точечно — по дню НАЧАЛА записи (в т.ч. чужих дней: перенос даты
@@ -234,9 +234,10 @@ public partial class ListView : UserControl
         if (fresh)
         {
             _list = null;
-            EventsList.ItemsSource = null;
-            EmptyHint.Text      = "Загрузка…";
-            EmptyHint.IsVisible = true;
+            EmptyHint.IsVisible = false;
+            EventsList.IsHitTestVisible = false;
+            EventsList.ItemsSource = new[] { EventListItem.Loading() };
+            _ = ShowFirstPageAsync(gen, sorted, dayStart, dayEnd, isPast);
         }
         _ = LoadCountsThenBuildAsync(gen, sorted, dayStart, dayEnd, isPast,
                                      fresh && !revealAnchor, anchorRecord, oldOffset, preserveSelection);
@@ -271,6 +272,19 @@ public partial class ListView : UserControl
                                        fresh: false, anchorRecord, oldOffset, preserveSelection);
     }
 
+    private async Task ShowFirstPageAsync(int gen,
+        List<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
+        DateTime start, DateTime end, bool isPast)
+    {
+        await Task.Delay(120);
+        if (gen != _loadGeneration || _list is not null || !IsVisible) return;
+        List<CalendarRecord> rows;
+        try { rows = await CalendarDayPager.ReadWindowAsync(dbs, start, end, 24); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return; }
+        if (gen != _loadGeneration || _list is not null || rows.Count == 0) return;
+        EventsList.ItemsSource = rows.Select(r => new EventListItem(r, isPast)).Append(EventListItem.Loading()).ToList();
+    }
+
     private async Task LoadCountsThenBuildAsync(
         int gen, List<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
         DateTime dayStart, DateTime dayEnd, bool isPast,
@@ -284,23 +298,32 @@ public partial class ListView : UserControl
             // промах — фоновый COUNT по источникам с сохранением в кеш.
             if (!_dayCountsCache.TryGetValue(dayStart, out var counts))
             {
-                counts = new int[dbs.Count];
-                for (var i = 0; i < dbs.Count; i++)
-                    counts[i] = await dbs[i].repo.CountCalendarDayEventsAsync(dayStart, dayEnd, dbs[i].active);
+                counts = await Task.WhenAll(dbs.Select(d => d.active is { Count: 0 } ? Task.FromResult(0)
+                    : d.repo.CountCalendarDayEventsAsync(dayStart, dayEnd, d.active)));
                 if (gen != _loadGeneration) return;   // пока считали — открыли другой день
                 _dayCountsCache[dayStart] = counts;
             }
-            // Построение списка (для обычных дней — синхронная загрузка в память) — на UI-потоке.
-            list = new CalendarDayVirtualList(dbs, counts, dayStart, dayEnd, isPast, preserveSelection);
+            var total = counts.Sum();
+            List<CalendarRecord> rows = total is > 0 and <= CalendarDayVirtualList.MemCap
+                ? await CalendarDayPager.ReadWindowAsync(dbs, dayStart, dayEnd, total, counts) : [];
+            if (gen != _loadGeneration) return;
+            list = new CalendarDayVirtualList(dbs, counts, dayStart, dayEnd, isPast, preserveSelection, rows);
         }
         catch
         {
             // БД недоступна/повреждена — день показываем пустым (как ведет себя Workspace.Mount).
-            if (gen == _loadGeneration) EmptyHint.Text = "Нет записей";
+            if (gen == _loadGeneration && _list is null)
+            {
+                ++_loadGeneration;
+                EventsList.ItemsSource = null;
+                EmptyHint.Text = "Не удалось загрузить записи";
+                EmptyHint.IsVisible = true;
+            }
             return;
         }
         if (gen != _loadGeneration) return;
         _list = list;
+        EventsList.IsHitTestVisible = true;
         EventsList.ItemsSource = list;
         EmptyHint.Text      = "Нет записей";
         EmptyHint.IsVisible = list.Count == 0;

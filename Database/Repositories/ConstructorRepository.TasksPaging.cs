@@ -134,6 +134,28 @@ public partial class ConstructorRepository
         return result;
     }
 
+    // Первый экран до GROUP BY по всем записям. Порядок и условия обоих потоков
+    // задает тот же запрос, что при прокрутке. Размер группы пока неизвестен.
+    internal List<TaskRecord> FirstTaskPage(ISet<int>? active, TaskView view, int take)
+    {
+        var roles = ReadTaskRoleFields();
+        var enabled = TaskExecCollections(roles);
+        if (active is not null) enabled.IntersectWith(active);
+        if (enabled.Count == 0) return [];
+        foreach (var col in GetAllCollections())
+        {
+            if (col.Id is not int id || !enabled.Contains(id)) continue;
+            var dates = roles.Where(f => f.CollectionId == id && f.FieldType == "date" && f.IsCalStart)
+                             .Select(f => f.Id).ToList();
+            var stats = new TaskCollectionStats(0, 0, dates.Count == 1 ? dates[0] : null, dates.Count > 1, 0);
+            var ids = GetTaskPageIds(id, stats, view, dated: true, 0, take);
+            if (ids.Count < take)
+                ids.AddRange(GetTaskPageIds(id, stats, view, dated: false, 0, take - ids.Count));
+            if (ids.Count > 0) return GetTaskRecordsByIds(id, ids);
+        }
+        return [];
+    }
+
     /// <summary>Фоновые размеры коллекций на ОТДЕЛЬНОМ подключении.</summary>
     public Task<Dictionary<int, TaskCollectionStats>> GetTaskCollectionStatsAsync(ISet<int>? activeIds = null) =>
         Task.Run(() =>
@@ -756,6 +778,9 @@ public partial class ConstructorRepository
     {
         if (recordIds.Count == 0) return [];
 
+        // SQLite иначе выбирает (CollectionId, Position) и проверяет IN на КАЖДОЙ
+        // записи коллекции. Страница уже знает свои Id, читаем прямо по INTEGER PRIMARY KEY.
+        var records = db.IsPostgres ? "db_records r" : "db_records r NOT INDEXED";
         var byId = new Dictionary<int, TaskRecord>(recordIds.Count);
         var conn = db.Database.GetDbConnection();
         var opened = conn.State != System.Data.ConnectionState.Open;
@@ -783,7 +808,7 @@ public partial class ConstructorRepository
                          ORDER BY ci.StartIso LIMIT 1)
                 FROM db_fields f
                 JOIN db_collections c ON c.Id = f.CollectionId
-                JOIN db_records r     ON r.CollectionId = f.CollectionId
+                JOIN {records} ON r.CollectionId = f.CollectionId
                 LEFT JOIN db_field_values v ON v.RecordId = r.Id AND v.FieldId = f.Id
                 WHERE f.FieldType = 'user' AND f.IsTaskExec = 1
                   AND f.CollectionId = @c

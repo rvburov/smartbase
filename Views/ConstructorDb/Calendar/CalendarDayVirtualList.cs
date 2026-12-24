@@ -25,7 +25,7 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
 {
     private const int PageSize = 200;
     private const int MaxPages = 40;      // 40 × 200 = 8000 строк в кеше
-    private const int MemCap   = 10000;   // ≤ этого — грузим весь день сразу (слияние по времени)
+    internal const int MemCap   = 10000;   // ≤ этого — грузим весь день сразу (слияние по времени)
 
     private sealed class Src
     {
@@ -71,11 +71,11 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
     /// Считаются АСИНХРОННО до построения списка (см. ListView.LoadFrom): холодный COUNT по дню
     /// с миллионами событий занимает секунды и не должен блокировать UI-поток (например, старт
     /// приложения выглядел зависшим на «Запуске интерфейса…»).</param>
-    public CalendarDayVirtualList(
+    internal CalendarDayVirtualList(
         IReadOnlyList<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
         IReadOnlyList<int> counts,
         DateTime dayStart, DateTime dayEnd, bool isPast,
-        HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection = null)
+        HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection, List<CalendarRecord> loaded)
     {
         _preselect = preserveSelection is { Count: > 0 } ? preserveSelection : null;
         _dayStart = dayStart; _dayEnd = dayEnd; _isPast = isPast;
@@ -92,35 +92,19 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
 
         if (total <= MemCap)
         {
-            _all = LoadAllInMemory(dbs, dayStart, dayEnd);   // слияние по времени между БД
+            _all = new List<EventListItem>(loaded.Count);
+            foreach (var ev in loaded)
+            {
+                var item = new EventListItem(ev, _isPast);
+                ApplyPreselect(item, ev);
+                _all.Add(item);
+            }
         }
         else
         {
             _srcs = srcs;                                    // огромный день → offset-режим
             for (var i = 0; i < srcs.Count; i++) _srcIndexByDbId[srcs[i].DbId] = i;
         }
-    }
-
-    // Грузит весь день сразу через пейджер (слияние по времени между БД); зовется только
-    // при total ≤ MemCap, поэтому объем ограничен.
-    private List<EventListItem> LoadAllInMemory(
-        IReadOnlyList<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
-        DateTime dayStart, DateTime dayEnd)
-    {
-        var pager = new CalendarDayPager(dbs, dayStart, dayEnd);
-        var items = new List<EventListItem>();
-        while (pager.HasMore)
-        {
-            var page = pager.Next(PageSize);
-            if (page.Count == 0) break;
-            foreach (var ev in page)
-            {
-                var item = new EventListItem(ev, _isPast);
-                ApplyPreselect(item, ev);
-                items.Add(item);
-            }
-        }
-        return items;
     }
 
     /// <summary>Индекс строки записи — для прокрутки к созданной/измененной записи или последней

@@ -191,7 +191,7 @@ public partial class ConstructorControllerView : UserControl
     /// <param name="name">Название коллекции, если его уже знает вызывающий (дерево сайдбара):
     /// тогда заголовок стоит сразу, пока коллекция читается в фоне.</param>
     public void OpenFrom(ConstructorRepository repository, int collectionId, string? name = null) =>
-        _ = OpenAsync(repository, collectionId, name);
+        _ = OpenAsync(repository, collectionId, name, opening: true);
 
     // Открытие по клику в сайдбаре: данные коллекции читаются в фоне одним снимком, UI-поток
     // только строит таблицу. На медленной сетевой папке прежний синхронный путь замораживал окно
@@ -201,10 +201,12 @@ public partial class ConstructorControllerView : UserControl
     private int _openGeneration;
     private CancellationTokenSource? _opening;
 
-    private async Task OpenAsync(ConstructorRepository repository, int collectionId, string? name = null)
+    private async Task OpenAsync(ConstructorRepository repository, int collectionId, string? name = null, bool opening = false)
     {
         // Перечитывание открытой коллекции: на экране уже есть ее строки и название.
-        var reload = StillOn(repository, collectionId);
+        var reload = !opening && StillOn(repository, collectionId);
+        ++_switchGeneration;
+        if (!reload) NavbarConstructor.SetViewMode(AppSettings.LoadConstructorView());
         // Старые строки нельзя редактировать через уже переключенный репозиторий: их убираем, но
         // раздел не гаснет до подсказки «Выберите коллекцию» — сразу стоит новая коллекция.
         if (!reload) ShowOpening(repository, collectionId, name);
@@ -213,6 +215,10 @@ public partial class ConstructorControllerView : UserControl
         using var request = _opening = new CancellationTokenSource();
         _repository = repository;
 
+        // Список и карточки сами читают первую страницу. Им не нужны ширины, высоты,
+        // оформление таблицы и оценка числа строк. Проверка доступа и существования остается.
+        var openingRecords = !reload && RecordsShown;
+        DbCollection? header = null;
         CollectionOpenSnapshot? snapshot = null;
         var denied = false;
         using (SmartBase.Logging.Diag.Measure("чтение коллекции", SmartBase.Logging.Diag.UiOpen,
@@ -220,7 +226,16 @@ public partial class ConstructorControllerView : UserControl
         {
             // Таблица не ждет COUNT: число записей сетка уточнит в фоне после первого кадра
             // (drawn-grid.md, этап 1).
-            try { snapshot = await repository.ReadOpenSnapshotAsync(collectionId, deferCount: true, request.Token); }
+            try
+            {
+                if (openingRecords)
+                    header = await repository.StructureReadAsync(reader =>
+                    {
+                        reader.Permissions?.Demand(PermAction.ViewCollection, collectionId);
+                        return reader.GetCollection(collectionId);
+                    }, request.Token);
+                else snapshot = await repository.ReadOpenSnapshotAsync(collectionId, deferCount: true, request.Token);
+            }
             catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -238,6 +253,16 @@ public partial class ConstructorControllerView : UserControl
         }
 
         if (gen != _openGeneration || !ReferenceEquals(_repository, repository)) return;
+        if (openingRecords && header is not null)
+        {
+            Touch();
+            _currentCollectionId = collectionId;
+            NavbarConstructor.SetTitle(header.Name);
+            if (NavbarConstructor.CurrentViewMode != ListViewCtrl.Mode)
+                SwitchView(NavbarConstructor.CurrentViewMode);
+            else TryRevealFoundRecord();
+            return;
+        }
         if (snapshot is null)
         {
             // Занятая база — не повод закрывать открытую коллекцию. Пропавшую закроет
@@ -285,6 +310,7 @@ public partial class ConstructorControllerView : UserControl
     private void ShowOpening(ConstructorRepository repository, int collectionId, string? name)
     {
         if (_currentCollectionId.HasValue) ClearRecords();
+        else ListViewCtrl.Clear();   // предыдущая коллекция еще могла открываться
         NavbarConstructor.SetTitle(name ?? "");
         SetEmptyState(false);
         var mode = NavbarConstructor.CurrentViewMode;
@@ -312,18 +338,14 @@ public partial class ConstructorControllerView : UserControl
         NavbarConstructor.SetTitle(col.Name);
         SetEmptyState(false);
 
-        // Свой сохраненный вид коллекции скрыт в «Отображаемых видах» — открываем видом по
-        // умолчанию; сохраненное не трогаем: вернут вид — коллекция снова откроется им.
-        // Перечитывание открытой коллекции (правка записи на странице, чужие правки) оставляет
-        // вид, выбранный человеком: иначе «Список» и «Карточки» после каждой правки уходили бы
-        // обратно на сохраненный вид.
+        // При входе вид уже выбран из настроек. Не переопределяем его старой настройкой
+        // размеров коллекции или запоздалым снимком после ручного переключения.
         // Нижняя панель: диапазон видимых записей приедет от вида, когда он разложится
         // (VisibleRangeChanged) — до тех пор кнопки погашены. Своего счетчика записей у
         // панели нет, поэтому и CountRecords при открытии коллекции больше не считаем:
         // на большой коллекции это был заметный запрос на UI-потоке.
         if (!reload) FooterConstructor.SetRange(TableViewportRange.Empty);
-        var (_, _, saved) = snapshot.UiSettings;
-        SwitchView(NavbarConstructor.SetViewMode(reload ? NavbarConstructor.CurrentViewMode : saved), snapshot);
+        SwitchView(NavbarConstructor.CurrentViewMode, snapshot);
     }
 
     // БД текущей коллекции размонтирована (удалена в настройках): переключаемся на
@@ -444,6 +466,7 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId is not int collection || _repository is not { } source) return;
 
         var records = mode is CollectionViewLayout.List or CollectionViewLayout.Cards;
+        var generation = ++_switchGeneration;
         var wasRecords = RecordsShown;
         var selection = wasRecords ? ListViewCtrl.SelectedRecordIds.ToList() : TableViewCtrl.SelectedRecordIds();
         var known = wasRecords ? ListViewCtrl.KnownCount : TableViewCtrl.VisibleRowRange().Total;
@@ -461,7 +484,10 @@ public partial class ConstructorControllerView : UserControl
 
         if (records)
         {
-            ListViewCtrl.Load(source, collection, snapshot, mode, countHint: known > 0 ? known : null);
+            var grid = TableViewCtrl.RecordsGrid;
+            var counting = !wasRecords && snapshot is null ? grid.PendingCount(source, collection) : null;
+            ListViewCtrl.Load(source, collection, snapshot, mode, countHint: known > 0 ? known : null,
+                              tableCount: counting is null ? null : (grid.HasHiddenRecords, counting));
             if (!wasRecords && selection.Count > 0) ListViewCtrl.Select(selection);
             TryRevealFoundRecord();
             return;
@@ -469,7 +495,6 @@ public partial class ConstructorControllerView : UserControl
 
         if (snapshot is null)
         {
-            var generation = ++_switchGeneration;
             try { snapshot = await source.ReadOpenSnapshotAsync(collection, deferCount: true); }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {

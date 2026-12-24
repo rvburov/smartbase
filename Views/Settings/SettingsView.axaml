@@ -1586,16 +1586,21 @@
                  Таблица — рисованная сетка служебных таблиц (Controls/DrawnGrid/ServiceGrid):
                  колонки и строки задает code-behind (SettingsLogsTable.cs).
                  Деталь строки — отдельной панелью справа (Column 2 корневой сетки). -->
-            <Panel x:Name="LogsPanel" IsVisible="False">
-                <grid:ServiceGrid x:Name="LogsGrid" />
-                <TextBlock x:Name="LogsEmptyText"
+            <Grid x:Name="LogsPanel" IsVisible="False" RowDefinitions="Auto,*">
+                <TextBlock x:Name="OpeningTimesText" IsVisible="False"
+                           Margin="12,6" TextWrapping="Wrap"
+                           FontSize="{DynamicResource FontSizeSmall}"
+                           Foreground="{StaticResource BrushSecondaryText}"
+                           ToolTip.Tip="Последние завершенные открытия за этот запуск программы. Подсчет всех записей идет отдельно." />
+                <grid:ServiceGrid Grid.Row="1" x:Name="LogsGrid" />
+                <TextBlock Grid.Row="1" x:Name="LogsEmptyText"
                            Text="Записей пока нет."
                            IsVisible="False"
                            FontSize="{DynamicResource FontSizeSmall}"
                            Foreground="{StaticResource BrushSecondaryText}"
                            HorizontalAlignment="Center"
                            Margin="0,48,0,0" />
-            </Panel>
+            </Grid>
 
         </Grid>
 

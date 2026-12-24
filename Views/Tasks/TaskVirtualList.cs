@@ -102,6 +102,15 @@ internal sealed class TaskVirtualList : IList<object>, IList, INotifyCollectionC
         }
     }
 
+    // Пока загружается точная страница, сохраняем текст первого экрана. Строки
+    // по-прежнему считаются заглушками и не участвуют в правках или выделении.
+    internal void ShowPreview(IReadOnlyList<TaskRecord> preview, int total)
+    {
+        var rows = LoadPage(0);
+        var n = Math.Min(Math.Min(preview.Count, total), rows.Length - 1);
+        for (var i = 0; i < n; i++) rows[i + 1] = TaskCardVm.Preview(preview[i], _now);
+    }
+
     // ── IList: доступ по индексу ─────────────────────────────────────────────
 
     public int Count => _map.Count;

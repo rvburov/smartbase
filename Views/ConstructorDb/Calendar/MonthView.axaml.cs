@@ -187,6 +187,13 @@ public partial class MonthView : UserControl
     // чтение без ограничения (или поиск), скрытые считаются от фактически полученного.
     private IReadOnlyDictionary<DateOnly, int>? _dayTotals;
 
+    internal void SetCounting(bool counting)
+    {
+        if (_cells.Counting == counting) return;
+        _cells.Counting = counting;
+        _cells.InvalidateVisual();
+    }
+
     public void Refresh(IEnumerable<CalendarRecord> events, DateTime currentDate,
                         IReadOnlyDictionary<DateOnly, int>? dayTotals = null,
                         IReadOnlyCollection<CalendarRecord>? select = null)

@@ -56,6 +56,7 @@ public partial class MainWindow : Window
     private readonly CategoryRepository _categories;
     private readonly ConstructorRepository _constructor;
     private string _activeModule = "calendar";
+    private readonly OpeningTimer _sectionTimer = new();
 
     // Какая БД сейчас открыта в модуле конструктора (для панели записи и первой записи).
     private int _currentConstructorDbId;
@@ -541,6 +542,7 @@ public partial class MainWindow : Window
             _mountQueue.Dispose();
             _notifications.Dispose();
             _backup.Dispose();
+            _sectionTimer.Cancel();
             _watchdog.Dispose();
         };
     }
@@ -1034,7 +1036,7 @@ public partial class MainWindow : Window
         // Подсказка календаря «нет полей-дат» опрашивает базы только после правки структуры.
         if (structural && changed is null) _calendarView?.ForgetCalendarDates();
 
-        if (steps.Has(RefreshPlan.Steps.Calendar)) _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
+        if (steps.Has(RefreshPlan.Steps.Calendar)) _calendarView?.RefreshAfterCommit(CalendarSidebar.GetActiveIds());
         if (steps.Has(RefreshPlan.Steps.Tasks))    _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true, changed: changed);
 
         if (steps.Has(RefreshPlan.Steps.ConstructorFull))      ConstructorModule.Refresh();
@@ -1583,7 +1585,7 @@ public partial class MainWindow : Window
         }
 
         // Порог медленности: раздел, который открывался дольше Diag.UiOpen, попадает в журнал.
-        using var slow = Diag.Measure($"открытие раздела «{ModuleTitle(module)}»", Diag.UiOpen);
+        _sectionTimer.Start(ModuleTitle(module));
 
         _activeModule = module;
 
@@ -1653,6 +1655,10 @@ public partial class MainWindow : Window
         if (module != "profile")    ProfileSidebar.IsVisible    = false;
 
         ApplyColumns();
+        _sectionTimer.AfterLayout(this, () =>
+        {
+            if (module == "settings") _settingsView?.UpdateOpeningTimes();
+        });
     }
 
     // Список расширений в сайдбаре = видимые пункты каталога. Зовется при старте и при каждом

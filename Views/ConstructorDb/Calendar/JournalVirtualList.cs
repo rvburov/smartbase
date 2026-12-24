@@ -24,7 +24,7 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
 {
     private const int PageSize   = 200;
     private const int MaxPages   = 40;      // 40 × 200 = 8000 строк в кеше
-    private const int MemCap     = 10000;   // ≤ этого — весь журнал сразу в памяти
+    internal const int MemCap     = 10000;   // ≤ этого — весь журнал сразу в памяти
 
     private sealed class Src
     {
@@ -75,10 +75,10 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
     // Обновляется точечной правкой (ApplyDeltaAsync) актуальным выделением.
     private HashSet<(int DbId, int RecId, int FieldId)>? _preselect;
 
-    public JournalVirtualList(
+    internal JournalVirtualList(
         IReadOnlyList<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
         IReadOnlyList<List<(string Day, int Count)>> dayCounts,
-        HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection = null)
+        HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection, List<CalendarRecord> loaded)
     {
         _preselect = preserveSelection is { Count: > 0 } ? preserveSelection : null;
         _srcs = dbs.Select(d => new Src { DbId = d.dbId, Repo = d.repo, Active = d.active }).ToList();
@@ -95,7 +95,7 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
 
         var totalEvents = byDay.Values.Sum(a => a.Sum());
 
-        if (totalEvents <= MemCap) _all = BuildInMemory();
+        if (totalEvents <= MemCap) _all = BuildInMemory(loaded);
         else                       BuildDayMap(byDay);
 
         (_count, _todayHeaderRow) = FinishInit();
@@ -149,23 +149,10 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
         if (!todayAdded) Add(today, null);
     }
 
-    // InMemory-режим: все события целиком (диапазонный запрос на источник), слияние по времени.
-    private List<JournalRow> BuildInMemory()
+    // События уже прочитаны и отсортированы в фоне.
+    private List<JournalRow> BuildInMemory(List<CalendarRecord> events)
     {
-        var events = new List<CalendarRecord>();
-        foreach (var s in _srcs)
-        {
-            var part = s.Repo.GetCalendarRecordsByRange(RangeStart, RangeEnd, s.Active);
-            foreach (var r in part)
-            {
-                r.DbId = s.DbId;
-                events.Add(r);
-            }
-        }
         var groups = events
-            .OrderBy(e => e.StartDt.Date)
-            .ThenByDescending(e => e.AllDay)
-            .ThenBy(e => e.StartDt).ThenBy(e => e.DbId).ThenBy(e => e.Id ?? 0).ThenBy(e => e.FieldId)
             .GroupBy(e => e.StartDt.Date)
             .Select(g => (Date: g.Key, Events: g.ToList()));
         return FlattenGroups(groups);

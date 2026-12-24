@@ -102,6 +102,39 @@ public partial class TaskListView : UserControl
         };
     }
 
+    // Состав нового списка еще не зафиксирован. Прежняя выборка не должна получать
+    // клавиатурные команды, а предварительные строки нельзя редактировать до сверки.
+    private (TaskGroup Group, string Filter)? _preview;
+
+    internal void ShowPending(TaskGroup? group = null, string filter = "")
+    {
+        _virtual?.Cancel();
+        _virtual = null;
+        _entries = [];
+        _groups = [];
+        _items = [];
+        _visible = [];
+        CardsHost.IsHitTestVisible = false;
+        // Заголовок можно набирать сразу. До обновления списка целей Enter не должен
+        // отправить его в ранее выбранную коллекцию.
+        QuickAddBtn.IsEnabled = false;
+        _preview = group is null ? null : (group, filter);
+        var rows = new List<object>();
+        EmptyLabel.Text = "Загрузка…";
+        EmptyLabel.IsVisible = group is null;
+        if (group is not null)
+        {
+            var collapsed = _collapsed.Contains((group.DbId, group.ColId));
+            rows.Add(new TaskGroupHeaderVm(group, collapsed, first: true, loading: true));
+            if (!collapsed)
+            {
+                var now = DateTime.Now;
+                foreach (var task in group.Tasks) rows.Add(new TaskCardVm(task, now));
+            }
+        }
+        CardsHost.ItemsSource = rows;
+    }
+
     // ── Публичный API (для контроллера) ──────────────────────────────────────
 
     /// <summary>
@@ -111,6 +144,9 @@ public partial class TaskListView : UserControl
     /// </summary>
     public void SetGroups(IReadOnlyList<TaskGroup> groups, string emptyHint = "Нет задач")
     {
+        _preview = null;
+        CardsHost.IsHitTestVisible = true;
+        QuickAddBtn.IsEnabled = true;
         _virtual?.Cancel();
         _virtual   = null;
         _entries   = [];
@@ -142,6 +178,8 @@ public partial class TaskListView : UserControl
     /// </summary>
     internal void SetVirtual(IReadOnlyList<TaskVirtualList.Entry> entries, string emptyHint = "Нет задач")
     {
+        CardsHost.IsHitTestVisible = true;
+        QuickAddBtn.IsEnabled = true;
         _entries   = entries;
         _groups    = entries.Select(e => e.Group).ToList();
         _emptyHint = emptyHint;
@@ -164,6 +202,11 @@ public partial class TaskListView : UserControl
 
         _virtual?.Cancel();
         _virtual = new TaskVirtualList(_entries, DateTime.Now, _selection.Keys);
+        if (_preview is { } preview && _entries.FirstOrDefault() is { Collapsed: false } first &&
+            first.View.Key == preview.Filter && first.Group.DbId == preview.Group.DbId &&
+            first.Group.ColId == preview.Group.ColId)
+            _virtual.ShowPreview(preview.Group.Tasks, first.Tasks);
+        _preview = null;
         _items   = [];
         _visible = [];
 
@@ -464,6 +507,7 @@ public partial class TaskListView : UserControl
 
     private void FireQuickAdd()
     {
+        if (!QuickAddBtn.IsEnabled) return;
         HideError();
         var title = QuickTitle.Text?.Trim() ?? "";
         if (title.Length == 0) return;
@@ -542,7 +586,7 @@ public partial class TaskListView : UserControl
 
         // Индикатор выполненного: полоска цветом коллекции + «2 из 7». Голое число задач
         // не отвечало на главный вопрос к списку дел — сколько из них уже закрыто.
-        meta.Children.Add(ProgressBar(vm.DoneFraction, vm.Color));
+        if (!vm.Loading) meta.Children.Add(ProgressBar(vm.DoneFraction, vm.Color));
         meta.Children.Add(new TextBlock
         {
             Text = vm.ProgressText, Foreground = secondary,
@@ -801,7 +845,7 @@ public sealed record TaskGroup(int DbId, int ColId, string Title, string Subtitl
                                IReadOnlyList<TaskRecord> Tasks, (int Total, int Done)? Exact = null);
 
 // ── Модель строки-заголовка группы ───────────────────────────────────────────
-public sealed class TaskGroupHeaderVm(TaskGroup group, bool collapsed, bool first)
+public sealed class TaskGroupHeaderVm(TaskGroup group, bool collapsed, bool first, bool loading = false)
 {
     public TaskGroup Group       => group;
     public string    Title       => group.Title;
@@ -824,7 +868,8 @@ public sealed class TaskGroupHeaderVm(TaskGroup group, bool collapsed, bool firs
     /// <summary>«2 из 7» — выполнено из всего, с разделителем разрядов. Здесь, в отличие от
     /// пилюли навбара, число печатается целиком: в строке заголовка для него есть место, и
     /// именно тут человек узнает настоящий размер коллекции.</summary>
-    public string ProgressText => $"{DoneCount:N0} из {TotalCount:N0}";
+    public bool Loading => loading;
+    public string ProgressText => loading ? "Загрузка…" : $"{DoneCount:N0} из {TotalCount:N0}";
 
     /// <summary>Доля выполненных 0..1 — длина заливки индикатора.</summary>
     public double DoneFraction => TotalCount > 0 ? (double)DoneCount / TotalCount : 0;
@@ -906,6 +951,8 @@ public partial class TaskCardVm : ObservableObject
     public TaskCardVm(TaskRecord task, DateTime now) => Apply(task, now);
 
     private TaskCardVm() { }
+
+    internal static TaskCardVm Preview(TaskRecord task, DateTime now) => new(task, now) { IsPlaceholder = true };
 
     /// <summary>
     /// Пустое место под задачу: разметка та же, поэтому строка занимает столько же высоты,

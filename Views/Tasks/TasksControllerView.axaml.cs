@@ -127,7 +127,7 @@ public partial class TasksControllerView : UserControl
         {
             _filter = f;
             TaskSettings.RememberFilter(f.Key);   // для режима «последний выбранный»
-            ApplyToList();
+            ApplyToList(filterChanged: true);
         };
 
         // Стартовый фильтр из настроек: стандартный ставится сразу, стадия — когда стадии
@@ -318,6 +318,36 @@ public partial class TasksControllerView : UserControl
     }
 
     private bool _snapshotComplete;
+    private bool _pending;
+
+    // Быстрым загрузкам дополнительный запрос не нужен. После смены фильтра или
+    // окончания основного чтения предыдущий ответ уже не может подменить список.
+    private async Task ShowFirstPageAsync(long viewGen, DateTime now)
+    {
+        await Task.Delay(150);
+        if (viewGen != _viewGen || !IsVisible || _startFilter is not null) return;
+        var me = CurrentUser.DisplayName;
+        foreach (var (id, name, repo) in _dbs.ToArray())
+        {
+            var active = _activeByDb?.GetValueOrDefault(id)?.ToHashSet();
+            if (active is { Count: 0 }) continue;
+            var view = ViewFor(_filter, MeVariants(id, me), now);
+            var rows = await SectionRead.RunAsync(repo, name, () => SectionRead.Isolated(repo, reader =>
+            {
+                if (view.Kind == "AssignedToMe")
+                    view = view with { MeVariants = reader.GetUserOptions()
+                        .Where(n => n.Equals(me, StringComparison.CurrentCultureIgnoreCase)).Append(me).Distinct().ToList() };
+                return reader.FirstTaskPage(active, view, 24);
+            }));
+            if (viewGen != _viewGen || !IsVisible) return;
+            if (rows is not { Count: > 0 }) continue;
+            foreach (var row in rows) row.DbId = id;
+            TaskCardVm.Rules = Rules;
+            var group = TaskGrouping.Build(rows, _collections, _dbs.Count > 1 ? NameOfDb : null).First();
+            TaskList.ShowPending(group, view.Key);
+            return;
+        }
+    }
 
     private async Task LoadCoreAsync(bool quiet, IReadOnlySet<int>? changed)
     {
@@ -328,7 +358,7 @@ public partial class TasksControllerView : UserControl
         _countGen++;
         if (_dbs.Count == 0)
         {
-            LoadingOverlay.IsVisible = false;
+            _pending = false;
             _loaded = []; _stats = []; _metadata = [];
             UpdateChrome();
             ApplyToList();
@@ -339,10 +369,13 @@ public partial class TasksControllerView : UserControl
         using var slow = Logging.Diag.Measure("загрузка раздела «Задачи»", Logging.Diag.UiOpen, $"баз {_dbs.Count}");
         var work      = LoadAllAsync(gen, changed);
 
-        // Оверлей — только если загрузка дольше 400 мс (как сетка календаря) И показывать
-        // нечего: при правке задачи на экране уже есть верный список.
-        if (!quiet && await Task.WhenAny(work, Task.Delay(400)) != work && gen == _gen)
-            LoadingOverlay.IsVisible = true;
+        if (!quiet)
+        {
+            _pending = true;
+            TaskList.ShowPending();
+            NavbarControl.SetCountsLoading();
+            _ = ShowFirstPageAsync(_viewGen, DateTime.Now);
+        }
 
         List<TaskRecord> list;
         Dictionary<(int DbId, int ColId), ConstructorRepository.TaskCollectionStats> stats;
@@ -365,7 +398,7 @@ public partial class TasksControllerView : UserControl
         }
 
         if (gen != _gen) return;
-        LoadingOverlay.IsVisible = false;
+        _pending = false;
         _loaded      = list;
         _stats       = stats;
         _loadedStale = !tasksRead;
@@ -512,14 +545,27 @@ public partial class TasksControllerView : UserControl
 
     // Фильтр и сортировка — в памяти. Задачи разложены по коллекциям (порядок групп — как в
     // сайдбаре), внутри группы: срок ↑, «без даты» в конец, тай-брейк по Id.
-    private void ApplyToList()
+    private void ApplyToList(bool filterChanged = false)
     {
+        ++_viewGen;
+        if (_pending)
+        {
+            TaskList.ShowPending();
+            _ = ShowFirstPageAsync(_viewGen, DateTime.Now);
+            return;
+        }
         // Счетчики фильтра — по всему набору, но ДО самого фильтра: цифра рядом с
         // пунктом равна тому, что покажет его выбор, и остальные пункты видны как есть.
         var found = _loaded;
         var now   = DateTime.Now;
         var me    = CurrentUser.DisplayName;
-        RefreshFilterCounts(found, now, me);
+        // При быстром переключении все пункты уже считаются. За границей минуты
+        // пересчитываем и при смене фильтра, так как меняются сроки задач.
+        if (!filterChanged || _lastCountMinute != now.Ticks / TimeSpan.TicksPerMinute || SectionTotal() <= TaskLoadCap)
+        {
+            _lastCountMinute = now.Ticks / TimeSpan.TicksPerMinute;
+            RefreshFilterCounts(found, now, me);
+        }
 
         var shown = found.Where(t => TaskFilters.Matches(t, _filter, now, me, Rules));
 
@@ -537,6 +583,7 @@ public partial class TasksControllerView : UserControl
 
     // Поколение счета: устаревший фоновый результат не должен лечь поверх свежего.
     private long _countGen;
+    private long _lastCountMinute;
 
     // Счетчики пунктов фильтра. Пока раздел помещается в память — считаются проходом по ней:
     // точно и мгновенно. Дальше карточек в памяти нет вовсе, и счет уходит в БД — по одному
@@ -550,6 +597,7 @@ public partial class TasksControllerView : UserControl
             NavbarControl.SetFilterCounts(TaskFilters.Counts(found, Filters, now, me, Rules), _filter);
             return;
         }
+        NavbarControl.SetCountsLoading();
         _ = RefreshFilterCountsFromDbAsync(++_countGen, now, me);
     }
 
@@ -616,7 +664,7 @@ public partial class TasksControllerView : UserControl
     // переключить фильтр, пока считались размеры групп).
     private long _viewGen;
 
-    private void ShowVirtual(DateTime now) => _ = ShowVirtualAsync(++_viewGen, now);
+    private void ShowVirtual(DateTime now) => _ = ShowVirtualAsync(_viewGen, now);
 
     // Группы собираются не из задач, а из РАЗМЕРОВ групп в текущем виде: карточки виртуальный
     // список дочитает сам. Для вида «Все задачи» размеры уже известны из общего счета коллекций,
@@ -777,8 +825,7 @@ public partial class TasksControllerView : UserControl
         catch (InvalidOperationException ex) { TaskList.ShowError(ex.Message); return false; }
     }
 
-    // Bulk-путь: работа идет на изолированных подключениях в фоне, поверх списка — тот же
-    // оверлей, что при долгой загрузке (процентов нет: объем здесь ограничен TaskLoadCap).
+    // На время массовой записи блокируем повторное выполнение операции.
     private async Task RunBulkAsync(string dbPath, Action work)
     {
         LoadingOverlay.IsVisible = true;

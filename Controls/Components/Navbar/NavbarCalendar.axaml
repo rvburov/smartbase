@@ -12,7 +12,7 @@
 
     </UserControl.Styles>
 
-    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto"
+    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto"
           Margin="16,0"
           VerticalAlignment="Center">
 
@@ -94,7 +94,10 @@
  />
 
         <!-- Вид (Месяц/Неделя/День…) -->
-        <ComboBox Grid.Column="5" x:Name="ViewSelector"
+        <TextBlock Grid.Column="5" x:Name="LoadingLabel" IsVisible="False"
+                   Margin="6,0,12,0" VerticalAlignment="Center" Text="Загрузка…"
+                   FontSize="{DynamicResource FontSizeSmall}" Foreground="{StaticResource BrushSecondaryText}" />
+        <ComboBox Grid.Column="6" x:Name="ViewSelector"
                   VerticalAlignment="Center"
                   Width="140" Height="30"
                   Background="{StaticResource BrushField}"

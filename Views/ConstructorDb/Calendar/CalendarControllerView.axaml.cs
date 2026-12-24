@@ -66,7 +66,7 @@ public partial class CalendarControllerView : UserControl
     // Снимок последней ПРИМЕНЕННОЙ загрузки сетки — базис точечной правки НА МЕСТЕ
     // (TryApplyGridDelta): создание/изменение/удаление/дубль и перенос/растяжение в Дне/Неделе
     // правят его и перерисовывают вид без чтения окна из БД (полная загрузка окна с
-    // днем-гигантом — секунды фоном с оверлеем «Загрузка…», правка же видна в том же кадре).
+    // днем-гигантом занимает секунды в фоне, правка же видна в том же кадре).
     // null — базиса нет (загрузка еще не применена).
     private List<CalendarRecord>? _gridRecords;
     private Dictionary<DateOnly, int>? _gridTotals;   // карта счетчиков окна (только Месяц/Год)
@@ -339,8 +339,26 @@ public partial class CalendarControllerView : UserControl
         v.ScaleChanged              += (_, _) => RefreshCurrent();
     }
 
+    // Изменение записи не может добавить первое поле календаря. Смена состава баз
+    // и структуры сбрасывает признак до вызова этого метода.
+    internal void RefreshAfterCommit(Dictionary<int, HashSet<int>> activeByDb)
+    {
+        lock (_calendarDatesLock)
+        {
+            if (_calendarDates == false && _currentViewIndex != 6 && _journalDelta is null &&
+                _journalAnchor is null && _selectAfter is null && _openDayAfter is null && !_refreshDeferred &&
+                SectionRead.SameActiveIds(_activeByDb, activeByDb))
+            {
+                DataStamp = ChangeBus.Now();
+                return;
+            }
+        }
+        SetActiveIds(activeByDb);
+    }
+
     public void SetActiveIds(Dictionary<int, HashSet<int>> activeByDb)
     {
+        _sourcesChanged |= !SectionRead.SameActiveIds(_activeByDb, activeByDb);
         _activeByDb = activeByDb;
         RefreshCurrent();
     }
@@ -357,6 +375,7 @@ public partial class CalendarControllerView : UserControl
     private void SetDatabaseList(IReadOnlyList<DatabaseManager> databases)
     {
         ForgetCalendarDates();
+        _sourcesChanged = true;
         _dbs.Clear();
         foreach (var d in databases) _dbs.Add((d.DbId, d.Name, d.Constructor));
     }
@@ -512,13 +531,14 @@ public partial class CalendarControllerView : UserControl
         // требованию (см. CalendarDayVirtualList / JournalVirtualList) — прыжок в любое место без фриза.
         if (_currentViewIndex is 0 or 1)
         {
-            // Отменяем незавершенную загрузку сетки (применять ее данные уже некуда) и оверлей.
+            // Устаревшие ответы сетки не должны менять новый вид.
+            _shell = null;
             _gridGen++;
-            GridLoadingOverlay.IsVisible = false;
+            NavbarControl.SetLoading(false);
             UpdateTitle();
             var sources = _dbs.Select(d =>
                 (d.DbId, d.Repo,
-                 (ISet<int>?)(_activeByDb is not null && _activeByDb.TryGetValue(d.DbId, out var s) ? s : null)))
+                 (ISet<int>?)(_activeByDb is not null && _activeByDb.TryGetValue(d.DbId, out var s) ? s.ToHashSet() : null)))
                 .ToList();
             if (_currentViewIndex == 0)
                 ListViewCtrl.LoadFrom(sources, startDt, endDt, _currentDate,
@@ -535,13 +555,30 @@ public partial class CalendarControllerView : UserControl
         if (delta is { Count: > 0 } && TryApplyGridDelta(delta, startDt, endDt, selectAfter))
             return;
 
-        // Полная фоновая загрузка окна (навигация/переключение вида/внешнее изменение).
-        // Оверлей «Загрузка…» — только если чтение затянулось (>400 мс, холодный день-гигант —
-        // секунды); теплые окна применяются без мигания.
+        // Каркас выбранного периода нужен уже в первом кадре. При тихом обновлении
+        // того же окна сохраняем готовые записи до прихода нового снимка.
         var gen = ++_gridGen;
+        NavbarControl.SetLoading(false);
+        var view = _currentViewIndex;
+        if (_sourcesChanged || _shell != (view, startDt, endDt))
+        {
+            _sourcesChanged = false;
+            _shell = (view, startDt, endDt);
+            _gridViewApplied = -1;
+            _gridRecords = null;
+            _gridTotals = null;
+            _diagramStats = null;
+            _diagramCollections = null;
+            if (view == 6) DiagramViewCtrl.SetCounting(true);
+            ApplyGridData(view, [], null, _currentDate, scrollToNow, preview: true);
+        }
         _ = ShowGridLoadingLater(gen);
-        _ = LoadGridAsync(gen, _currentViewIndex, startDt, endDt, _currentDate, scrollToNow, selectAfter);
+        _ = LoadGridAsync(gen, view, startDt, endDt, _currentDate, scrollToNow, selectAfter);
     }
+
+    private bool _sourcesChanged;
+    private (int View, DateTime Start, DateTime End)? _shell;
+    private long _gridFinished;
 
     // Плашка «в календаре нечего показывать»: ни в одной смонтированной базе нет поля-даты с
     // включенным показом. Считаем по ФЛАГАМ, а не по числу событий в окне: пустой март у
@@ -674,12 +711,28 @@ public partial class CalendarControllerView : UserControl
 
     // Фоновая загрузка окна сетки поколения gen; применяется, только если поколение не устарело.
     // ДВЕ фазы: (1) события окна — индексные сики, миллисекунды, сетка показывается сразу
-    // (оверлей «Загрузка…» не успевает появиться); (2) для Месяца/Года — карта счетчиков дней
+    // поверх разметки выбранного периода; (2) для Месяца/Года — карта счетчиков дней
     // («+N еще»/числа на днях): ее GROUP BY на окне с днем-гигантом — секунды, поэтому она
     // доезжает фоном и ТИХО уточняет уже показанную сетку.
     private async Task LoadGridAsync(long gen, int viewIdx, DateTime startDt, DateTime endDt,
                                      DateTime currentDate, bool scrollToNow,
                                      List<CalendarRecord>? selectAfter = null)
+    {
+        try { await LoadGridCoreAsync(gen, viewIdx, startDt, endDt, currentDate, scrollToNow, selectAfter); }
+        finally
+        {
+            if (gen == _gridGen)
+            {
+                _gridFinished = gen;
+                NavbarControl.SetLoading(false);
+                if (viewIdx == 4) MonthViewCtrl.SetCounting(false);
+                if (viewIdx == 6) DiagramViewCtrl.SetCounting(false, redraw: true);
+            }
+        }
+    }
+
+    private async Task LoadGridCoreAsync(long gen, int viewIdx, DateTime startDt, DateTime endDt,
+                                         DateTime currentDate, bool scrollToNow, List<CalendarRecord>? selectAfter)
     {
         var records   = new List<CalendarRecord>();
         // Год ВСЕ события окна не читает: числам достаточно карты счетчиков
@@ -715,6 +768,30 @@ public partial class CalendarControllerView : UserControl
                                                           allDayCap: GridDayCap, multiDayPerDay: MonthDayCap,
                                                           allDayPerDay: MonthDayCap)
                         : repo.LoadCalendarGridRangeAsync(startDt, endDt, active, GridDayCap), clock);
+            // Если один источник задержался, один раз покажем готовую часть. Снимок
+            // для правок, выделение и переход по поиску применяются только на полном ответе.
+            if (_gridRecords is null && (jobs.Count > 1 || groups is not null))
+            {
+                var all = Task.WhenAll(jobs.Select(j => j.Task));
+                if (await Task.WhenAny(all, Task.Delay(150)) != all && gen == _gridGen)
+                {
+                    var ready = new List<CalendarRecord>();
+                    foreach (var (id, _, task) in jobs)
+                        if (task.IsCompletedSuccessfully && task.Result is { } rows)
+                        {
+                            foreach (var row in rows) row.DbId = id;
+                            ready.AddRange(rows);
+                        }
+                    if (groups is not null)
+                        _diagramCollections = groups.Where(g => g.Task.IsCompletedSuccessfully)
+                            .SelectMany(g => (g.Task.Result ?? []).Select(c => (g.DbId, c))).ToList();
+                    if (ready.Count > 0 || _diagramCollections is { Count: > 0 })
+                    {
+                        if (viewIdx == 4) MonthViewCtrl.SetCounting(true);
+                        ApplyGridData(viewIdx, ready, null, currentDate, false, preview: true);
+                    }
+                }
+            }
             foreach (var (dbId, repo, task) in jobs)
             {
                 loadingPath = repo.DbPath;
@@ -728,7 +805,7 @@ public partial class CalendarControllerView : UserControl
         }
         catch (Exception ex)
         {
-            // БД недоступна/занята — оставляем прежнее содержимое вида, оверлей снимаем.
+            // БД недоступна/занята — оставляем прежнее содержимое вида.
             // «Файл пропал» дополнительно сигналит монитору доступности (DbErrors) —
             // иначе календарь молча показывал бы устаревшие данные до следующей пробы.
             // Прочее (наш дефект в чтении) без записи оставило бы календарь с устаревшим содержимым.
@@ -737,7 +814,7 @@ public partial class CalendarControllerView : UserControl
                 Serilog.Log.Warning(ex, "Календарь: окно не прочитано ({Db:l}, вид {View}, {From:l} — {To:l})",
                                     SmartBase.Utils.DbErrors.Display(loadingPath), viewIdx,
                                     startDt.ToString("yyyy-MM-dd"), endDt.ToString("yyyy-MM-dd"));
-            if (gen == _gridGen) { _gridAppliedGen = gen; GridLoadingOverlay.IsVisible = false; }
+            if (gen == _gridGen) _gridAppliedGen = gen;
             return;
         }
 
@@ -750,8 +827,11 @@ public partial class CalendarControllerView : UserControl
             if (gen != _gridGen) return;
             _diagramCollections = collections;
         }
+        var alreadyEmpty = _gridRecords is null && records.Count == 0 && viewIdx != 6 &&
+                           selectAfter is null && _openDayAfter is null;
         _gridAppliedGen = gen;
-        GridLoadingOverlay.IsVisible = false;
+        if (viewIdx == 4) MonthViewCtrl.SetCounting(true);
+        if (viewIdx == 6) DiagramViewCtrl.SetCounting(true);
 
         // Снимок — базис точечных правок (TryApplyGridDelta).
         _gridRecords     = records;
@@ -763,7 +843,7 @@ public partial class CalendarControllerView : UserControl
 
         // В записи о медленной загрузке — и доля чтения: медленно ли база или построение вида.
         slow.Context = $"{context}, чтение {slow.Elapsed.TotalMilliseconds:N0} мс (базы {clock.Ms:N0} мс)";
-        ApplyGridData(viewIdx, records, null, currentDate, scrollToNow, selectAfter);
+        if (!alreadyEmpty) ApplyGridData(viewIdx, records, null, currentDate, scrollToNow, selectAfter);
         slow.Dispose();
 
         // Фаза 2 Диаграммы: точные агрегаты групп (счетчик, «+N еще», охват суммарного
@@ -787,13 +867,14 @@ public partial class CalendarControllerView : UserControl
             }
             catch { return; }   // агрегаты не критичны — счетчики останутся от полученного
 
+            DiagramViewCtrl.SetCounting(false);
             _diagramStats = stats;
             ApplyGridData(viewIdx, _gridRecords ?? records, null, currentDate, scrollToNow: false);
             return;
         }
 
         // Фаза 2: карта счетчиков — только Месяц/Год. До ее прихода «+N еще»
-        // считается от фактически полученного; по приходе — тихое повторное применение.
+        // показывает ожидание, затем подставляется точное количество.
         if (viewIdx is not (4 or 5)) return;
         // Карта уточняет уже показанную сетку, но у Года числа дней и есть содержимое — человек
         // их ждет: порог фильтра, а не фоновый.
@@ -815,6 +896,9 @@ public partial class CalendarControllerView : UserControl
         catch { return; }   // карта не критична — «+N еще» останется от полученного
 
         _gridTotals = totals;
+        if (viewIdx == 4) MonthViewCtrl.SetCounting(false);
+        // Пустая карта не добавляет к уже показанным событиям ни одного счетчика.
+        if (totals.Count == 0 && _gridRecords is { Count: 0 }) return;
         countsSlow.Context = $"{context}, чтение {countsSlow.Elapsed.TotalMilliseconds:N0} мс";
         // Между фазами могла пройти точечная правка (TryApplyGridDelta мутирует _gridRecords,
         // поколение не меняя) — применяем АКТУАЛЬНЫЙ снимок, а не локальный records.
@@ -835,6 +919,7 @@ public partial class CalendarControllerView : UserControl
         {
             if (include is not null && !include.Contains(dbId)) continue;
             var active = _activeByDb?.GetValueOrDefault(dbId)?.ToHashSet();
+            if (active is { Count: 0 }) continue;
             var task = SectionRead.RunAsync(repo, name, () => load(repo, active));
             clock?.Track(task);
             jobs.Add((dbId, repo, task));
@@ -868,7 +953,7 @@ public partial class CalendarControllerView : UserControl
     // выделение вида переживает пересборку как есть.
     private void ApplyGridData(int viewIdx, List<CalendarRecord> records,
                                Dictionary<DateOnly, int>? totals, DateTime currentDate, bool scrollToNow,
-                               List<CalendarRecord>? select = null)
+                               List<CalendarRecord>? select = null, bool preview = false)
     {
         switch (viewIdx)
         {
@@ -877,7 +962,7 @@ public partial class CalendarControllerView : UserControl
             case 4: MonthViewCtrl.Refresh(records, currentDate, totals, select); break;
             case 5:
                 YearViewCtrl.Refresh(records, currentDate.Year, totals);
-                if (_openDayAfter is { } day)
+                if (!preview && _openDayAfter is { } day)
                 {
                     _openDayAfter = null;
                     Dispatcher.UIThread.Post(() => YearViewCtrl.OpenDay(day), DispatcherPriority.Background);
@@ -889,12 +974,12 @@ public partial class CalendarControllerView : UserControl
         }
     }
 
-    // Оверлей «Загрузка…» с задержкой: быстрые (теплые) загрузки сетки им не мигают.
+    // При долгом чтении показываем статус у периода, не перекрывая сетку.
     private async Task ShowGridLoadingLater(long gen)
     {
         await Task.Delay(400);
-        if (gen == _gridGen && gen != _gridAppliedGen)
-            GridLoadingOverlay.IsVisible = true;
+        if (gen == _gridGen && gen != _gridFinished)
+            NavbarControl.SetLoading(true);
     }
 
     // Дни окна вида «Неделя»: 7 подряд или 5 рабочих, якорь — по режиму прокрутки

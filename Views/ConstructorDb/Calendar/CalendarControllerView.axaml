@@ -15,16 +15,6 @@
         <Grid Grid.Row="1">
             <Grid x:Name="ViewsHost" />
 
-            <!-- Оверлей сетки (День/Неделя/Месяц/Год/Диаграмма): окно читается в фоне, оверлей появляется,
-                 только если загрузка дольше 400 мс (холодный день-гигант — секунды). -->
-            <Border x:Name="GridLoadingOverlay" IsVisible="False" Background="{StaticResource BrushBg}">
-                <TextBlock Text="Загрузка…"
-                           Foreground="{StaticResource BrushSecondaryText}"
-                           Margin="24,16"
-                           HorizontalAlignment="Left"
-                           VerticalAlignment="Top" />
-            </Border>
-
             <!-- Пустое состояние: ни одно свойство «Дата» не отмечено для показа. Тумблер снят
                  по умолчанию, поэтому у новой базы календарь пуст законно, и молчащий раздел
                  читался бы как поломка. Плашка НЕ перехватывает ввод (IsHitTestVisible=False):

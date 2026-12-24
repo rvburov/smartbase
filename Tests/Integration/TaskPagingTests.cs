@@ -127,6 +127,8 @@ public sealed class TaskPagingTests
                 var view = new ConstructorRepository.TaskView(f.Kind.ToString(), "", [me], now, f.StageName,
                                                               HideDone: !rules.ShowDone,
                                                               OverdueNextDay: rules.OverdueNextDay);
+                Assert.Equal(expected.Take(12).Select(t => t.Id),
+                    repo.FirstTaskPage(new HashSet<int> { col }, view, 12).Select(t => t.Id));
                 Assert.True(expected.Select(t => t.Id!.Value).SequenceEqual(PagedOrder(repo, col, pageSize: 3, view)),
                             $"{f.Key} при {rules}: страницы расходятся с памятью");
             }

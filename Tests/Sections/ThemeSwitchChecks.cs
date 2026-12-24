@@ -11,6 +11,8 @@ using SmartBase.Controls.Components;
 using SmartBase.Tests.ServiceGrids;
 using SmartBase.Tests.UiCatalog;
 using SmartBase.Utils;
+using SmartBase.Logging;
+using Serilog;
 using SmartBase.Views;
 using SmartBase.Views.ConstructorDb;
 
@@ -31,7 +33,7 @@ internal static class ThemeSwitchChecks
     private static readonly string[] Screens =
         ["constructor", "preview", "month", "week", "day", "year", "list", "journal", "diagram", "tasks", "appearance", "profile", "extensions"];
 
-    public static int Run()
+    public static int Run(bool timingsOnly = false)
     {
         AppBuilder.Configure<SmartBase.App>()
             .UseSkia()
@@ -60,6 +62,13 @@ internal static class ThemeSwitchChecks
         try
         {
             using var demo = new DemoWorkspace();
+            if (timingsOnly)
+            {
+                AppSettings.SaveConstructorView("list");
+                window = Open(demo);
+                CheckTimings(window, Check);
+                return failures == 0 ? 0 : 1;
+            }
             // Свой цвет коллекции: краски его событий смешиваются с фоном темы в C# (EventPaint).
             var collection = demo.Repository.GetAllCollections().Single(c => c.Id == demo.CollectionId);
             collection.Color = "#30A46C";
@@ -134,7 +143,7 @@ internal static class ThemeSwitchChecks
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"ПРОВАЛ: смена темы: {error}");
+            Console.Error.WriteLine($"ПРОВАЛ: {(timingsOnly ? "диагностика" : "смена темы")}: {error}");
             return 1;
         }
         finally
@@ -163,6 +172,71 @@ internal static class ThemeSwitchChecks
             }
             Check(loose <= budget, $"{message} (отличий {loose})");
         }
+    }
+
+    // --only timings. Работаем с временной библиотекой DemoWorkspace и временным
+    // журналом, не трогая лог установленной программы.
+    private static void CheckTimings(MainWindow window, Action<bool, string> check)
+    {
+        void Switch(string module) => Call(window, "ShowModule", module);
+        Wait(window, () => OpeningTimer.Summary().Contains("Список "));
+        var snapshot = OpeningTimer.Summary();
+        Switch("profile");
+        Switch("tasks");
+        Settle(window, 300);
+        check(!OpeningTimer.Summary().Contains("Профиль "), "отмененный до разметки переход не записан");
+        foreach (var module in new[] { "calendar", "profile", "extensions", "settings" })
+        {
+            Switch(module);
+            Settle(window, 300);
+        }
+        Console.WriteLine("Первый проход");
+        Console.WriteLine(OpeningTimer.Summary());
+        var settings = Find<Control>(window, "SettingsModule");
+        var logPath = Path.Combine(Path.GetTempPath(), $"sb-timings-{Guid.NewGuid():N}.db");
+        var saved = Log.Logger;
+        try
+        {
+            using var logger = new LoggerConfiguration()
+                .WriteTo.SQLite(sqliteDbPath: logPath, tableName: "logs", batchSize: 1).CreateLogger();
+            Log.Logger = logger;
+            // Намеренно задерживаем разметку. Отмененный переход не должен попасть в журнал.
+            Switch("profile");
+            Thread.Sleep(330);
+            Switch("settings");
+            Thread.Sleep(330);
+            Settle(window);
+        }
+        finally { Log.Logger = saved; }
+        settings.GetType().GetField("_logReader", Private)!.SetValue(settings, new LogReader(logPath));
+        Find<SidebarList>(window, "SettingsSidebar").Select("logs");
+        Settle(window);
+        Wait(window, () => Field(settings, "_logsLoading") is false);
+        var rows = (List<LogReader.LogRow>)Field(settings, "_logsRows")!;
+        check(rows.Count(r => r.Message.Contains("открытие раздела «Настройки»")) == 1 &&
+              !rows.Any(r => r.Message.Contains("открытие раздела «Профиль»")),
+            "журнал показывает одно медленное открытие и пропускает отмененное");
+        var summary = Find<TextBlock>(settings, "OpeningTimesText");
+        check(summary.IsEffectivelyVisible && summary.Text == OpeningTimer.Summary() && snapshot != summary.Text,
+            "последние замеры видны в настройках");
+        foreach (var name in new[] { "Конструктор", "Календарь", "Задачи", "Настройки", "Расширения", "Профиль", "Список" })
+            check(System.Text.RegularExpressions.Regex.IsMatch(summary.Text ?? "", name + @" [\d\s]+ мс"), name + " в миллисекундах");
+        var delayed = summary.Text;
+        foreach (var module in new[] { "constructor", "calendar", "tasks", "profile", "extensions", "settings" })
+        {
+            Switch(module);
+            Settle(window, 200);
+        }
+        Console.WriteLine("Повторный проход");
+        Console.WriteLine(summary.Text);
+        check(summary.Text != delayed && summary.Text == OpeningTimer.Summary(), "открытая диагностика обновлена после разметки");
+        window.Width = 850;
+        Settle(window);
+        var grid = Find<Control>(settings, "LogsGrid");
+        check(summary.Bounds.Bottom <= grid.Bounds.Top && grid.Bounds.Height > 0,
+            "при узком окне замеры не перекрывают журнал");
+        Wait(window, () => Field(settings, "_logsLoading") is false);
+        File.Delete(logPath);
     }
 
     private static (Color Event, Color Text) Mix(string hex) =>

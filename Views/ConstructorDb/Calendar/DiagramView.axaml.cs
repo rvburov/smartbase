@@ -361,6 +361,14 @@ public partial class DiagramView : UserControl
 
     // ── публичный API ───────────────────────────────────────────────────────────
 
+    private bool _counting;
+    internal void SetCounting(bool counting, bool redraw = false)
+    {
+        if (_counting == counting) return;
+        _counting = counting;
+        if (redraw) BuildAll();
+    }
+
     public void Refresh(IEnumerable<CalendarRecord> events, DateTime currentDate,
                         bool scrollToNow = false,
                         IReadOnlyList<(int DbId, DbCollection Col)>? collections = null,
@@ -496,7 +504,7 @@ public partial class DiagramView : UserControl
         _rangeAnchor = null;
         _hover       = null;
 
-        EmptyHint.IsVisible = _groups.Count == 0;
+        EmptyHint.IsVisible = !_counting && _groups.Count == 0;
 
         // Ширина — у холста таймлайна, а не «ширина окна − LeftW»: справа отдельной
         // колонкой стоит полоса прокрутки, и вычитание только левой панели рисовало
@@ -859,7 +867,7 @@ public partial class DiagramView : UserControl
 
         var count = new TextBlock
         {
-            Text       = g.Total.ToString(),
+            Text       = _counting ? "Загрузка…" : g.Total.ToString(),
             FontSize   = FontSizeSmall,
             Foreground = BrushOf("BrushSecondaryText"),
             Margin     = new Thickness(0, 0, 10, 0),

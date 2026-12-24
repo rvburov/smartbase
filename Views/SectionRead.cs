@@ -11,6 +11,15 @@ namespace SmartBase.Views;
 /// У таймаута нет права освободить место за реально продолжающееся чтение.</summary>
 internal static class SectionRead
 {
+    internal static bool SameActiveIds(IReadOnlyDictionary<int, HashSet<int>>? current,
+                                       IReadOnlyDictionary<int, HashSet<int>> next)
+    {
+        if (current is null || current.Count != next.Count) return false;
+        foreach (var (dbId, ids) in next)
+            if (!current.TryGetValue(dbId, out var mine) || !mine.SetEquals(ids)) return false;
+        return true;
+    }
+
     private static readonly ConditionalWeakTable<ConstructorRepository, SemaphoreSlim> Readers = new();
 
     // Через столько проверяем, отвечает ли база. Медленную ждем дальше (см. SlowRead).

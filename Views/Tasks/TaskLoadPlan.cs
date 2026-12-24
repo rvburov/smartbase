@@ -29,10 +29,5 @@ public static class TaskLoadPlan
     /// </summary>
     public static bool SameActiveIds(IReadOnlyDictionary<int, HashSet<int>>? current,
                                      IReadOnlyDictionary<int, HashSet<int>> next)
-    {
-        if (current is null || current.Count != next.Count) return false;
-        foreach (var (dbId, ids) in next)
-            if (!current.TryGetValue(dbId, out var mine) || !mine.SetEquals(ids)) return false;
-        return true;
-    }
+        => SectionRead.SameActiveIds(current, next);
 }

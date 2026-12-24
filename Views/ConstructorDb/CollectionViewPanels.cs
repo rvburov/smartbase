@@ -172,7 +172,7 @@ internal sealed class ViewRowPanel : Panel
 {
     public const double Gap = 16, TitleMin = 140;
 
-    private readonly IReadOnlyList<double> _widths;
+    private IReadOnlyList<double> _widths;
     private readonly ViewRowScroll _scroll;
     private readonly Control _title;
     private readonly Strip _strip;
@@ -186,6 +186,14 @@ internal sealed class ViewRowPanel : Panel
         foreach (var cell in cells) _strip.Children.Add(cell);
         Children.Add(_title);
         Children.Add(_strip);
+    }
+
+    public void SetCells(IEnumerable<Control> cells, IReadOnlyList<double> widths)
+    {
+        _widths = widths;
+        _strip.Children.Clear();
+        _strip.Children.AddRange(cells);
+        InvalidateMeasure();
     }
 
     /// <summary>Ширина свойств со своими промежутками — без названия.</summary>

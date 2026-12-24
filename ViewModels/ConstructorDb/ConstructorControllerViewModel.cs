@@ -41,8 +41,7 @@ public partial class ConstructorControllerViewModel : ViewModelBase
         SelectedCollection = col;
         TableVm.LoadCollection(col.Id!.Value);
         ListVm.LoadCollection(col.Id!.Value);
-        var (_, _, mode) = _constructor.GetUiSettings(col.Id!.Value);
-        ViewMode = mode;
+        ViewMode = SmartBase.Utils.AppSettings.LoadConstructorView();
     }
 
     [RelayCommand]

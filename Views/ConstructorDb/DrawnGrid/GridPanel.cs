@@ -815,6 +815,13 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         }
     }
 
+    private (int Generation, Task<int> Count)? _pendingCount;
+
+    internal Task<int>? PendingCount(ConstructorRepository repo, int collection) =>
+        ReferenceEquals(_repo, repo) && _collectionId == collection &&
+        _pendingCount is { } pending && pending.Generation == _countGeneration && !pending.Count.IsCompleted
+            ? pending.Count : null;
+
     // Точный счет записей коллекции в фоне, когда известна только оценка: полоса прокрутки и ширина
     // «№» уточняются по приходе, первый кадр его не ждал. Список id знает свою длину сам — ему счет
     // нужен только для «№» (как у нынешней таблицы, она меряется всеми записями, а не отобранными).
@@ -825,7 +832,9 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         var repo   = _repo;
         var cid    = _collectionId;
         var hidden = _hiddenRecords;
-        _ = repo.CountRecordsAsync(cid, hidden).ContinueWith(t =>
+        var count = repo.CountRecordsAsync(cid, hidden);
+        _pendingCount = (gen, count);
+        _ = count.ContinueWith(t =>
         {
             if (!t.IsCompletedSuccessfully)
             {

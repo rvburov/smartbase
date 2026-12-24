@@ -53,6 +53,7 @@ public partial class ConstructorListView : UserControl
     private bool _counted;   // _total — точное число записей, а не оценка
     private int _columns = 1;   // карточек в ряду
     private CancellationTokenSource? _request;
+    private readonly OpeningTimer _openingTimer = new();
     private object? _retry;   // назначенный повтор; снимается любым новым чтением
     private readonly Dictionary<int, (int Position, int Id)> _cursors = [];
 
@@ -103,7 +104,8 @@ public partial class ConstructorListView : UserControl
     /// записей ожидать, пока точное число не посчитано (оценка снимка или прежнего вида).
     /// </summary>
     public void Load(ConstructorRepository repository, int collectionId, CollectionOpenSnapshot? snapshot = null,
-                     string? mode = null, int? countHint = null)
+                     string? mode = null, int? countHint = null,
+                     (bool Hidden, Task<int> Count)? tableCount = null)
     {
         mode = mode == CollectionViewLayout.Cards ? CollectionViewLayout.Cards
              : mode == CollectionViewLayout.List ? CollectionViewLayout.List : _mode;
@@ -122,9 +124,13 @@ public partial class ConstructorListView : UserControl
         var (structure, counting) = sameCollection ? (_structure, _counting) : (null, null);
         Clear();
         _mode = mode;
+        _openingTimer.Start(Cards ? "Карточки" : "Список", records: true);
         _repository = repository;
         _collectionId = collectionId;
-        _counting = counting;
+        // Первый кадр таблицы мог уже запустить тот же COUNT. Для другой коллекции
+        // или другой видимости переиспользовать результат нельзя.
+        _counting = tableCount is { } pending
+            ? (repository, collectionId, pending.Hidden, pending.Count) : counting;
         Select(selection);
         _columns = ColumnsNow(CollectionViewLayout.Card(ConstructorSettings.CardSize));
         // Точное число прежнего вида лучше оценки снимка.
@@ -140,8 +146,9 @@ public partial class ConstructorListView : UserControl
         _structure = structure;
         _plan = structure is not null ? ViewPlan.For(structure, ViewOptions.Current(_mode))
                                       : ViewPlan.Placeholder(ViewOptions.Current(_mode));
-        Render();
-        _ = ReadWindowAsync(0, FirstTake(), fields: snapshot?.Fields, fresh: true);
+        // Чтение и создание строк «Загрузка…» идут одновременно.
+        _ = ReadWindowAsync(0, FirstTake(), fields: snapshot?.Fields, fresh: structure is null);
+        if (_end == 0 && _request is not null) Render();
     }
 
     /// <summary>
@@ -173,6 +180,7 @@ public partial class ConstructorListView : UserControl
 
     public void Clear()
     {
+        _openingTimer.Cancel();
         _request?.Cancel();
         _request = null;
         _pendingShow = null;
@@ -396,12 +404,15 @@ public partial class ConstructorListView : UserControl
         using var request = new CancellationTokenSource();
         _request = request;
         var token = request.Token;
-        var structure = fresh ? null : _structure;
+        // Не переносить старые поля в другой вид, пока читается измененная структура.
+        if (fresh) _structure = null;
+        var structure = _structure;
         var options = ViewOptions.Current(_mode);
         var count = total ?? (_counted ? _total : 0);
         var recount = inPlace && total is null;
         (int Position, int Id) cursor = default;
         var hasCursor = !fresh && _cursors.TryGetValue(start, out cursor);
+        var rendered = false;
         bool Current() => _request == request && !token.IsCancellationRequested &&
             ReferenceEquals(_repository, source) && collection == _collectionId && source.CanReadRelationCollection(collection);
         try
@@ -411,11 +422,15 @@ public partial class ConstructorListView : UserControl
                 reader.Permissions?.Demand(PermAction.ViewCollection, collection);
                 var known = structure ?? ViewStructure.Read(reader, collection, fields);
                 var plan = ViewPlan.For(known, options);
-                var rows = hasCursor
-                    ? reader.GetRecordsPageAfter(collection, cursor.Position, cursor.Id, take, known.AnyHidden)
+                var rows = start == 0 || hasCursor
+                    ? reader.GetRecordsPageAfter(collection, hasCursor ? cursor.Position : null,
+                        hasCursor ? cursor.Id : null, take, known.AnyHidden)
                     : reader.GetRecordsPage(collection, start, take, known.AnyHidden, total: count > 0 ? count : null);
                 token.ThrowIfCancellationRequested();
-                return (Structure: known, Plan: plan, Rows: rows, Prepared: PreparedRow.Read(reader, rows, known, plan));
+                // Цвета нужны только для прочитанного окна, даже при миллионах оформленных строк.
+                var ids = rows.Select(r => r.Id!.Value).ToArray();
+                known = known with { Styles = reader.GetRowStyles(collection, ids) };
+                return (Structure: known, Plan: plan, Rows: rows, Prepared: PreparedRow.Read(reader, rows, ids, plan));
             }, token);
             if (!Current()) return;
             if (fresh) _cursors.Clear();
@@ -449,6 +464,8 @@ public partial class ConstructorListView : UserControl
             else if (_total < _end) _total = _end;
             _rows = page.Prepared;
             Render();
+            rendered = true;
+            _openingTimer.AfterLayout(this);
             if (restoreRecord is { } anchor)
             {
                 ListScroll.UpdateLayout();
@@ -496,7 +513,14 @@ public partial class ConstructorListView : UserControl
             else if (Logging.Diag.Throttle("list-retry:" + source.DbPath, TimeSpan.FromMinutes(1)))
                 DbErrors.Notify?.Invoke("Не удалось прочитать список записей. Откройте коллекцию еще раз.");
         }
-        finally { if (_request == request) _request = null; }
+        finally
+        {
+            if (_request == request)
+            {
+                _request = null;
+                if (!rendered && _retry is null) _openingTimer.Cancel();
+            }
+        }
     }
 
     // Точное число записей — на своем подключении, как у таблицы (COUNT на 10 млн — около
@@ -521,7 +545,7 @@ public partial class ConstructorListView : UserControl
     // номеру по кругу (номер % число элементов): прокрутка на ряд меняет текст только у ряда,
     // вышедшего за экран, остальные не перекладываются. Лишние элементы скрыты, а не удалены.
 
-    private object? _layoutKey;
+    private (ViewOptions Options, bool Provisional, string Fields)? _layoutKey;
     private IReadOnlyList<ViewLook> _looks = [];
     // «Список»: ширины свойств вида и общий сдвиг их столбцов по горизонтали.
     private double[] _rowWidths = [];
@@ -535,14 +559,24 @@ public partial class ConstructorListView : UserControl
         if (_plan is not { } plan) return;
         var key = (plan.Options, plan.Provisional,
                    string.Join("|", plan.Shown.Select(f => $"{f.Key}:{f.Field.Name}:{f.Field.FieldType}:{f.Field.IsDescription}")));
-        if (!Equals(key, _layoutKey))
+        var sameRows = !Cards && _layoutKey?.Options == plan.Options;
+        // Пока свойства новой коллекции неизвестны, ShowLoading очищает прежние значения.
+        // Высота строки уже известна: сохраняем ее рамку, название и обработчики.
+        if (!(sameRows && plan.Provisional) && _layoutKey != key)
         {
             _layoutKey = key;
-            _pool.Clear();
-            RecordsPanel.ClearRecords();
-            _addTile = null;
             _looks = plan.Shown.Select(f => ViewLook.For(f, plan.Options.Names)).ToList();
             _rowWidths = _looks.Select(l => l.ListWidth).ToArray();
+            if (sameRows)
+            {
+                foreach (RowView row in _pool) row.SetCells(_looks, _rowWidths);
+            }
+            else
+            {
+                _pool.Clear();
+                RecordsPanel.ClearRecords();
+                _addTile = null;
+            }
         }
         ViewHost.Margin = Cards ? new Thickness(TopPad) : default;
         RecordsPanel.Outline = Cards ? Resource("RadiusMedium", new CornerRadius(8)) : null;
@@ -730,7 +764,7 @@ public partial class ConstructorListView : UserControl
     {
         private readonly ViewText _title;
         private readonly ViewText? _description;
-        private readonly CellView[] _cells;
+        private CellView[] _cells;
         private readonly bool _stripes;
         private bool _loading;
 
@@ -753,6 +787,12 @@ public partial class ConstructorListView : UserControl
             }
             _cells = looks.Select(l => new CellView(l, null)).ToArray();
             Root.Child = new ViewRowPanel(title, _cells.Select(c => c.Root), owner._rowWidths, owner._rowScroll);
+        }
+
+        public void SetCells(IReadOnlyList<ViewLook> looks, IReadOnlyList<double> widths)
+        {
+            _cells = looks.Select(l => new CellView(l, null)).ToArray();
+            ((ViewRowPanel)Root.Child!).SetCells(_cells.Select(c => c.Root), widths);
         }
 
         protected override void Fill(PreparedRow row, int index)
@@ -1391,16 +1431,13 @@ public partial class ConstructorListView : UserControl
         {
             fields ??= reader.GetFields(collection);
             var own = fields.Where(f => f.Id.HasValue && f.FieldType != "markdown").ToList();
-            var order = reader.GetColumnOrder(collection);
+            var (order, title, marks) = reader.GetListColumns(collection);
             // Порядок столбцов таблицы: позиция из column_meta, иначе стандарт (поле — 3000 + Position).
             var ordered = own.OrderBy(f => order.TryGetValue(f.Id!.Value.ToString(), out var p) ? p : 3000 + f.Position)
                              .Select(ViewField.Of).ToList();
-            var names = reader.GetSystemFieldNames(collection);
-            return new ViewStructure(ordered, CollectionViewProperties.Defaults(own), reader.GetViewProperties(collection),
-                names.GetValueOrDefault(TableRowVm.TitleKey, "Название"),
+            return new ViewStructure(ordered, CollectionViewProperties.Defaults(own), marks, title,
                 own.FirstOrDefault(f => f.IsDescription)?.Id,
-                reader.GetRowStyles(collection),
-                reader.GetRecordDisplay(collection).Values.Any(d => !d.Visible));
+                new Dictionary<int, RowStyle>(), reader.HasHiddenRecords(collection));
         }
     }
 
@@ -1470,10 +1507,9 @@ public partial class ConstructorListView : UserControl
         private const int DescriptionChars = 2000;
 
         public static IReadOnlyList<PreparedRow> Read(ConstructorRepository reader, List<DbRecord> rows,
-                                                      ViewStructure structure, ViewPlan plan)
+                                                      int[] ids, ViewPlan plan)
         {
             if (rows.Count == 0) return [];
-            var ids = rows.Select(r => r.Id!.Value).ToArray();
             var valueIds = plan.Shown.Where(f => !FieldTypeInfo.IsRelation(f.Field.FieldType)
                                                  && !FieldTypeInfo.IsAuditComputed(f.Field.FieldType))
                 .Select(f => f.Field.Id!.Value)

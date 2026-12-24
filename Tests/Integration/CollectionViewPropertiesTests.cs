@@ -33,6 +33,42 @@ public sealed class CollectionViewPropertiesTests
         repo.SaveViewProperties(colId, CollectionViewLayout.Cards, [b]);
     }
 
+    [Fact]
+    public void First_window_reads_only_its_styles_and_keeps_visibility_and_columns()
+    {
+        using var db = new TempDatabase();
+        CheckFirstWindow(db.Constructor);
+    }
+
+    private static void CheckFirstWindow(ConstructorRepository repo)
+    {
+        var (_, col, a, b, c) = Seed(repo);
+        var first = repo.GetRecordsPageAfter(col, null, null, 1).Single().Id!.Value;
+        var last = SampleData.AddRecord(repo, col, "R2", 2000).Id!.Value;
+        repo.SetRowStyle(col, [first, last], StyleAspect.Background, "#FF0000");
+        Assert.False(repo.HasHiddenRecords(col));
+        repo.SaveRecordDisplay(col, [(first, false, 1)]);
+        Assert.True(repo.HasHiddenRecords(col));
+        Assert.Equal(last, repo.GetRecordsPageAfter(col, null, null, 1, true).Single().Id);
+        var styles = repo.GetRowStyles(col, [last]);
+        Assert.Equal("#FF0000", Assert.Single(styles).Value.Bg);
+        Assert.Equal(repo.GetRowStyles(col)[last], styles[last]);
+        Assert.Empty(repo.GetRowStyles(col, []));
+
+        Choose(repo, col, a, b, c);
+        repo.SetSystemFieldName(col, Title, "Заголовок", "Название");
+        var (order, title, marks) = repo.GetListColumns(col);
+        Assert.Equal("Заголовок", title);
+        Assert.Equal(repo.GetColumnOrder(col), order);
+        Assert.True(marks.List!.SetEquals([a, c]));
+        Assert.True(marks.Cards!.SetEquals([b]));
+        repo.SaveViewProperties(col, CollectionViewLayout.List, []);
+        repo.ResetViewProperties(col, CollectionViewLayout.Cards);
+        var changed = repo.GetListColumns(col).Marks;
+        Assert.Empty(changed.List!);
+        Assert.Null(changed.Cards);
+    }
+
     // Ключи — по именам свойств: после дубля и переноса у свойств новые id.
     private static void AssertChosen(ConstructorRepository repo, int colId)
     {
@@ -215,6 +251,7 @@ public sealed class CollectionViewPropertiesTests
             Assert.Null(repo.GetViewProperties(colId).List);
             repo.SaveViewProperties(colId, CollectionViewLayout.List, [a, c]);
             srcColId = colId;
+            CheckFirstWindow(m1.Constructor);
         }
 
         using var m2 = DatabaseManager.Open(103, "pg2", cs2, provider: "postgres");

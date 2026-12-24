@@ -128,7 +128,14 @@ public partial class NavbarTasks : UserControl
         return -1;
     }
 
-    /// <summary>Обновить счетчики пунктов и вернуть выбор на <paramref name="selected"/>.</summary>
+    // Отрицательное значение бывает только до получения счетчиков.
+    internal void SetCountsLoading()
+    {
+        if (_filterItems.All(item => item.Count < 0)) return;
+        foreach (var item in _filterItems) item.Count = -1;
+        RefreshSelectionBox();
+    }
+
     public void SetFilterCounts(IReadOnlyDictionary<TaskFilter, int> counts, TaskFilter selected)
     {
         // Правим счетчики В САМИХ пунктах: список и его выбор не трогаем вовсе.
@@ -201,7 +208,7 @@ public sealed partial class TaskFilterItem : ObservableObject
 
     /// <summary>Есть что показывать. Ноль пилюли не получает вовсе: пустой пункт читается
     /// как «нечего смотреть», а «0» в рамке выглядел бы значением, на которое стоит нажать.</summary>
-    public bool HasCount => Count > 0;
+    public bool HasCount => Count != 0;
 
     /// <summary>Потолок показа: больше него счетчик печатается как «999+».</summary>
     public const int CountCap = 999;
@@ -215,7 +222,7 @@ public sealed partial class TaskFilterItem : ObservableObject
     /// Точное количество не пропадает: заголовок коллекции в списке называет его полностью
     /// (<c>TaskGroupHeaderVm.ProgressText</c>) — там для этого есть место.
     /// </summary>
-    public string CountText => Count > CountCap ? $"{CountCap}+" : Count.ToString();
+    public string CountText => Count < 0 ? "Загрузка…" : Count > CountCap ? $"{CountCap}+" : Count.ToString();
 
     public Geometry? Icon =>
         Application.Current!.TryFindResource(Filter.IconKey, out var res) ? res as Geometry : null;

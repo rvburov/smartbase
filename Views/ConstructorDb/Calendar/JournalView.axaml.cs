@@ -172,7 +172,7 @@ public partial class JournalView : UserControl
         // в сайдбаре применить кеш, посчитанный для другого набора).
         var key = string.Join("|", sorted.Select(d =>
             $"{d.dbId}:{(d.active is null ? "*" : string.Join(",", d.active.OrderBy(x => x)))}"));
-        var fresh  = _list is null;
+        var fresh  = _list is null || _countsKey != key;
 
         var oldOffset = _scroll.Offset.Y;
 
@@ -232,8 +232,10 @@ public partial class JournalView : UserControl
         if (fresh)
         {
             _list = null;
-            RowsList.ItemsSource   = null;
-            LoadingHint.IsVisible  = true;
+            LoadingHint.IsVisible = false;
+            RowsList.IsHitTestVisible = false;
+            RowsList.ItemsSource = new[] { JournalRow.Header(DateTime.Today), JournalRow.Loading() };
+            _ = ShowTodayAsync(gen, sorted);
         }
         _ = LoadCountsThenBuildAsync(gen, sorted, key,
                                      fresh && !revealAnchor, anchorRecord, oldOffset, preserveSelection, toToday);
@@ -267,12 +269,20 @@ public partial class JournalView : UserControl
         }
 
         if (_countsCache is null) return;
-        var shaped = _countsCache.Select(m => m.Select(kv => (kv.Key, kv.Value)).ToList()).ToList();
-        var list = new JournalVirtualList(dbs, shaped, preserveSelection);
-        _list = list;
-        RowsList.ItemsSource  = list;
-        LoadingHint.IsVisible = false;
-        ApplyPosition(gen, list, fresh: false, anchorRecord, oldOffset);
+        await LoadCountsThenBuildAsync(gen, dbs, _countsKey!, false, anchorRecord, oldOffset, preserveSelection);
+    }
+
+    private async Task ShowTodayAsync(int gen, List<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs)
+    {
+        await Task.Delay(120);
+        if (gen != _loadGeneration || _list is not null || !IsVisible) return;
+        var today = DateTime.Today;
+        List<CalendarRecord> rows;
+        try { rows = await CalendarDayPager.ReadWindowAsync(dbs, today, today.AddDays(1), 24); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return; }
+        if (gen != _loadGeneration || _list is not null || rows.Count == 0) return;
+        RowsList.ItemsSource = rows.Select(r => new JournalRow(r, false)).Prepend(JournalRow.Header(today))
+            .Append(JournalRow.Loading()).ToList();
     }
 
     private async Task LoadCountsThenBuildAsync(
@@ -285,36 +295,39 @@ public partial class JournalView : UserControl
         JournalVirtualList list;
         try
         {
-            if (_countsCache is not null && _countsKey == key)
+            if (_countsCache is null || _countsKey != key)
             {
-                // Кеш счетчиков валиден (дельты держали его актуальным): пересборка без
-                // GROUP BY по всей истории — например, мгновенный возврат в вид.
-                var shaped = _countsCache.Select(m => m.Select(kv => (kv.Key, kv.Value)).ToList()).ToList();
-                list = new JournalVirtualList(dbs, shaped, preserveSelection);
-            }
-            else
-            {
-                var counts = new List<List<(string Day, int Count)>>(dbs.Count);
-                // Порог медленности: счетчики дней всей истории — до них ленты нет, человек ждет.
                 using var slow = Logging.Diag.Measure("счетчики журнала календаря", Logging.Diag.UiOpen, $"баз {dbs.Count}");
-                foreach (var (_, repo, active) in dbs)
-                    counts.Add(await repo.LoadCalendarDayCountsAsync(rangeStart, rangeEnd, active));
-                if (gen != _loadGeneration) { slow.Discard(); return; }   // пока считали — сменили коллекции
-                // Кеш для мгновенных точечных обновлений (см. дельта-путь в LoadFrom).
+                var counts = await Task.WhenAll(dbs.Select(d => d.active is { Count: 0 }
+                    ? Task.FromResult(new List<(string Day, int Count)>())
+                    : d.repo.LoadCalendarDayCountsAsync(rangeStart, rangeEnd, d.active)));
+                if (gen != _loadGeneration) { slow.Discard(); return; }
                 _countsCache = counts.Select(l => l.ToDictionary(t => t.Day, t => t.Count)).ToList();
                 _countsKey   = key;
-                // Построение списка (InMemory-режим читает события синхронно) — на UI-потоке.
-                list = new JournalVirtualList(dbs, counts, preserveSelection);
             }
+            var shaped = _countsCache.Select(m => m.Select(kv => (kv.Key, kv.Value)).ToList()).ToList();
+            var sizes = _countsCache.Select(m => m.Values.Sum()).ToArray();
+            var total = sizes.Sum();
+            List<CalendarRecord> rows = total is > 0 and <= JournalVirtualList.MemCap
+                ? await CalendarDayPager.ReadWindowAsync(dbs, rangeStart, rangeEnd, total, sizes) : [];
+            if (gen != _loadGeneration) return;
+            list = new JournalVirtualList(dbs, shaped, preserveSelection, rows);
         }
         catch
         {
             // БД недоступна/повреждена — журнал показываем пустым (как ведет себя Workspace.Mount).
-            if (gen == _loadGeneration) LoadingHint.IsVisible = false;
+            if (gen == _loadGeneration && _list is null)
+            {
+                ++_loadGeneration;
+                RowsList.ItemsSource = null;
+                LoadingHint.Text = "Не удалось загрузить записи";
+                LoadingHint.IsVisible = true;
+            }
             return;
         }
         if (gen != _loadGeneration) return;
         _list = list;
+        RowsList.IsHitTestVisible = true;
         RowsList.ItemsSource  = list;
         LoadingHint.IsVisible = false;
         ApplyPosition(gen, list, fresh || toToday, anchorRecord, oldOffset);

@@ -43,6 +43,31 @@ public sealed class CalendarDayPager
         _srcs = dbs.Select(d => new Src { DbId = d.dbId, Repo = d.repo, Active = d.active }).ToList();
     }
 
+    // Читаем фазы напрямую с LIMIT. Offset-путь сначала считает все события на весь
+    // день, что лишило бы первый экран смысла. Каждый источник открывает свой контекст.
+    internal static async Task<List<CalendarRecord>> ReadWindowAsync(
+        IReadOnlyList<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
+        DateTime start, DateTime end, int limit, IReadOnlyList<int>? counts = null)
+    {
+        var jobs = dbs.Select((d, i) =>
+        {
+            var take = counts?[i] ?? limit;
+            if (take == 0 || d.active is { Count: 0 }) return Task.FromResult(new List<CalendarRecord>());
+            return SectionRead.Isolated(d.repo, reader =>
+            {
+                var rows = reader.GetCalendarDayEventsPage(start, end, d.active, 1, null, 0, 0, take);
+                if (rows.Count < take)
+                    rows.AddRange(reader.GetCalendarDayEventsPage(start, end, d.active, 0, null, 0, 0, take - rows.Count));
+                foreach (var row in rows) row.DbId = d.dbId;
+                return rows;
+            });
+        });
+        var parts = await Task.WhenAll(jobs).ConfigureAwait(false);
+        return parts.SelectMany(rows => rows).OrderBy(r => r.StartDt.Date)
+            .ThenByDescending(r => r.AllDay).ThenBy(r => r.StartDt).ThenBy(r => r.DbId)
+            .ThenBy(r => r.Id ?? 0).ThenBy(r => r.FieldId).Take(limit).ToList();
+    }
+
     /// <summary>Есть ли еще непрочитанные события (для футера «Загрузка…»).</summary>
     public bool HasMore => _srcs.Any(s => !s.Exhausted || s.Buffer.Count > 0);
 
