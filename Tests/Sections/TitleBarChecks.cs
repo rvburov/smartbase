@@ -81,7 +81,7 @@ internal static class TitleBarChecks
             var end      = Find<Control>(bar, "EndPart");
             var count    = Find<TextBlock>(panel, "Count");
             var scaleHost = Find<LayoutTransformControl>(window, "ScaleHost");
-            var scrim    = Find<CutoutScrim>(window, "SearchScrim");
+            var scrim    = Find<Border>(window, "SearchScrim");
             var rule     = Find<Border>(bar, "CaptionRule");
 
             // ── Полоса ──
@@ -91,7 +91,7 @@ internal static class TitleBarChecks
             Check(panes.Count >= 2 && panes.All(pane => Math.Abs(pane.TranslatePoint(default, window)!.Value.Y - 40) < 0.5
                                                        && Math.Abs(window.Bounds.Height - pane.TranslatePoint(new Point(0, pane.Bounds.Height), window)!.Value.Y - 6) < 0.5),
                   $"панели начинаются сразу под полосой, снизу зазор 6 ({string.Join(", ", panes.Select(pane => pane.TranslatePoint(default, window)!.Value.Y))})");
-            Check(!panel.IsVisible && !scrim.IsVisible, "поиск при запуске закрыт, затемнения нет");
+            Check(!panel.IsVisible && !scrim.IsVisible && !bar.Dimmed, "поиск при запуске закрыт, затемнения нет");
             Check(bar.Chrome == TitleBarChrome.None && !start.IsVisible,
                   "без продленной клиентской области значок и название показывает система");
             Check(Math.Abs(Center(query, window) - window.Bounds.Width / 2) < 1, "поле поиска — по центру окна");
@@ -152,7 +152,7 @@ internal static class TitleBarChecks
             window.KeyPressQwerty(PhysicalKey.F, RawInputModifiers.Control | RawInputModifiers.Shift);
             Settle(window, 300);
             Check(panel.IsVisible && query.IsFocused, "Ctrl+Shift+F открывает поиск, фокус в поле полосы");
-            Check(scrim.IsVisible && !keys.IsVisible, "окно затемнено, подсказки клавиш в поле нет");
+            Check(scrim.IsVisible && bar.Dimmed && !keys.IsVisible, "окно и полоса затемнены, подсказки клавиш в поле нет");
             ScrimCovers(window, bar, query, scrim, start, Check);
             var box = Find<Border>(panel, "Box");
             Check(Math.Abs(box.TranslatePoint(default, window)!.Value.Y - 39) < 1, "список — под полем через 4");
@@ -294,7 +294,7 @@ internal static class TitleBarChecks
             Check(Texts(panel).Contains("Недавние запросы") == false, "у непустого запроса недавних нет");
             window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
             Settle(window);
-            Check(!panel.IsVisible && !scrim.IsVisible, "Escape закрывает поиск и затемнение");
+            Check(!panel.IsVisible && !scrim.IsVisible && !bar.Dimmed, "Escape закрывает поиск и затемнение");
             Check(string.IsNullOrEmpty(query.Text), $"после Escape поле пустое (есть «{query.Text}»)");
             Check(!query.IsFocused, $"после Escape фокус вернулся из поля ({FocusManager(window)})");
             OpenSearch(window);
@@ -317,7 +317,7 @@ internal static class TitleBarChecks
             window.MouseDown(under, MouseButton.Left);
             window.MouseUp(under, MouseButton.Left);
             Settle(window);
-            Check(!panel.IsVisible && !scrim.IsVisible, "щелчок по затемнению закрывает поиск");
+            Check(!panel.IsVisible && !scrim.IsVisible && !bar.Dimmed, "щелчок по затемнению закрывает поиск");
             Check(Prop(grid, "SelectedRecordIds") is IEnumerable<int> after && after.SequenceEqual(before),
                   "щелчок по затемнению не доходит до таблицы под ним");
 
@@ -329,6 +329,8 @@ internal static class TitleBarChecks
             Wait(window, () => !Running(panel) && Equals(Field(panel, "_recordsFor"), "план"));
             Settle(window, 250);
             Save(window, "search-results-dark", frames, output);
+            var darkFringe = CornerFringe(window, bar, query, scrim);
+            Check(darkFringe <= 12, $"темная тема: у скругленных углов поля нет светлых точек (отличие от поля над затемненной полосой {darkFringe})");
             window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
             AppTheme.Set(false);
             Settle(window);
@@ -642,18 +644,19 @@ internal static class TitleBarChecks
     // точкой), и кадром: тот же кадр без затемнения. Кнопки окна лежат в слое рамки окна над
     // содержимым (ChromeOverlayLayer): у окна стенда их нет, и вместо них в этот слой кладется кнопка
     // на их месте — она над затемнением, и первый щелчок по ней и закрывает поиск, и нажимает ее.
-    private static void ScrimCovers(MainWindow window, AppTitleBar bar, TextBox query, CutoutScrim scrim, Control start,
+    private static void ScrimCovers(MainWindow window, AppTitleBar bar, TextBox query, Border scrim, Control start,
                                     Action<bool, string> check)
     {
         var field = new Rect(query.TranslatePoint(default, window)!.Value, query.Bounds.Size);
-        check(scrim.TranslatePoint(default, window) == new Point(0, 0)
-              && Math.Abs(scrim.Bounds.Width - window.Bounds.Width) < 0.5 && Math.Abs(scrim.Bounds.Height - window.Bounds.Height) < 0.5,
-              $"затемнение — на все окно вместе с полосой ({scrim.Bounds})");
-        var cutouts = scrim.Cutouts?.Invoke(window) ?? [];
-        check(cutouts.Count == 1 && cutouts[0].Rect == field && Math.Abs(cutouts[0].Radius - 8) < 0.01,
-              $"в затемнении вырезано только поле поиска со скруглением 8 (вырезов {cutouts.Count})");
+        check(scrim.TranslatePoint(default, window) == new Point(0, 40)
+              && Math.Abs(scrim.Bounds.Width - window.Bounds.Width) < 0.5 && Math.Abs(scrim.Bounds.Height - (window.Bounds.Height - 40)) < 0.5,
+              $"затемнение окна — на всю рабочую область под полосой ({scrim.Bounds})");
+        check(bar.Scrim.TranslatePoint(default, window) == new Point(0, 0) && Math.Abs(bar.Scrim.Bounds.Width - window.Bounds.Width) < 0.5
+              && Math.Abs(bar.Scrim.Bounds.Height - 40) < 0.5 && bar.Scrim.ZIndex < query.ZIndex
+              && SameColor(((Border)bar.Scrim).Background, scrim.Background),
+              $"полосу затемняет ее слой тем же цветом — на всю полосу, под полем поиска ({bar.Scrim.Bounds})");
 
-        bool Scrim(Point point) => ReferenceEquals(window.InputHitTest(point), scrim);
+        bool Scrim(Point point) => window.InputHitTest(point) is var hit && (ReferenceEquals(hit, scrim) || ReferenceEquals(hit, bar.Scrim));
         bool Inside(Point point, Visual target) => window.InputHitTest(point) is Visual hit
                                                      && (ReferenceEquals(hit, target) || hit.GetVisualAncestors().Contains(target));
         Point Middle(Control control) => control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
@@ -664,32 +667,33 @@ internal static class TitleBarChecks
         var caption = new Point(window.Bounds.Width - 70, 20);
         var work   = new Point(300, window.Bounds.Height - 200);
         check(Scrim(Middle(theme)) && Scrim(Middle(start)) && Scrim(gap), "кнопка темы, название и пустое место полосы — под затемнением");
-        check(Inside(inside, query), "поле поиска — над затемнением: нажатие доходит до него");
+        check(Inside(inside, query) && Inside(new Point(field.Left + 0.5, field.Center.Y), query), "поле поиска — над затемнением: нажатие доходит до него");
         check(Scrim(caption), "место кнопок окна Windows — под затемнением");
         check(Scrim(work), "рабочая область — под затемнением");
 
         var dimmed = Pixels(window);
-        scrim.IsVisible = false;
-        var plain = Pixels(window);
-        scrim.IsVisible = true;
-        Settle(window);
+        var plain = Undimmed(window, bar, scrim);
         static int Sum(Color c) => c.R + c.G + c.B;
         check(Sum(dimmed(gap)) < Sum(plain(gap)) - 30 && Sum(dimmed(work)) < Sum(plain(work)) - 30,
               $"полоса и рабочая область на кадре темнее ({dimmed(gap)} против {plain(gap)})");
+        // Слева от панелей под полосой — та же подложка, что у полосы: на стыке слоев нет черты.
+        var seam = new[] { 38.5, 39.5, 40.5, 41.5 }.Select(y => (Dim: dimmed(new Point(2.5, y)), Plain: plain(new Point(2.5, y)))).ToArray();
+        check(seam.All(pair => Diff(pair.Plain, seam[0].Plain) <= 3) && seam.All(pair => Diff(pair.Dim, seam[0].Dim) <= 3)
+              && Sum(seam[0].Dim) < Sum(seam[0].Plain) - 30,
+              $"на стыке полосы и рабочей области затемнение ровное ({string.Join(", ", seam.Select(pair => pair.Dim))})");
         check(Sum(dimmed(corner)) < Sum(plain(corner)) - 30, "за скругленным углом поля полоса тоже затемнена");
         check(Sum(dimmed(caption)) < Sum(plain(caption)) - 30, $"место кнопок окна на кадре темнее ({dimmed(caption)} против {plain(caption)})");
         check(Diff(dimmed(inside), plain(inside)) <= 3, $"поле поиска на кадре — как без затемнения ({dimmed(inside)})");
+        var fringe = CornerFringe(window, bar, query, scrim);
+        check(fringe <= 12, $"у скругленных углов поля нет светлых точек: край поля — как поле над затемненной полосой (отличие {fringe})");
 
         window.ForcedTitleBarChrome = TitleBarChrome.Mac;
         Settle(window);
-        cutouts = scrim.Cutouts?.Invoke(window) ?? [];
         var lights = new Point(40, 20);
         var icon   = new Point(start.TranslatePoint(default, window)!.Value.X + 20, 20);
-        check(cutouts.Count == 1 && Scrim(lights) && Scrim(icon), "macOS: место светофора, значок и название — под затемнением");
+        check(Scrim(lights) && Scrim(icon), "macOS: место светофора, значок и название — под затемнением");
         dimmed = Pixels(window);
-        scrim.IsVisible = false;
-        plain = Pixels(window);
-        scrim.IsVisible = true;
+        plain = Undimmed(window, bar, scrim);
         check(Sum(dimmed(lights)) < Sum(plain(lights)) - 30 && Sum(dimmed(icon)) < Sum(plain(icon)) - 30,
               "macOS: на кадре место светофора и полоса после него темнее");
         window.ForcedTitleBarChrome = TitleBarChrome.Windows;
@@ -714,7 +718,7 @@ internal static class TitleBarChecks
             window.MouseDown(caption, MouseButton.Left);
             window.MouseUp(caption, MouseButton.Left);
             Settle(window);
-            check(clicks == 1 && !scrim.IsVisible, $"первый щелчок по кнопке окна и закрывает поиск, и нажимает ее (нажатий {clicks})");
+            check(clicks == 1 && !scrim.IsVisible && !bar.Dimmed, $"первый щелчок по кнопке окна и закрывает поиск, и нажимает ее (нажатий {clicks})");
         }
         finally
         {
@@ -722,20 +726,77 @@ internal static class TitleBarChecks
             Settle(window);
         }
         OpenSearch(window);
-        check(scrim.IsVisible && query.IsFocused, "поиск открыт снова");
+        check(scrim.IsVisible && bar.Dimmed && query.IsFocused, "поиск открыт снова");
+    }
+
+    // Кадр окна без затемнения (оба слоя на время скрыты).
+    private static Func<Point, Color> Undimmed(MainWindow window, AppTitleBar bar, Border scrim)
+    {
+        scrim.IsVisible = false;
+        bar.Dimmed = false;
+        var frame = Pixels(window);
+        scrim.IsVisible = true;
+        bar.Dimmed = true;
+        Settle(window);
+        return frame;
+    }
+
+    // Край поля у скругленных углов: пиксели, которые край поля закрывает частью, на кадре — какими
+    // были бы у поля над затемненной полосой: доля рамки (по кадру без затемнения) поверх
+    // затемненного фона полосы. Затемнение поверх поля с вырезом оставляло в них незатемненный фон —
+    // светлые точки. Ответ — наибольшее отличие суммы каналов.
+    private static int CornerFringe(MainWindow window, AppTitleBar bar, TextBox query, Border scrim)
+    {
+        var field  = new Rect(query.TranslatePoint(default, window)!.Value, query.Bounds.Size);
+        var radius = query.CornerRadius.TopLeft;
+        var dimmed = Pixels(window);
+        var plain  = Undimmed(window, bar, scrim);
+        var probe  = new Point(field.Left - 6, field.Center.Y);
+        var bg     = plain(probe);
+        var bgDim  = dimmed(probe);
+        var edge   = plain(new Point(field.Left + 0.5, field.Center.Y));
+        // Расстояние от точки до края поля (снаружи — больше нуля).
+        double Outside(Point p)
+        {
+            var cx = Math.Clamp(p.X, field.Left + radius, field.Right - radius);
+            var cy = Math.Clamp(p.Y, field.Top + radius, field.Bottom - radius);
+            return Math.Sqrt((p.X - cx) * (p.X - cx) + (p.Y - cy) * (p.Y - cy)) - radius;
+        }
+        double[] Rgb(Color c) => [c.R, c.G, c.B];
+        var worst = 0;
+        foreach (var (x0, y0) in new[] { (field.Left, field.Top), (field.Right - radius, field.Top), (field.Left, field.Bottom - radius), (field.Right - radius, field.Bottom - radius) })
+            for (var x = Math.Floor(x0) - 1; x < x0 + radius + 1; x++)
+                for (var y = Math.Floor(y0) - 1; y < y0 + radius + 1; y++)
+                {
+                    var p = new Point(x + 0.5, y + 0.5);
+                    var d = Outside(p);
+                    if (d < 0 || d > 1.2) continue;
+                    // Доля рамки в пикселе — по кадру без затемнения: пиксель = доля · рамка + остальное · фон.
+                    var (pl, b, e) = (Rgb(plain(p)), Rgb(bg), Rgb(edge));
+                    var num = 0.0; var den = 0.0;
+                    for (var i = 0; i < 3; i++) { num += (pl[i] - b[i]) * (e[i] - b[i]); den += (e[i] - b[i]) * (e[i] - b[i]); }
+                    var share = den > 0 ? Math.Clamp(num / den, 0, 1) : 0;
+                    var ideal = Enumerable.Range(0, 3).Sum(i => share * e[i] + (1 - share) * Rgb(bgDim)[i]);
+                    var got = dimmed(p);
+                    worst = Math.Max(worst, (int)Math.Round(Math.Abs(got.R + got.G + got.B - ideal)));
+                }
+        return worst;
     }
 
     // Ореол: окно под окном мягко затемняет полосу вокруг его края — по месту и размеру окна, следом
     // за ним и только пока оно открыто; внутри окна и вдали от края окно под ним прежнее. Профиль
     // затемнения у края — как у box-shadow 0 0 36px 6px макета (гаусс с σ 18 от края, отодвинутого
-    // на 6). Окно из окна (шаблон Window:not(.main)) рисует ореол так же.
+    // на 6). Окно из окна (шаблон Window:not(.main)) рисует ореол так же. Пока окно открывается,
+    // двигается или закрывается, ореола у него нет (иначе он отстает от окна и у края видны дыры);
+    // окно постояло — ореол проявился. У остальных окон ореол при этом не мигает.
     private static void HaloAround(MainWindow window, Action<bool, string> check, bool frames, string output)
     {
         var halo = Find<WindowHalo>(window, "Halo");
         // В окнах без системы PointToScreen места окна не знает: начало окна — его Position.
         WindowHalo.ForcedOrigin = target => target.Position;
+        var settle = WindowHalo.Settle;
         try { HaloChecks(window, halo, check, frames, output); }
-        finally { WindowHalo.ForcedOrigin = null; }
+        finally { WindowHalo.ForcedOrigin = null; WindowHalo.Settle = settle; }
     }
 
     private static void HaloChecks(MainWindow window, WindowHalo halo, Action<bool, string> check, bool frames, string output)
@@ -747,18 +808,35 @@ internal static class TitleBarChecks
         // Окно поверх главного (как окно расширения, Show(owner)) — на заданном месте.
         var top = new Window { Title = "Окно поверх главного", Width = 760, Height = 520, Content = new Border() };
         top.Show(window);
-        Settle(top, 250);
-        top.Position = window.Position + new PixelPoint(300, 200);
-        Settle(top, 150);
-        Settle(window, 150);
+        Settle(top, 60);
+        check(WindowHalo.StrengthOf(top) == 0, $"окно открывается — ореола у него еще нет ({WindowHalo.StrengthOf(top):0.00})");
+        Quiet(top);
+        check(WindowHalo.StrengthOf(top) == 1, $"окно постояло — ореол проявился весь ({WindowHalo.StrengthOf(top):0.00})");
+        // Покой на время дольше: кадры, пока окно «двигается», снимаются не спеша.
+        var settle = WindowHalo.Settle;
+        WindowHalo.Settle = TimeSpan.FromSeconds(5);
+        var target = window.Position + new PixelPoint(300, 200);
+        top.Position = target;
+        Settle(top, 60);
+        check(WindowHalo.StrengthOf(top) == 0, $"окно сдвинули — пока оно двигается, ореола нет ({WindowHalo.StrengthOf(top):0.00})");
         var place = halo.PlaceOf(top);
         check(place is { } p0 && Math.Abs(p0.Left - 300) < 1 && Math.Abs(p0.Top - 200) < 1
               && Math.Abs(p0.Width - top.ClientSize.Width) < 1 && Math.Abs(p0.Height - top.ClientSize.Height) < 1,
               $"ореол — по месту и размеру окна поверх главного ({place}, окно {top.ClientSize}, {top.Position} от {window.Position})");
-        if (place is not { } rect) return;
-
         var light = ThemeResource(window, "ColorWindowHalo") is Color c1 ? c1 : default;
         var plainMain = WithoutHalo(window, halo);
+        if (place is { } atMove)
+        {
+            var moving = Pixels(window);
+            check(Math.Abs(Share(plainMain, moving, atMove, Side.Left, 2, light)) < 0.02 && WindowHalo.StrengthOf(top) == 0,
+                  $"на кадре, пока окно двигается, ореола нет — отстать от окна нечему ({Share(plainMain, moving, atMove, Side.Left, 2, light):0.00})");
+        }
+        // Обычный покой; окно «отпустили» на том же месте.
+        WindowHalo.Settle = settle;
+        top.Position = target + new PixelPoint(1, 0);
+        top.Position = target;
+        Quiet(window);
+        if (place is not { } rect) return;
         var litMain = Pixels(window);
         check(Math.Min(Share(plainMain, litMain, rect, Side.Left, 2, light), Share(plainMain, litMain, rect, Side.Top, 2, light)) > 0.45,
               $"у края окна главное окно затемнено, слева и сверху ({Share(plainMain, litMain, rect, Side.Left, 2, light):0.00}, "
@@ -772,9 +850,12 @@ internal static class TitleBarChecks
         // профиль как в макете.
         var child = new Window { Title = "Окно из окна", Width = 320, Height = 220, Content = new Border() };
         child.Show(top);
-        Settle(child, 250);
+        Settle(child, 60);
+        var aroundTop = Pixels(window);
+        check(WindowHalo.StrengthOf(top) == 1 && Math.Abs(Share(plainMain, aroundTop, rect, Side.Left, 2, light) - Share(plainMain, litMain, rect, Side.Left, 2, light)) < 0.02,
+              $"окно из окна открывается — ореол окна под ним не мигает ({WindowHalo.StrengthOf(top):0.00})");
         child.Position = top.Position + new PixelPoint(220, 160);
-        Settle(child, 150);
+        Quiet(child);
         var topHalo = top.GetVisualDescendants().OfType<WindowHalo>().First(layer => layer.Name == "PART_WindowHalo");
         var inner = topHalo.PlaceOf(child);
         check(inner is { } q && Math.Abs(q.Left - 220) < 1 && Math.Abs(q.Top - 160) < 1,
@@ -791,7 +872,7 @@ internal static class TitleBarChecks
         Save(window, "halo-main-light", frames, output);
 
         AppTheme.Set(true);
-        Settle(top, 250);
+        Quiet(top);
         Settle(window, 100);
         var dark = ThemeResource(window, "ColorWindowHalo") is Color c2 ? c2 : default;
         check(dark != light && dark.A > light.A && SameColor(topHalo.Color, dark) && SameColor(halo.Color, dark),
@@ -803,15 +884,19 @@ internal static class TitleBarChecks
         Save(top, "halo-dark", frames, output);
         Save(window, "halo-main-dark", frames, output);
         AppTheme.Set(false);
-        Settle(top, 250);
+        Quiet(top);
         Settle(window, 100);
         plainTop = WithoutHalo(top, topHalo);
 
-        // Окно сдвинули — ореол следом; закрыли — ореола нет.
+        // Окно сдвинули — ореол следом; закрыли — ореола нет. Главное окно сдвинули — ореол окон поверх
+        // него (его рисует главное) тоже ждет покоя.
         var positionEvents = 0;
         child.PositionChanged += (_, _) => positionEvents++;
         child.Position += new PixelPoint(60, 0);
-        Settle(child, 150);
+        Settle(child, 60);
+        check(WindowHalo.StrengthOf(child) == 0 && WindowHalo.StrengthOf(top) == 1,
+              $"сдвинули окно из окна — ореола нет только у него ({WindowHalo.StrengthOf(child):0.00}, {WindowHalo.StrengthOf(top):0.00})");
+        Quiet(child);
         var moved = topHalo.PlaceOf(child);
         check(moved is { } m && Math.Abs(m.Left - innerRect.Left - 60) < 1, $"окно сдвинули — ореол следом ({moved})");
         litTop = Pixels(top);
@@ -820,6 +905,12 @@ internal static class TitleBarChecks
         check(Diff(litTop(oldEdge), plainTop(oldEdge)) <= 3 && Diff(litTop(newEdge), plainTop(newEdge)) > 20,
               $"на кадре ореол у нового места окна, у прежнего края его нет ({Diff(litTop(oldEdge), plainTop(oldEdge))}, "
               + $"{Diff(litTop(newEdge), plainTop(newEdge))}, событий места {positionEvents})");
+        window.Position += new PixelPoint(1, 0);
+        Settle(window, 60);
+        check(WindowHalo.StrengthOf(top) == 0 && WindowHalo.StrengthOf(child) == 0,
+              $"сдвинули главное окно — ореол окон поверх него ждет покоя ({WindowHalo.StrengthOf(top):0.00}, {WindowHalo.StrengthOf(child):0.00})");
+        window.Position -= new PixelPoint(1, 0);
+        Quiet(window);
         child.Close();
         Settle(top, 150);
         var closed = Pixels(top);
@@ -831,6 +922,10 @@ internal static class TitleBarChecks
         var mainEdge = new Point(rect.Left - 2, rect.Center.Y);
         check(Diff(after(mainEdge), plainMain(mainEdge)) <= 3, "окно поверх главного закрыли — главное окно прежнее");
     }
+
+    // Подождать, пока ореол окон проявится целиком: покой и проявление, с запасом.
+    private static void Quiet(Window window) =>
+        Settle(window, (int)(WindowHalo.Settle + WindowHalo.FadeIn).TotalMilliseconds + 200);
 
     private enum Side { Left, Top }
 

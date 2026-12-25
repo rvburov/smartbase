@@ -94,8 +94,9 @@
                        TextTrimming="CharacterEllipsis" />
         </StackPanel>
 
-        <!-- По центру окна: поле поиска по данным. Пока в нем нет фокуса, справа подсказка клавиш. -->
-        <TextBox x:Name="SearchBox" Classes="titleSearch" Watermark="Поиск по данным">
+        <!-- По центру окна: поле поиска по данным. Пока в нем нет фокуса, справа подсказка клавиш.
+             Лежит над затемнением полосы (BarScrim). -->
+        <TextBox x:Name="SearchBox" Classes="titleSearch" Watermark="Поиск по данным" ZIndex="2">
             <TextBox.InnerLeftContent>
                 <Viewbox Width="14" Height="14" Margin="11,0,8,0" VerticalAlignment="Center" IsHitTestVisible="False">
                     <Canvas Width="24" Height="24">
@@ -154,5 +155,12 @@
             </Button>
             <Border x:Name="CaptionRule" Classes="barRule" IsVisible="False" />
         </StackPanel>
+        <!-- Затемнение полосы, пока открыт поиск (MainWindow.DataSearch.cs): над значком с названием,
+             темой, масштабом и местом кнопок окна, под полем поиска. Поле рисуется поверх него, и
+             его край сглаживается по уже затемненной полосе — у скругленных углов поля не
+             просвечивают светлые точки, как было при затемнении поверх поля с вырезом. Кнопки окна
+             лежат выше, в слое рамки окна. Щелчок по затемнению только закрывает поиск. Рабочую
+             область под полосой затемняет SearchScrim главного окна тем же цветом. -->
+        <Border x:Name="BarScrim" ZIndex="1" Background="{DynamicResource BrushOverlay}" IsVisible="False" />
     </comp:TitleBarLayout>
 </UserControl>

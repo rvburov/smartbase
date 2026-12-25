@@ -44,9 +44,6 @@ public partial class AppTitleBar : UserControl
     /// <summary>Поле поиска получило фокус или его нажали: под ним раскрывается список найденного.</summary>
     public event EventHandler? SearchRequested;
 
-    /// <summary>Поле поиска сдвинулось: вырез затемнения (<see cref="Uncovered"/>) — другой.</summary>
-    public event EventHandler? UncoveredChanged;
-
     public AppTitleBar()
     {
         InitializeComponent();
@@ -59,10 +56,6 @@ public partial class AppTitleBar : UserControl
         {
             if (SearchBox.IsFocused) SearchRequested?.Invoke(this, EventArgs.Empty);
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
-        SearchBox.PropertyChanged += (_, e) =>
-        {
-            if (e.Property == BoundsProperty) UncoveredChanged?.Invoke(this, EventArgs.Empty);
-        };
         ApplyChrome();
     }
 
@@ -95,23 +88,19 @@ public partial class AppTitleBar : UserControl
     }
 
     /// <summary>
-    /// Что на полосе остается ярким, пока открыт поиск и окно затемнено (MainWindow, SearchScrim):
-    /// только поле поиска со своим скруглением. Место кнопок окна затемнено вместе с полосой, а сами
-    /// кнопки лежат над затемнением — их рисует слой рамки окна (Windows) или система (светофор
-    /// macOS): они четкие и нажимаются. Прямоугольник — в координатах <paramref name="relativeTo"/>.
+    /// Полоса затемнена, пока открыт поиск по данным (MainWindow, вместе с SearchScrim): значок с
+    /// названием, тема, масштаб и место кнопок окна — под затемнением, поле поиска — над ним. Кнопки
+    /// окна лежат еще выше — их рисует слой рамки окна (Windows) или система (светофор macOS): они
+    /// четкие и нажимаются.
     /// </summary>
-    public IReadOnlyList<ScrimCutout> Uncovered(Visual relativeTo)
+    public bool Dimmed
     {
-        if (SearchBox.IsEffectivelyVisible && SearchBox.TransformToVisual(relativeTo) is { } field)
-            return [new(new Rect(SearchBox.Bounds.Size).TransformToAABB(field), SearchBox.CornerRadius.TopLeft)];
-        return [];
+        get => BarScrim.IsVisible;
+        set => BarScrim.IsVisible = value;
     }
 
-    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
-    {
-        base.OnPropertyChanged(change);
-        if (change.Property == BoundsProperty) UncoveredChanged?.Invoke(this, EventArgs.Empty);
-    }
+    /// <summary>Затемнение полосы: нажатие на него только закрывает поиск.</summary>
+    public Control Scrim => BarScrim;
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
@@ -144,7 +133,6 @@ public partial class AppTitleBar : UserControl
         EndPart.Margin = new Thickness(0, 0, EndInset + (_chrome == TitleBarChrome.Windows ? _captionButtonsWidth : 0), 0);
         // Черта после «+» отделяет масштаб от кнопок окна — они справа только в Windows.
         CaptionRule.IsVisible = _chrome == TitleBarChrome.Windows;
-        UncoveredChanged?.Invoke(this, EventArgs.Empty);
     }
 
     // Подписи и состояние кнопок: тема, масштаб, клавиши (их можно переназначить в настройках).
@@ -240,7 +228,7 @@ public partial class AppTitleBar : UserControl
 /// Раскладка полосы заголовка в три части: середина (поле поиска) всегда по центру окна, края
 /// одной ширины — по более широкому из них. Ширина середины — от <see cref="MinCenterWidth"/> до
 /// <see cref="MaxCenterWidth"/>; если окно так узко, что середина по центру не помещается, она
-/// встает в свободное место между краями.
+/// встает в свободное место между краями. Дальнейшие дети (затемнение полосы) — на всю полосу.
 /// </summary>
 public sealed class TitleBarLayout : Panel
 {
@@ -279,7 +267,9 @@ public sealed class TitleBarLayout : Panel
         var (_, centerW) = CenterSlot(width, startW, endW);
         center?.Measure(new Size(centerW, availableSize.Height));
         var height = Math.Max(Math.Max(start?.DesiredSize.Height ?? 0, end?.DesiredSize.Height ?? 0), center?.DesiredSize.Height ?? 0);
-        return new Size(width, double.IsInfinity(availableSize.Height) ? height : availableSize.Height);
+        var size = new Size(width, double.IsInfinity(availableSize.Height) ? height : availableSize.Height);
+        foreach (var layer in Children.Skip(3)) layer.Measure(size);
+        return size;
     }
 
     protected override Size ArrangeOverride(Size finalSize)
@@ -292,6 +282,7 @@ public sealed class TitleBarLayout : Panel
         start?.Arrange(new Rect(0, 0, Math.Max(0, Math.Min(startW, x)), h));
         center?.Arrange(new Rect(x, 0, centerW, h));
         end?.Arrange(new Rect(Math.Max(0, finalSize.Width - endW), 0, endW, h));
+        foreach (var layer in Children.Skip(3)) layer.Arrange(new Rect(finalSize));
         return finalSize;
     }
 

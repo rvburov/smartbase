@@ -22,17 +22,14 @@ public partial class MainWindow
         DataSearch.Sources     = () => GrantedDbs().Select(db => new DataSearchBase(db.DbId, db.Name, db.Constructor)).ToList();
         DataSearch.FocusBefore = () => _focusOutsideSearch;
         DataSearch.Revealed   += (_, hit) => RevealFound(hit);
-        DataSearch.Closed     += (_, _) => SearchScrim.IsVisible = false;
-        // Затемнение накрывает и полосу заголовка с местом кнопок окна; вырезано только поле поиска.
-        SearchScrim.Cutouts = AppBar.Uncovered;
-        AppBar.UncoveredChanged += (_, _) => SearchScrim.Refresh();
+        DataSearch.Closed     += (_, _) => Dim(false);
 
         // Нажатие мимо списка и поля закрывает поиск, а само нажатие идет туда, куда нажали;
         // нажатие на затемнение только закрывает поиск и возвращает фокус — под ним ничего не нажимается.
         AddHandler(PointerPressedEvent, (_, e) =>
         {
             if (!DataSearch.IsOpen || DataSearch.Holds(e.Source as Visual)) return;
-            if (ReferenceEquals(e.Source, SearchScrim))
+            if (ReferenceEquals(e.Source, SearchScrim) || ReferenceEquals(e.Source, AppBar.Scrim))
             {
                 DataSearch.Close(restoreFocus: true);
                 e.Handled = true;
@@ -54,8 +51,15 @@ public partial class MainWindow
     // затемняется вместе с полосой — кроме поля.
     private void OpenDataSearch()
     {
-        SearchScrim.IsVisible = true;
+        Dim(true);
         DataSearch.Open();
+    }
+
+    // Затемнение окна под поиском: рабочая область — свой слой окна, полоса — свой, под полем поиска.
+    private void Dim(bool on)
+    {
+        SearchScrim.IsVisible = on;
+        AppBar.Dimmed         = on;
     }
 
     // Найденное открывается там, где живет, и выделено так же, как щелчком по нему: группа и
