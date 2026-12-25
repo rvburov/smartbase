@@ -279,9 +279,16 @@ internal sealed class ViewText : Control
     public static readonly StyledProperty<IBrush?> ForegroundProperty = TextElement.ForegroundProperty.AddOwner<ViewText>();
     public static readonly StyledProperty<IBrush?> PillProperty = AvaloniaProperty.Register<ViewText, IBrush?>(nameof(Pill));
 
-    // Цвет задается при создании раскладки, поэтому он, как и текст, требует новой раскладки.
-    static ViewText() => AffectsMeasure<ViewText>(TextProperty, FontFamilyProperty, FontSizeProperty, FontWeightProperty,
-                                                  ForegroundProperty, PillProperty);
+    public static readonly StyledProperty<IBrush?> BackgroundProperty = Border.BackgroundProperty.AddOwner<ViewText>();
+    public IBrush? Background { get => GetValue(BackgroundProperty); set => SetValue(BackgroundProperty, value); }
+
+    // Цвет текста задается при создании раскладки. Фону нужна только перерисовка.
+    static ViewText()
+    {
+        AffectsMeasure<ViewText>(TextProperty, FontFamilyProperty, FontSizeProperty, FontWeightProperty,
+                                 ForegroundProperty, PillProperty);
+        AffectsRender<ViewText>(BackgroundProperty);
+    }
 
     // Плашка: поля 10 и 3, строка 16 — высота 22, как у свойства на карточке; скругление в половину высоты.
     private const double PillX = 10, PillY = 3, PillLine = 16;
@@ -319,6 +326,7 @@ internal sealed class ViewText : Control
 
     public override void Render(DrawingContext context)
     {
+        if (Background is { } fill) context.FillRectangle(fill, new Rect(Bounds.Size));
         if (_layout is null) return;
         if (Pill is not { } pill)
         {
@@ -414,7 +422,14 @@ internal sealed class ViewCell : Control
     public static readonly StyledProperty<IBrush?> ForegroundProperty = TextElement.ForegroundProperty.AddOwner<ViewCell>();
     public static readonly StyledProperty<IBrush?> PillProperty = ViewText.PillProperty.AddOwner<ViewCell>();
 
-    static ViewCell() => AffectsMeasure<ViewCell>(TextProperty, FontFamilyProperty, FontSizeProperty, ForegroundProperty, PillProperty);
+    public static readonly StyledProperty<IBrush?> BackgroundProperty = Border.BackgroundProperty.AddOwner<ViewCell>();
+    public IBrush? Background { get => GetValue(BackgroundProperty); set => SetValue(BackgroundProperty, value); }
+
+    static ViewCell()
+    {
+        AffectsMeasure<ViewCell>(TextProperty, FontFamilyProperty, FontSizeProperty, ForegroundProperty, PillProperty);
+        AffectsRender<ViewCell>(BackgroundProperty);
+    }
 
     public string? Text { get => GetValue(TextProperty); set => SetValue(TextProperty, value); }
     public IBrush? Foreground { get => GetValue(ForegroundProperty); set => SetValue(ForegroundProperty, value); }
@@ -484,6 +499,7 @@ internal sealed class ViewCell : Control
 
     public override void Render(DrawingContext context)
     {
+        if (Background is { } fill) context.FillRectangle(fill, new Rect(Bounds.Size));
         var height = Bounds.Height;
         double Y(double part) => Top ? 0 : Math.Max(0, (height - part) / 2);
         if (Icon is not null && _leadWidth > 0)

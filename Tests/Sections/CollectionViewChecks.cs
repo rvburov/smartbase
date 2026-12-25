@@ -424,17 +424,137 @@ internal static class CollectionViewChecks
             menu?.Close();
             list.ClearSelection();
 
-            // Цвет записи — тот же, что у строки таблицы.
             var colored = Id(rows[1]);
-            await repo.StructureWriteAsync(r => r.SetRowStyle(small, [colored], StyleAspect.Background, "#FFD6D6"));
-            list.Refresh();
-            var expected = (ColorTools.Fill("#FFD6D6") as ISolidColorBrush)!.Color;
-            Expect(await WaitAsync(() => !list.Probe.Busy && Items("viewRow").FirstOrDefault(b => Id(b) == colored)?.Background
-                is ISolidColorBrush { } bg && bg.Color == expected), "цвет строки из таблицы виден в списке");
-            await repo.StructureWriteAsync(r => r.SetRowStyle(small, [colored], StyleAspect.Background, null));
+            var hidden = Id(rows[4]);
+            var table = section.FindControl<TableView>("TableViewCtrl")!;
+            var grid = table.FindControl<SmartBase.Views.ConstructorDb.DrawnGrid.GridPanel>("RecordsGrid")!;
+            var expected = ((ISolidColorBrush)ColorTools.Fill("#FFD6D6")!).Color;
+            bool Painted(string kind) => Items(kind).FirstOrDefault(b => Id(b) == colored)?.Background
+                is ISolidColorBrush bg && bg.Color == expected;
+            bool Ready(string mode) => list.IsVisible && list.Mode == mode && list.Probe is { Busy: false, Loading: 0, Total: 200 };
+            async Task TableAsync()
+            {
+                var before = grid.Rows;
+                choose("table");
+                Expect(await WaitAsync(() => table.IsVisible && !ReferenceEquals(before, grid.Rows)
+                    && grid.Rows?.FindCachedByRecordId(colored) != null), "таблица прочитала записи");
+            }
+
+            // Держим очередь записи, пока следующий вид не прочитает старое значение.
+            // Повторно открывать коллекцию или звать Refresh из проверки нельзя.
+            var writer = (SemaphoreSlim)typeof(ConstructorRepository).GetField("_structureWriter",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(repo)!;
+            void Color(object view, string? hex) => view.GetType().GetMethod("ApplyRowStyle",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null,
+                [typeof(List<int>), typeof(StyleAspect), typeof(string)], null)!
+                .Invoke(view, [new List<int> { colored }, StyleAspect.Background, hex]);
+
+            Color(list, "#FFD6D6");
+            Expect(await WaitAsync(() => Painted("viewRow")), "цвет применен в списке");
+            await TableAsync();
+            Expect(grid.RowStyleOf(colored).Bg == "#FFD6D6", "цвет списка виден в таблице");
+            await writer.WaitAsync();
+            try
+            {
+                Color(table, null);
+                choose("list");
+                Expect(await WaitAsync(() => Ready("list")), "список открылся до завершения сохранения");
+            }
+            finally { writer.Release(); }
+            await table.StyleUpdate;
+            Expect(await WaitAsync(() => Ready("list") && !Painted("viewRow"), 2000),
+                "после снятия фона в таблице список сам убрал старую заливку");
+
+            choose("cards");
+            Expect(await WaitAsync(() => Ready("cards") && !Painted("viewCard")), "карточка без заливки");
+            await writer.WaitAsync();
+            try
+            {
+                Color(list, "#FFD6D6");
+                await TableAsync();
+            }
+            finally { writer.Release(); }
+            Expect(await WaitAsync(() => grid.RowStyleOf(colored).Bg == "#FFD6D6"
+                && grid.Rows?.FindCachedByRecordId(colored) is not null, 5000),
+                "после сохранения цвета карточки открытая таблица обновилась");
+
+            var page = new RecordPageView();
+            var panel = new Window { Width = 500, Height = 750, Content = page };
+            panel.Show();
+            try
+            {
+                section.AttachRecordPanel(page, id => id == colored);
+                section.FieldsChanged += (_, _) => page.ReloadFromDb();
+                section.RecordValueEdited += (_, id) => { if (id == colored) page.ReloadFromDb(); };
+                page.RecordChanged += (_, id) => section.RefreshRecordRow(id);
+                page.Show(repo, colored, small);
+                var title = page.FindControl<SmartBase.Controls.Components.NavbarPage>("HeaderBar")!.FindControl<TextBox>("TitleBox")!;
+                var row = grid.Rows!.FindCachedByRecordId(colored)!;
+                const string key = SmartBase.ViewModels.ConstructorDb.TableRowVm.TitleKey;
+                var original = row[key];
+                var statusKey = repo.GetFields(small).Single(f => f.FieldType == "status").Id!.Value.ToString();
+                var oldStatus = row[statusKey];
+                var status = oldStatus == "В работе" ? "Выполнено" : "В работе";
+                row[statusKey] = status;
+                Expect(await WaitAsync(() => page.DataContext is SmartBase.ViewModels.ConstructorDb.RecordPageViewModel vm
+                    && vm.Properties.Single(p => p.Field.FieldType == "status").Value == status),
+                    "значение свойства из таблицы появилось в открытой записи");
+                row[key] = "Из таблицы";
+                Expect(await WaitAsync(() => title.Text == "Из таблицы"), "название из таблицы появилось в открытой записи");
+                foreach (var (mode, kind) in new[] { ("cards", "viewCard"), ("list", "viewRow") })
+                {
+                    choose(mode);
+                    Expect(await WaitAsync(() => Ready(mode)), $"открыт вид {mode}");
+                    Expect(Items(kind).Any(b => Id(b) == colored
+                        && b.GetVisualDescendants().OfType<ViewCell>().Any(t => t.Text == status)),
+                        $"значение свойства из таблицы видно в {mode}");
+                    var text = "Из записи " + mode;
+                    title.Text = text;
+                    Expect(await WaitAsync(() => Ready(mode) && Items(kind).Any(b => Id(b) == colored
+                        && b.GetVisualDescendants().OfType<ViewText>().Any(t => t.Text == text))),
+                        $"изменение названия в записи видно в {mode}");
+                }
+                await TableAsync();
+                Expect(grid.Rows!.FindCachedByRecordId(colored)?[key] == "Из записи list", "таблица получила название из записи");
+                grid.Rows!.FindCachedByRecordId(colored)![statusKey] = oldStatus;
+                title.Text = original;
+                Color(table, null);
+                await table.StyleUpdate;
+                // Прямой вход в список: нет даже скрытой таблицы, у которой можно взять свойства.
+                AppSettings.SaveConstructorView("list");
+                section.OpenFrom(repo, small, "Прогрев");
+                Expect(await WaitAsync(() => section.CurrentCollectionId == small && Ready("list") && grid.Rows is null),
+                    "коллекция открыта сразу списком");
+                page.Show(repo, colored, small);
+                Expect(page.CanMoveTitleProvider!(false), "порядок свойств доступен панели без открытия таблицы");
+                var move = (EventHandler<bool>)typeof(RecordPageView).GetField(nameof(RecordPageView.TitleMoveRequested),
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(page)!;
+                move(page, false);
+                Expect(await WaitAsync(() => Ready("list") && page.CanMoveTitleProvider!(true)),
+                    "сдвиг свойства из панели обновил порядок в списке");
+                move(page, true);
+                Expect(await WaitAsync(() => Ready("list") && list.Columns.FirstOrDefault().Key == key),
+                    "название вернулось на первое место");
+                var change = (EventHandler<(StyleAspect, string?)>)typeof(RecordPageView)
+                    .GetField(nameof(RecordPageView.TitleColorRequested),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(page)!;
+                change(page, (StyleAspect.Background, "#FFD6D6"));
+                bool TitlePainted(string kind) => Items(kind).Any(b => Id(b) == colored &&
+                    b.GetVisualDescendants().OfType<ViewText>().Any(t => t.Background is ISolidColorBrush bg && bg.Color == expected));
+                Expect(await WaitAsync(() => Ready("list") && TitlePainted("viewRow")), "цвет свойства из панели в списке");
+                choose("cards");
+                Expect(await WaitAsync(() => Ready("cards") && TitlePainted("viewCard")), "цвет свойства из панели на карточке");
+                await TableAsync();
+                Expect(grid.ColumnStyleOf(key).Bg == "#FFD6D6", "цвет свойства из панели виден в таблице");
+                change(page, (StyleAspect.Background, null));
+                await table.StyleUpdate;
+                choose("list");
+                Expect(await WaitAsync(() => Ready("list") && !TitlePainted("viewRow")), "сброс цвета свойства виден в списке");
+                AppSettings.SaveConstructorView("table");
+            }
+            finally { panel.Close(); }
 
             // Скрытая окном «Отображение записей» запись не видна и в списке.
-            var hidden = Id(rows[4]);
             await repo.StructureWriteAsync(r => r.SaveRecordDisplay(small, [(hidden, false, 1)]));
             list.Refresh(null);
             Expect(await WaitAsync(() => list.Probe is { Busy: false, Total: 199 } && Items("viewRow").All(b => Id(b) != hidden)),

@@ -12,6 +12,16 @@ namespace SmartBase.Database.Repositories;
 // запрос списком особых id: «все, кроме особых, что не подошли» или «только особые, что подошли».
 public partial class ConstructorRepository
 {
+    // В списке и на карточке могут быть видны всего два свойства из тысячи.
+    // Загружаем цвета только этих ячеек и только для текущего окна записей.
+    internal Dictionary<(int Record, string Key), RowStyle> GetViewCellColors(int collection, int[] ids, string[] keys) =>
+        db.CellStyles.AsNoTracking()
+            .Where(c => c.CollectionId == collection && Enumerable.Contains(ids, c.RecordId)
+                     && Enumerable.Contains(keys, c.Key)
+                     && (c.Bg != null || c.Fg != null))
+            .Select(c => new { c.RecordId, c.Key, c.Bg, c.Fg })
+            .ToDictionary(c => (c.RecordId, c.Key), c => RowStyle.Clean(c.Bg, c.Fg));
+
     // Видимые цвета колонки у записей со своим оформлением: recordId → сведенный стиль. Плюс то, что
     // видят все остальные записи коллекции.
     private (Dictionary<int, RowStyle> Special, RowStyle Common) ColumnColorLevels(int collectionId, string columnKey)

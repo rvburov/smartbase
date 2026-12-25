@@ -2,11 +2,13 @@
 using Avalonia.Threading;
 using SmartBase.Controls.Components;
 using SmartBase.Controls.Dialogs;
+using SmartBase.Controls.DrawnGrid;
 using SmartBase.Controls.Widgets;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
 using SmartBase.Utils;
+using SmartBase.ViewModels.ConstructorDb;
 
 namespace SmartBase.Views.ConstructorDb;
 
@@ -101,13 +103,34 @@ public partial class ConstructorControllerView : UserControl
         // CRUD для записей — через контекстные меню в TableView/ListView.
         TableViewCtrl.RecordClicked             += (_, rid)  => OpenPage(rid);
         TableViewCtrl.CrossDbRecordRequested    += (_, t)    => CrossDbRecordPageRequested?.Invoke(this, t);
-        TableViewCtrl.RecordValueEdited         += (_, rid)  => { Touch(); RecordValueEdited?.Invoke(this, rid); };
+        TableViewCtrl.RecordValueEdited += (_, rid) =>
+        {
+            Touch();
+            if (RecordsShown) ListViewCtrl.RefreshValues();
+            RecordValueEdited?.Invoke(this, rid);
+        };
+        TableViewCtrl.ViewDataWritten += (source, collection) =>
+        {
+            if (!StillOn(source, collection)) return;
+            ++_viewRevision;
+            if (RecordsShown) ListViewCtrl.Refresh();
+        };
+        TableViewCtrl.ColumnOrderChanged += NotifyFieldsChanged;
+        TableViewCtrl.AutoFileRefreshRequested += RefreshAutoFileFromMenu;
+        ListViewCtrl.RecordsWritten += (source, collection) =>
+        {
+            if (!StillOn(source, collection)) return;
+            ++_viewRevision;
+            if (TableViewCtrl.IsVisible) TableViewCtrl.ReloadRows();
+        };
         TableViewCtrl.RecordCreateRequested     += (_, e)    => _ = CreateAndOpen(e.Open, e.AfterId);
         TableViewCtrl.RecordsDeleteRequested    += (_, ids)  => _ = DeleteRecordsWithConfirm(ids);
         TableViewCtrl.RecordDuplicateRequested  += (_, ids)  => _ = DuplicateRecords(ids);
         TableViewCtrl.RecordRelocateRequested   += (_, ids)  => _ = RelocateRecords(ids);
         TableViewCtrl.TableStructureChanged     += (_, _)    =>
         {
+            ++_viewRevision;
+            if (RecordsShown) ListViewCtrl.Refresh(null);
             NotifyFieldsChanged();
             CollectionsChanged?.Invoke(this, EventArgs.Empty);
         };
@@ -218,6 +241,7 @@ public partial class ConstructorControllerView : UserControl
         // Список и карточки сами читают первую страницу. Им не нужны ширины, высоты,
         // оформление таблицы и оценка числа строк. Проверка доступа и существования остается.
         var openingRecords = !reload && RecordsShown;
+        var revision = _viewRevision;
         DbCollection? header = null;
         CollectionOpenSnapshot? snapshot = null;
         var denied = false;
@@ -268,6 +292,11 @@ public partial class ConstructorControllerView : UserControl
             // Занятая база — не повод закрывать открытую коллекцию. Пропавшую закроет
             // отключение базы (DetachDatabase), отозванный доступ убирает строки сразу.
             if (!reload || denied) ClearView();
+            return;
+        }
+        if (revision != _viewRevision && reload)
+        {
+            Refresh();
             return;
         }
         SelectCollection(collectionId, snapshot, reload);
@@ -391,6 +420,7 @@ public partial class ConstructorControllerView : UserControl
         if (_currentCollectionId is null || _repository is null) return;
         Touch();
 
+        ++_viewRevision;
         // Число записей нижней панели больше не нужно (счетчика нет) — его пересчет
         // отсюда убран; индикатор диапазона вид обновит сам, когда разложит записи.
         if (TableViewCtrl.IsVisible)
@@ -419,13 +449,13 @@ public partial class ConstructorControllerView : UserControl
     // Точечное обновление ОДНОЙ строки после правки записи в правой панели (имя/описание/значения):
     // перечитываем только ее данные и заполняем строку на месте. Прежде правка дергала полный
     // Refresh (пересборка всей таблицы) — на больших коллекциях с множеством колонок это «вешало» UI.
-    // Число записей не меняется → счетчик и набор колонок не трогаем. В «Списке» — полный путь.
+    // Число записей не меняется. Список и карточки перечитывают значения видимого окна.
     public void RefreshRecordRow(int recordId)
     {
         if (_currentCollectionId is null || _repository is null) return;
         Touch();
         if (TableViewCtrl.IsVisible) TableViewCtrl.RefreshRecordRow(recordId);
-        else if (RecordsShown)       ListViewCtrl.Refresh();
+        else if (RecordsShown)       ListViewCtrl.RefreshValues();
     }
 
     private void ClearView()
@@ -468,6 +498,7 @@ public partial class ConstructorControllerView : UserControl
         var records = mode is CollectionViewLayout.List or CollectionViewLayout.Cards;
         var generation = ++_switchGeneration;
         var wasRecords = RecordsShown;
+        if (records && !wasRecords) TableViewCtrl.CommitCellEdit();
         var selection = wasRecords ? ListViewCtrl.SelectedRecordIds.ToList() : TableViewCtrl.SelectedRecordIds();
         var known = wasRecords ? ListViewCtrl.KnownCount : TableViewCtrl.VisibleRowRange().Total;
         TableViewCtrl.IsVisible = !records;
@@ -495,7 +526,18 @@ public partial class ConstructorControllerView : UserControl
 
         if (snapshot is null)
         {
-            try { snapshot = await source.ReadOpenSnapshotAsync(collection, deferCount: true); }
+            try
+            {
+                // Запись цвета или сдвиг могли завершиться между чтением снимка и его
+                // показом. Не подменяем обновленные строки более старым снимком.
+                long revision;
+                do
+                {
+                    revision = _viewRevision;
+                    snapshot = await source.ReadOpenSnapshotAsync(collection, deferCount: true);
+                }
+                while (revision != _viewRevision && generation == _switchGeneration && StillOn(source, collection));
+            }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 if (generation == _switchGeneration && StillOn(source, collection)) DbErrors.HandleRead(ex, source.DbPath);
@@ -512,6 +554,7 @@ public partial class ConstructorControllerView : UserControl
     }
 
     private int _switchGeneration;
+    private long _viewRevision;
 
     // ── Записи ────────────────────────────────────────────────────────────────
 
@@ -841,17 +884,102 @@ public partial class ConstructorControllerView : UserControl
     /// <summary>Панель записи открылась, закрылась или сменила запись — перерисовать отметку строки.</summary>
     public void RedrawOpenRecord() => TableViewCtrl.RecordsGrid.Surface.InvalidateVisual();
 
-    /// <summary>
-    /// Подключить панель записи к операциям над свойствами: контекстное меню ее карточек и
-    /// клавиша удаления ведут ровно туда же, куда меню заголовка колонки, — в эти же
-    /// обработчики. Иначе два места, где живут свойства, разошлись бы поведением.
-    ///
-    /// Порядок и цвет свойств выполняет ТАБЛИЦА (там column_meta, кеши стилей и точечная
-    /// перестройка грида), поэтому панель их не делает сама, а просит через контроллер.
-    /// Панель живет в MainWindow — отсюда явное подключение, а не подписка в разметке.
-    /// </summary>
+    // «Обновить привязку» файла: пересканировать папку, пересобрать значения и перечитать строки.
+    // Окно прогресса — только если долго (маленькая коллекция обновляется без мелькания).
+    private async void RefreshAutoFileFromMenu(int fieldId)
+    {
+        if (_repository is not { } source || _currentCollectionId is not int collection) return;
+        var win = VisualRoot as Window;
+        bool Current() => StillOn(source, collection);
+        using var cts = new CancellationTokenSource();
+        ProgressDialog? dlg = null;
+        var progress = new Progress<double>(f =>
+        {
+            if (double.IsNaN(f)) dlg?.SetSaving("Индексирование каталога…");
+            else dlg?.SetProgress(f, "Поиск файлов…");
+        });
+        ConstructorRepository.FileAutoResolveResult result;
+        try
+        {
+            var bg = source.ResolveAutoFileFieldAsync(fieldId, progress, cts.Token);
+            if (win is not null && await Task.WhenAny(bg, Task.Delay(400)) != bg && Current())
+            {
+                dlg = new ProgressDialog { Title = "Привязка файлов" };
+                dlg.SetSaving("Индексирование каталога…");
+                // Драйвер может задержать возврат. После отмены освобождаем окно,
+                // а фактический исход записи по-прежнему получаем от фоновой задачи.
+                dlg.EnableCancel(() => { cts.Cancel(); dlg?.Done(); });
+                var closed = dlg.ShowDialog(win);
+                try { result = await bg; }
+                finally
+                {
+                    if (!closed.IsCompleted) dlg.Done();
+                    dlg = null;
+                    await closed;
+                }
+            }
+            else result = await bg;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (Current() && !DbErrors.Handle(ex, source.DbPath)) AppNotifications.Error("Не удалось обновить привязку файлов.");
+            return;
+        }
+        if (result == ConstructorRepository.FileAutoResolveResult.Ok) FileProbe.ForgetAll();
+        if (!Current()) return;
+        RefreshRows();
+        NotifyFieldsChanged();
+        var message = ConstructorRepository.FileAutoFailureMessage(result);
+        if (message.Length > 0 && win is not null)
+            await ConfirmDialog.Info(message).ShowDialog(win);
+    }
+
+    private IReadOnlyList<(string Key, string Name)> CurrentColumns() =>
+        RecordsShown ? ListViewCtrl.Columns : TableViewCtrl.MovableColumnsInOrder();
+
+    // Страница записи может открыться до первого показа таблицы. Команды свойств
+    // работают с данными текущей коллекции независимо от выбранного вида.
     public void AttachRecordPanel(RecordPageView panel, Func<int, bool> isOpen)
     {
+        bool Current() => panel.Shown is { } shown && StillOn(shown.Repo, shown.CollectionId);
+
+        bool CanMove(string key, bool up)
+        {
+            if (!Current()) return false;
+            if (!RecordsShown) return TableViewCtrl.CanMoveColumn(key, up);
+            var columns = ListViewCtrl.Columns;
+            for (var i = 0; i < columns.Count; i++)
+                if (columns[i].Key == key) return up ? i > 0 : i + 1 < columns.Count;
+            return false;
+        }
+
+        async void Move(string key, bool up)
+        {
+            if (!CanMove(key, up) || panel.Shown is not { } shown) return;
+            if (!RecordsShown)
+            {
+                await TableViewCtrl.MoveColumn(key, up);
+                return;
+            }
+            var keys = CurrentColumns().Select(c => c.Key).ToList();
+            try { await shown.Repo.StructureWriteAsync(r => r.MoveColumn(shown.CollectionId, key, up, keys)); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(shown.Repo, ex); return; }
+            if (await RefreshColumnsAsync(shown.Repo, shown.CollectionId)) NotifyFieldsChanged();
+        }
+
+        async void Color(IReadOnlyList<string> keys, StyleAspect aspect, string? hex)
+        {
+            if (!Current() || panel.Shown is not { } shown) return;
+            if (!RecordsShown)
+            {
+                TableViewCtrl.ApplyColumnColor(keys, aspect, hex);
+                return;
+            }
+            try { await shown.Repo.StructureWriteAsync(r => r.SetColumnStyle(shown.CollectionId, keys, aspect, hex)); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(shown.Repo, ex); return; }
+            await RefreshColumnsAsync(shown.Repo, shown.CollectionId);
+        }
+
         TableViewCtrl.RecordsGrid.Surface.IsRecordOpen = isOpen;
         panel.PropertyEditRequested        += (_, fid)  => _ = OpenPropertyDialog(fid);
         panel.PropertyDuplicateRequested   += (_, fids) => _ = DuplicateProperties(fids);
@@ -859,32 +987,22 @@ public partial class ConstructorControllerView : UserControl
         panel.PropertyCreateAfterRequested += (_, key)  => _ = CreatePropertyAfter(key);
         panel.PropertyDisplayRequested     += (_, _)    => _ = OpenDisplayDialog();
 
-        panel.PropertyMoveRequested += async (_, m) =>
-        {
-            if (!await TableViewCtrl.MoveProperty(m.FieldId, m.Up)) return;
-            NotifyFieldsChanged();   // панель перечитает свойства в новом порядке
-        };
-        panel.PropertyColorRequested += (_, c) =>
-            TableViewCtrl.ApplyPropertyStyle(c.FieldIds, c.Aspect, c.Hex);
+        panel.PropertyMoveRequested += (_, m) => Move(m.FieldId.ToString(), m.Up);
+        panel.PropertyColorRequested += (_, c) => Color(c.FieldIds.Select(id => id.ToString()).ToList(), c.Aspect, c.Hex);
         panel.PropertyAutoFileRefreshRequested += (_, fid) =>
         {
-            TableViewCtrl.RefreshAutoFileProperty(fid);
-            NotifyFieldsChanged();   // панель перечитает значения, пересобранные по папке
+            if (Current()) RefreshAutoFileFromMenu(fid);
         };
 
-        panel.PropertyStyleProvider   = fid       => TableViewCtrl.PropertyStyle(fid);
-        panel.CanMovePropertyProvider = (fid, up) => TableViewCtrl.CanMoveProperty(fid, up);
-
-        // Карточка «Название» — как заголовок его колонки в таблице.
-        panel.TitleRenameRequested += (_, _) => _ = RenameSystemField(ViewModels.ConstructorDb.TableRowVm.TitleKey);
-        panel.TitleMoveRequested   += async (_, up) =>
-        {
-            if (!await TableViewCtrl.MoveTitle(up)) return;
-            NotifyFieldsChanged();   // панель перечитает свойства в новом порядке
-        };
-        panel.TitleColorRequested  += (_, c) => TableViewCtrl.ApplyTitleStyle(c.Aspect, c.Hex);
-        panel.TitleStyleProvider   = ()  => TableViewCtrl.TitleStyle();
-        panel.CanMoveTitleProvider = up => TableViewCtrl.CanMoveTitle(up);
+        RowStyle Style(string key) => !Current() ? default :
+            RecordsShown ? ListViewCtrl.ColumnStyle(key) : TableViewCtrl.ColumnStyleOf(key);
+        panel.PropertyStyleProvider = fid => Style(fid.ToString());
+        panel.CanMovePropertyProvider = (fid, up) => CanMove(fid.ToString(), up);
+        panel.TitleRenameRequested += (_, _) => _ = RenameSystemField(TableRowVm.TitleKey);
+        panel.TitleMoveRequested += (_, up) => Move(TableRowVm.TitleKey, up);
+        panel.TitleColorRequested += (_, c) => Color([TableRowVm.TitleKey], c.Aspect, c.Hex);
+        panel.TitleStyleProvider = () => Style(TableRowVm.TitleKey);
+        panel.CanMoveTitleProvider = up => CanMove(TableRowVm.TitleKey, up);
     }
 
     /// <summary>
@@ -911,8 +1029,9 @@ public partial class ConstructorControllerView : UserControl
     private Task<bool> RefreshColumnsAsync(ConstructorRepository source, int collection)
     {
         if (!StillOn(source, collection)) return Task.FromResult(false);
+        ++_viewRevision;
         if (TableViewCtrl.IsVisible) return TableViewCtrl.ReloadWrittenColumnsAsync(source, collection);
-        ListViewCtrl.Load(source, collection, mode: ListViewCtrl.Mode);
+        ListViewCtrl.Refresh();
         return Task.FromResult(true);
     }
 
@@ -935,7 +1054,7 @@ public partial class ConstructorControllerView : UserControl
     }
 
     // Окно «Отображение» — менеджер видимости/уровней колонок. Список свойств берем
-    // из таблицы (полный, включая скрытые). По «Сохранить» — обновляем таблицу.
+    // из текущего вида, включая скрытые. Новый порядок виден и в панели записи.
     private async Task OpenDisplayDialog()
     {
         if (_currentCollectionId is null || _repository is null) return;
@@ -948,10 +1067,9 @@ public partial class ConstructorControllerView : UserControl
         {
             var saved = await source.StructureReadAsync(r => r.GetColumnDisplay(collection));
             if (generation != _openGeneration || !StillOn(source, collection) || VisualRoot != win) return;
-            var dlg = new DisplayDialog(source, collection, TableViewCtrl.MovableColumnsInOrder(), saved);
+            var dlg = new DisplayDialog(source, collection, CurrentColumns(), saved);
             if (await dlg.ShowDialog<bool?>(win) != true || !StillOn(source, collection)) return;
-            Touch();
-            await RefreshColumnsAsync(source, collection);
+            if (await RefreshColumnsAsync(source, collection)) NotifyFieldsChanged();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { DbErrors.HandleAction(ex, source.DbPath, reading: true); }
     }
@@ -997,7 +1115,7 @@ public partial class ConstructorControllerView : UserControl
         var collection = _currentCollectionId.Value;
         var generation = _openGeneration;
         bool Current() => generation == _openGeneration && ReferenceEquals(source, _repository) && _currentCollectionId == collection;
-        var orderBefore = TableViewCtrl.MovableKeysInOrder();
+        var orderBefore = CurrentColumns().Select(c => c.Key).ToList();
         var dlg = await PropertyEditorDialog.PrepareAsync(source, collection, null);
         if (dlg is null || !Current() || !ReferenceEquals(win, VisualRoot)) return;
         if (await dlg.ShowDialog<bool?>(win) != true || !Current()) return;
@@ -1032,7 +1150,7 @@ public partial class ConstructorControllerView : UserControl
         var source = _repository;
         var collection = _currentCollectionId.Value;
         var generation = _openGeneration;
-        var current = TableViewCtrl.GetSystemHeader(key);
+        var current = CurrentColumns().FirstOrDefault(c => c.Key == key).Name ?? TableViewCtrl.GetSystemDefaultName(key);
         var dlg     = new PropertyEditorDialog(current);
         var ok      = await dlg.ShowDialog<bool?>(win);
         if (ok != true || dlg.ResultName is null) return;   // отмена
@@ -1095,7 +1213,7 @@ public partial class ConstructorControllerView : UserControl
 
         // Порядок колонок ДО дублирования — чтобы каждую копию поставить сразу справа от ее
         // исходника (как одиночный дубль), даже если задан column_order.
-        var orderBefore = TableViewCtrl.MovableKeysInOrder();
+        var orderBefore = CurrentColumns().Select(c => c.Key).ToList();
 
         var copies = new List<(int Src, int Copy)>();   // исходник → созданная копия
         var many   = ids.Count > 1;
@@ -1142,8 +1260,11 @@ public partial class ConstructorControllerView : UserControl
         // показывали бы ПУСТО. (У удаления/сдвига данные строк не меняются — там хватает ReloadColumns.)
         var keepV = TableViewCtrl.CurrentVerticalOffset();
         if (!await RefreshColumnsAsync(source, collection) || !Current()) return;
-        TableViewCtrl.ReloadRows();
-        TableViewCtrl.RestoreVerticalOffset(keepV);
+        if (TableViewCtrl.IsVisible)
+        {
+            TableViewCtrl.ReloadRows();
+            TableViewCtrl.RestoreVerticalOffset(keepV);
+        }
         NotifyFieldsChanged();
         // CollectionsChanged не нужен: копии не источники календаря, список коллекций не меняется.
     }

@@ -49,6 +49,11 @@ public partial class TableView : UserControl
     // Значение записи изменено прямо в таблице (правка ячейки: имя/описание/поле). Аргумент —
     // RecordId. MainWindow обновляет открытую панель «Страница записи», если это та же запись.
     public event EventHandler<int>? RecordValueEdited;
+
+    // Запись могла завершиться уже после переключения на список или карточки.
+    internal event Action<ConstructorRepository, int>? ViewDataWritten;
+    internal event Action? ColumnOrderChanged;
+    internal event Action<int>? AutoFileRefreshRequested;
     // Удаление записей из таблицы (одной или мультивыделения: Shift/Ctrl-клик → меню
     // «Удалить» или клавиша Delete) — всегда пакетно, с подтверждением; для одной записи
     // список из одного id (как удаление свойств).
@@ -673,6 +678,8 @@ public partial class TableView : UserControl
         if (_repository is null) return;
         ForgetCellEditing();   // список строк сменится — набранное пишем, пока строки живы
         RecordsGrid.ReloadRows();
+        // Массовая вставка или отмена могла закончиться после ухода из таблицы.
+        if (!IsVisible) ViewDataWritten?.Invoke(_repository, _collectionId);
     }
 
     /// <summary>Структурное обновление строк (создание, удаление, дубль записей) без пересоздания
@@ -925,47 +932,13 @@ public partial class TableView : UserControl
             .Select(d => (d.Key, d.Header))
             .ToList();
 
-    // ── Операции над свойствами для панели записи ──────────────────────────────
-    //
-    // Панель записи показывает те же свойства карточками и дает над ними то же контекстное
-    // меню, что заголовок колонки. Порядок, цвет и видимость колонок живут ЗДЕСЬ (column_meta
-    // + кеши + пересборка колонок), поэтому панель не делает их сама, а просит через
-    // контроллер — иначе состояние таблицы и БД разъедутся. См. docs/developer/features/constructor/record-page.md.
-
-    /// <summary>Порядок свойства: «вверх» в панели = «влево» в таблице (список тот же).</summary>
-    public Task<bool> MoveProperty(int fieldId, bool up) => MoveColumn(fieldId.ToString(), left: up);
-
-    /// <summary>Есть ли куда двигать — пункт меню в панели неприменимого направления не показывает.</summary>
-    public bool CanMoveProperty(int fieldId, bool up) => CanMoveColumn(fieldId.ToString(), left: up);
-
-    /// <summary>Текущий цвет свойства — панели он нужен, чтобы отметить его в меню «Изменить цвет».</summary>
-    public RowStyle PropertyStyle(int fieldId) => ColumnStyleOf(fieldId.ToString());
-
-    /// <summary>Применить цвет к свойствам (тот же путь, что из меню заголовка колонки).</summary>
-    public void ApplyPropertyStyle(IReadOnlyList<int> fieldIds, StyleAspect aspect, string? hex) =>
-        ApplyColumnStyle([.. fieldIds.Select(id => id.ToString())], aspect, hex);
-
-    // Те же операции для системной колонки «Название» — у нее нет id поля, только ключ.
-
-    /// <summary>Сдвинуть колонку «Название» (из панели записи: вверх = влево).</summary>
-    public Task<bool> MoveTitle(bool up) => MoveColumn(TableRowVm.TitleKey, left: up);
-
-    /// <summary>Есть ли куда двигать колонку «Название».</summary>
-    public bool CanMoveTitle(bool up) => CanMoveColumn(TableRowVm.TitleKey, left: up);
-
-    /// <summary>Текущий цвет колонки «Название».</summary>
-    public RowStyle TitleStyle() => ColumnStyleOf(TableRowVm.TitleKey);
-
-    /// <summary>Применить цвет к колонке «Название».</summary>
-    public void ApplyTitleStyle(StyleAspect aspect, string? hex) =>
-        ApplyColumnStyle([TableRowVm.TitleKey], aspect, hex);
-
-    /// <summary>«Обновить привязку» файла из панели — пересканировать папку и перечитать строки.</summary>
-    public void RefreshAutoFileProperty(int fieldId) => RefreshAutoFileFromMenu(fieldId);
+    // Оформление свойств из панели записи идет тем же путем, что и из меню заголовка.
+    internal void ApplyColumnColor(IReadOnlyList<string> keys, StyleAspect aspect, string? hex) =>
+        ApplyColumnStyle([.. keys], aspect, hex);
 
     // Перемещение колонки влево/вправо: порядок пишется в БД, дальше — новая раскладка: строки и
     // прокрутка на месте, ширины — по ключам, выделение ячеек и колонок едет за своими ключами.
-    private async Task<bool> MoveColumn(string key, bool left)
+    internal async Task<bool> MoveColumn(string key, bool left)
     {
         if (_repository is not { } source || _movingColumn) return false;
         var collection = _collectionId;
@@ -974,7 +947,10 @@ public partial class TableView : UserControl
         try
         {
             await source.StructureWriteAsync(r => r.MoveColumn(collection, key, left, keys));
-            return await ReloadWrittenColumnsAsync(source, collection);
+            ViewDataWritten?.Invoke(source, collection);
+            if (!await ReloadWrittenColumnsAsync(source, collection)) return false;
+            ColumnOrderChanged?.Invoke();
+            return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -987,7 +963,7 @@ public partial class TableView : UserControl
     // Можно ли двигать колонку влево/вправо (не крайняя ли она среди движимых).
     // Позицию ищем прямо в _colDefs, без MovableKeysInOrder(): тот строил и возвращал НОВЫЙ
     // список ключей на каждый вызов, а зовут метод по два раза на каждый пункт сдвига.
-    private bool CanMoveColumn(string key, bool left)
+    internal bool CanMoveColumn(string key, bool left)
     {
         static bool Movable(TableColumnDef d) =>
             d.Key != TableColumnDef.NumKey && d.Key != TableColumnDef.AddPropKey;
@@ -1014,6 +990,7 @@ public partial class TableView : UserControl
             DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
+        ViewDataWritten?.Invoke(source, collection);
         if (!ReferenceEquals(source, _repository) || collection != _collectionId || !ReferenceEquals(rows, RowsSource)) return;
         // Выделение записей — по id, за сдвинутой записью следует само; строки перечитываются на месте
         // (в строке редактора оказалась бы другая запись — правку записываем до этого).
@@ -1131,7 +1108,7 @@ public partial class TableView : UserControl
 
     // Оформление строк и колонок живет в сетке: она читает его на кадре и перечитывает при перезагрузке.
     private RowStyle RowStyleOf(int recordId) => RecordsGrid.RowStyleOf(recordId);
-    private RowStyle ColumnStyleOf(string key) => RecordsGrid.ColumnStyleOf(key);
+    internal RowStyle ColumnStyleOf(string key) => RecordsGrid.ColumnStyleOf(key);
 
     // ── Редакторы ячеек ───────────────────────────────────────────────────────
 
@@ -1617,9 +1594,9 @@ public partial class TableView : UserControl
     //
     // Подменю с общей палитрой (ColorMenu): «Фон строки» и «Цвет текста строки». Цвет ячейки
     // живет в меню самой ячейки (AddCellColorItems): меню строки открывается только со столбца
-    // «№», и ячейки-адресата у него нет. Все это оформление ЭТОЙ таблицы: за ее пределами цвет
-    // не виден (сквозной цвет записи был и убран — см. RowStyle.Resolve). Пункты применяются ко
-    // ВСЕМУ мультивыделению строк — как удаление и дубль. Состав пересчитывается при открытии:
+    // «№», и ячейки-адресата у него нет. Фон и цвет текста строки общие для трех
+    // видов коллекции. Пункты применяются ко всем выделенным строкам, как удаление и дубль.
+    // Состав пересчитывается при открытии:
     // цвета строки к моменту клика могли измениться, а «текущий» цвет в палитре должен быть
     // отмечен верно.
     private void AddColorItems(ContextMenu menu, Func<TableRowVm?> row)
@@ -1681,6 +1658,7 @@ public partial class TableView : UserControl
             DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
+        ViewDataWritten?.Invoke(source, collection);
         if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
 
         // Сетка держит оформление сама и применяет его при рисовании. Ячейки строк потеряли этот
@@ -1714,6 +1692,7 @@ public partial class TableView : UserControl
             DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
+        ViewDataWritten?.Invoke(source, collection);
         if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
 
         foreach (var (recordId, key) in targets)
@@ -1755,6 +1734,7 @@ public partial class TableView : UserControl
             DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
+        ViewDataWritten?.Invoke(source, collection);
         if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
 
         RecordsGrid.ApplyColumnStyle(targets, values, at);   // применяется при рисовании
@@ -2014,7 +1994,7 @@ public partial class TableView : UserControl
         if (fileAuto)
         {
             var miRefresh = new MenuItem { Header = "Обновить привязку" };
-            Guarded(miRefresh, PermAction.EditRecord, () => RefreshAutoFileFromMenu(fieldId));
+            Guarded(miRefresh, PermAction.EditRecord, () => AutoFileRefreshRequested?.Invoke(fieldId));
             menu.Items.Add(miRefresh);
         }
 
@@ -2064,56 +2044,6 @@ public partial class TableView : UserControl
         _selectedColumnKeys.Contains(key) && _selectedColumnKeys.Count > 1
             ? [.. _selectedColumnKeys]
             : [key];
-
-    // «Обновить привязку» файла: пересканировать папку, пересобрать значения и перечитать строки.
-    // Окно прогресса — только если долго (маленькая коллекция обновляется без мелькания).
-    private async void RefreshAutoFileFromMenu(int fieldId)
-    {
-        if (_repository is not { } source) return;
-        var collection = _collectionId;
-        var win = VisualRoot as Window;
-        bool Current() => ReferenceEquals(source, _repository) && collection == _collectionId;
-        using var cts = new CancellationTokenSource();
-        ProgressDialog? dlg = null;
-        var progress = new Progress<double>(f =>
-        {
-            if (double.IsNaN(f)) dlg?.SetSaving("Индексирование каталога…");
-            else dlg?.SetProgress(f, "Поиск файлов…");
-        });
-        ConstructorRepository.FileAutoResolveResult result;
-        try
-        {
-            var bg = source.ResolveAutoFileFieldAsync(fieldId, progress, cts.Token);
-            if (win is not null && await Task.WhenAny(bg, Task.Delay(400)) != bg && Current())
-            {
-                dlg = new ProgressDialog { Title = "Привязка файлов" };
-                dlg.SetSaving("Индексирование каталога…");
-                // Драйвер может задержать возврат. После отмены освобождаем окно,
-                // а фактический исход записи по-прежнему получаем от фоновой задачи.
-                dlg.EnableCancel(() => { cts.Cancel(); dlg?.Done(); });
-                var closed = dlg.ShowDialog(win);
-                try { result = await bg; }
-                finally
-                {
-                    if (!closed.IsCompleted) dlg.Done();
-                    dlg = null;
-                    await closed;
-                }
-            }
-            else result = await bg;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            if (Current() && !DbErrors.Handle(ex, source.DbPath)) AppNotifications.Error("Не удалось обновить привязку файлов.");
-            return;
-        }
-        if (result == ConstructorRepository.FileAutoResolveResult.Ok) FileProbe.ForgetAll();
-        if (!Current()) return;
-        ReloadRows();
-        var message = ConstructorRepository.FileAutoFailureMessage(result);
-        if (message.Length > 0 && win is not null)
-            await ConfirmDialog.Info(message).ShowDialog(win);
-    }
 
     // Удаление из контекстного меню «Удалить». Если поле входит в текущее выделение
     // (несколько колонок) — удаляем весь выделенный набор; иначе только это поле.

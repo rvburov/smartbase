@@ -88,6 +88,13 @@ public partial class ConstructorListView : UserControl
     /// <summary>Показанный вид: <see cref="CollectionViewLayout.List"/> или <see cref="CollectionViewLayout.Cards"/>.</summary>
     public string Mode => _mode;
 
+    internal event Action<ConstructorRepository, int>? RecordsWritten;
+
+    // При открытии сразу списком таблица еще не строилась. Панели записи нужны все
+    // свойства коллекции в порядке таблицы, включая не выбранные для показа в списке.
+    internal IReadOnlyList<(string Key, string Name)> Columns => _structure?.Columns ?? [];
+    internal RowStyle ColumnStyle(string key) => _structure?.ColumnStyles.GetValueOrDefault(key) ?? default;
+
     /// <summary>Вид прочитал коллекцию: окно выбора свойств можно открыть.</summary>
     public bool HasProperties => _structure is not null && _repository is not null;
 
@@ -165,6 +172,15 @@ public partial class ConstructorListView : UserControl
         if (select is not null) Select(select);
         var start = Math.Max(0, FirstVisibleLine - BufferLines) * PerLine;
         _ = ReadWindowAsync(start, WindowLines * PerLine, fresh: true, inPlace: true, total: total, reveal: reveal);
+    }
+
+    // При вводе в панели записи имена, порядок свойств и число записей прежние.
+    // Повторно читаем значения окна, сохраняя в том числе еще не записанный выбор свойств.
+    internal void RefreshValues()
+    {
+        if (_structure is null || !_counted) { Refresh(); return; }
+        var start = Math.Max(0, FirstVisibleLine - BufferLines) * PerLine;
+        _ = ReadWindowAsync(start, WindowLines * PerLine);
     }
 
     /// <summary>
@@ -430,7 +446,7 @@ public partial class ConstructorListView : UserControl
                 // Цвета нужны только для прочитанного окна, даже при миллионах оформленных строк.
                 var ids = rows.Select(r => r.Id!.Value).ToArray();
                 known = known with { Styles = reader.GetRowStyles(collection, ids) };
-                return (Structure: known, Plan: plan, Rows: rows, Prepared: PreparedRow.Read(reader, rows, ids, plan));
+                return (Structure: known, Plan: plan, Rows: rows, Prepared: PreparedRow.Read(reader, collection, rows, ids, plan, known));
             }, token);
             if (!Current()) return;
             if (fresh) _cursors.Clear();
@@ -737,11 +753,11 @@ public partial class ConstructorListView : UserControl
             var open = Id > 0 && owner.IsOpen(Id);
             Root.Classes.Set("selected", selected);
             Root.Classes.Set("current", open);
-            var style = Id > 0 ? owner.StyleOf(Id) : default;
+            var background = _row?.Background;
             // У выделенной записи заливку дает выделение, как у строки таблицы.
-            if (style.Bg is not null && !selected && !open && ColorTools.Fill(style.Bg) is { } fill) Root.Background = fill;
+            if (!selected && !open && ColorTools.Fill(background) is { } fill) Root.Background = fill;
             else Root.ClearValue(ViewRecordBox.BackgroundProperty);
-            Paint(style.Fg is not null ? ColorTools.Text(style.Fg) : null);
+            Paint(_row, !selected && !open);
         }
 
         public void Hide()
@@ -756,8 +772,29 @@ public partial class ConstructorListView : UserControl
 
         protected abstract void Fill(PreparedRow row, int index);
         protected abstract void FillLoading(int index);
-        // Цвет текста записи; null — обычный.
-        protected abstract void Paint(IBrush? text);
+        protected abstract void Paint(PreparedRow? row, bool showBackground);
+
+        protected static void PaintValues(PreparedRow? row, bool showBackground, ViewText title,
+                                          CellView[] cells, string titleBrush, ViewText? description = null)
+        {
+            // Общая заливка уже нарисована рамкой. При разных цветах красим каждое
+            // показанное значение отдельно, без наложения полупрозрачных заливок.
+            var separate = showBackground && row?.Background is null;
+            title.Background = separate ? ColorTools.Fill(row?.TitleStyle.Bg) : null;
+            title.Foreground = row is null ? AppTheme.Brush("BrushSecondaryText")
+                : ColorTools.Text(row.TitleStyle.Fg) ?? AppTheme.Brush(titleBrush);
+            if (description is not null)
+            {
+                description.Background = separate ? ColorTools.Fill(row?.DescriptionStyle.Bg) : null;
+                description.Foreground = ColorTools.Text(row?.DescriptionStyle.Fg) ?? AppTheme.Brush("BrushSecondaryText");
+            }
+            for (var i = 0; i < cells.Length; i++)
+            {
+                var style = row?.Styles[i] ?? default;
+                cells[i].Root.Background = separate ? ColorTools.Fill(style.Bg) : null;
+                cells[i].Paint(ColorTools.Text(style.Fg));
+            }
+        }
     }
 
     private sealed class RowView : RecordView
@@ -766,7 +803,6 @@ public partial class ConstructorListView : UserControl
         private readonly ViewText? _description;
         private CellView[] _cells;
         private readonly bool _stripes;
-        private bool _loading;
 
         public RowView(ConstructorListView owner, ViewPlan plan, IReadOnlyList<ViewLook> looks)
         {
@@ -797,7 +833,6 @@ public partial class ConstructorListView : UserControl
 
         protected override void Fill(PreparedRow row, int index)
         {
-            _loading = false;
             Root.Classes.Set("stripe", index % 2 == 1 && _stripes);
             _title.Text = row.Title;
             if (_description is not null) _description.Text = row.Description;
@@ -806,18 +841,14 @@ public partial class ConstructorListView : UserControl
 
         protected override void FillLoading(int index)
         {
-            _loading = true;
             Root.Classes.Set("stripe", index % 2 == 1 && _stripes);
             _title.Text = LoadingText;
             if (_description is not null) _description.Text = "";
             foreach (var cell in _cells) cell.Show("", "", null);
         }
 
-        protected override void Paint(IBrush? text)
-        {
-            _title.Foreground = _loading ? AppTheme.Brush("BrushSecondaryText") : text ?? AppTheme.Brush("BrushPrimaryText");
-            foreach (var cell in _cells) cell.Paint(text);
-        }
+        protected override void Paint(PreparedRow? row, bool showBackground) =>
+            PaintValues(row, showBackground, _title, _cells, "BrushPrimaryText", _description);
     }
 
     private sealed class CardView : RecordView
@@ -826,7 +857,6 @@ public partial class ConstructorListView : UserControl
         private readonly ViewCardBody _body;
         private readonly CellView[] _cells;
         private readonly string _empty;
-        private bool _loading;
 
         public CardView(ConstructorListView owner, ViewPlan plan, IReadOnlyList<ViewLook> looks)
         {
@@ -851,23 +881,18 @@ public partial class ConstructorListView : UserControl
 
         protected override void Fill(PreparedRow row, int index)
         {
-            _loading = false;
             _title.Text = row.Title;
             for (var i = 0; i < _cells.Length; i++) _cells[i].Show(row.Values[i], _empty, null);
         }
 
         protected override void FillLoading(int index)
         {
-            _loading = true;
             _title.Text = LoadingText;
             foreach (var cell in _cells) cell.Show("", "", null);
         }
 
-        protected override void Paint(IBrush? text)
-        {
-            _title.Foreground = _loading ? AppTheme.Brush("BrushSecondaryText") : text ?? AppTheme.Brush("BrushHeading");
-            foreach (var cell in _cells) cell.Paint(text);
-        }
+        protected override void Paint(PreparedRow? row, bool showBackground) =>
+            PaintValues(row, showBackground, _title, _cells, "BrushHeading");
     }
 
     private const string LoadingText = "Загрузка…";
@@ -1227,17 +1252,11 @@ public partial class ConstructorListView : UserControl
             DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
-        if (!ReferenceEquals(source, _repository) || collection != _collectionId || _structure is not { } structure) return;
-        var styles = new Dictionary<int, RowStyle>(structure.Styles);
-        foreach (var id in ids)
-        {
-            var style = styles.GetValueOrDefault(id);
-            style = aspect == StyleAspect.Background ? style with { Bg = hex } : style with { Fg = hex };
-            if (style.Bg is null && style.Fg is null && style.HAlign is null && style.VAlign is null) styles.Remove(id);
-            else styles[id] = style;
-        }
-        _structure = structure with { Styles = styles };
-        Restyle();
+        RecordsWritten?.Invoke(source, collection);
+        if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
+        // Сменившийся вид или прокрутка могли начать чтение до сохранения.
+        // Перечитываем только текущее окно, отменяя устаревший запрос.
+        RefreshValues();
     }
 
     // Сдвиг записи на место соседа: окно перечитывается на месте, выделение идет за записью.
@@ -1251,6 +1270,7 @@ public partial class ConstructorListView : UserControl
             DbErrors.HandleAction(ex, source.DbPath);
             return;
         }
+        RecordsWritten?.Invoke(source, collection);
         if (!ReferenceEquals(source, _repository) || collection != _collectionId) return;
         var index = IndexOf(id);
         Select([id]);
@@ -1424,6 +1444,8 @@ public partial class ConstructorListView : UserControl
         ConstructorRepository.ViewPropertyMarks Marks,
         string TitleLabel,
         int? DescriptionId,
+        IReadOnlyList<(string Key, string Name)> Columns,
+        IReadOnlyDictionary<string, RowStyle> ColumnStyles,
         IReadOnlyDictionary<int, RowStyle> Styles,
         bool AnyHidden)
     {
@@ -1433,11 +1455,14 @@ public partial class ConstructorListView : UserControl
             var own = fields.Where(f => f.Id.HasValue && f.FieldType != "markdown").ToList();
             var (order, title, marks) = reader.GetListColumns(collection);
             // Порядок столбцов таблицы: позиция из column_meta, иначе стандарт (поле — 3000 + Position).
-            var ordered = own.OrderBy(f => order.TryGetValue(f.Id!.Value.ToString(), out var p) ? p : 3000 + f.Position)
-                             .Select(ViewField.Of).ToList();
+            var columns = own.Select(f => (Key: f.Id!.Value.ToString(), f.Name, Position: 3000 + f.Position))
+                .Prepend((Key: TableRowVm.TitleKey, Name: title, Position: 1000))
+                .OrderBy(c => order.GetValueOrDefault(c.Key, c.Position)).Select(c => (c.Key, c.Name)).ToList();
+            var byKey = own.ToDictionary(f => f.Id!.Value.ToString());
+            var ordered = columns.Where(c => c.Key != TableRowVm.TitleKey).Select(c => ViewField.Of(byKey[c.Key])).ToList();
             return new ViewStructure(ordered, CollectionViewProperties.Defaults(own), marks, title,
                 own.FirstOrDefault(f => f.IsDescription)?.Id,
-                new Dictionary<int, RowStyle>(), reader.HasHiddenRecords(collection));
+                columns, reader.GetColumnStyles(collection), new Dictionary<int, RowStyle>(), reader.HasHiddenRecords(collection));
         }
     }
 
@@ -1501,13 +1526,14 @@ public partial class ConstructorListView : UserControl
 
     /// <summary>Запись окна готовым текстом: название, значения показанных свойств по порядку и
     /// описание под названием.</summary>
-    private sealed record PreparedRow(int Id, string Title, IReadOnlyList<string> Values, string Description)
+    private sealed record PreparedRow(int Id, string Title, IReadOnlyList<string> Values, string Description,
+                                      string? Background, RowStyle TitleStyle, RowStyle DescriptionStyle, RowStyle[] Styles)
     {
         // Длинное описание размечать целиком незачем: видна одна-три строки.
         private const int DescriptionChars = 2000;
 
-        public static IReadOnlyList<PreparedRow> Read(ConstructorRepository reader, List<DbRecord> rows,
-                                                      int[] ids, ViewPlan plan)
+        public static IReadOnlyList<PreparedRow> Read(ConstructorRepository reader, int collection, List<DbRecord> rows,
+                                                      int[] ids, ViewPlan plan, ViewStructure structure)
         {
             if (rows.Count == 0) return [];
             var valueIds = plan.Shown.Where(f => !FieldTypeInfo.IsRelation(f.Field.FieldType)
@@ -1518,16 +1544,29 @@ public partial class ConstructorListView : UserControl
             var values = valueIds.Count > 0 ? reader.GetFieldValuesBatch(ids, valueIds) : [];
             var links = plan.Shown.Where(f => FieldTypeInfo.IsRelation(f.Field.FieldType))
                 .ToDictionary(f => f.Field.Id!.Value, f => reader.GetRelationLinksBatch(f.Field.Id!.Value, ids));
+            var keys = plan.Shown.Select(f => f.Key).Prepend(TableRowVm.TitleKey).ToList();
+            var descriptionKey = plan.DescriptionUnderId?.ToString();
+            if (descriptionKey is not null) keys.Add(descriptionKey);
+            var cells = reader.GetViewCellColors(collection, ids, keys.ToArray());
             var result = new List<PreparedRow>(rows.Count);
             foreach (var row in rows)
             {
                 var id = row.Id!.Value;
                 var own = values.GetValueOrDefault(id);
                 string Raw(int field) => own?.GetValueOrDefault(field) ?? "";
+                var recordStyle = structure.Styles.GetValueOrDefault(id);
+                RowStyle Resolve(string key) => RowStyle.Resolve(cells.GetValueOrDefault((id, key)), recordStyle,
+                    structure.ColumnStyles.GetValueOrDefault(key));
+                var title = Resolve(TableRowVm.TitleKey);
+                var description = descriptionKey is null ? recordStyle : Resolve(descriptionKey);
+                var background = title.Bg == recordStyle.Bg && description.Bg == recordStyle.Bg ? recordStyle.Bg : null;
+                var styles = new RowStyle[plan.Shown.Count];
                 var texts = new string[plan.Shown.Count];
                 for (var i = 0; i < texts.Length; i++)
                 {
                     var f = plan.Shown[i];
+                    styles[i] = Resolve(f.Key);
+                    if (styles[i].Bg != background) background = null;
                     var type = f.Field.FieldType;
                     texts[i] = FieldTypeInfo.IsRelation(type)
                         ? CollectionViewText.OneLine(string.Join(f.RelationSeparator,
@@ -1538,7 +1577,7 @@ public partial class ConstructorListView : UserControl
                         : CollectionViewText.Value(type, Raw(f.Field.Id!.Value), f.Format, f.Separator);
                 }
                 result.Add(new PreparedRow(id, row.DisplayTitle, texts,
-                    plan.DescriptionUnderId is { } d ? Plain(Raw(d)) : ""));
+                    plan.DescriptionUnderId is { } d ? Plain(Raw(d)) : "", background, title, description, styles));
             }
             return result;
         }
