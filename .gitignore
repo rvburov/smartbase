@@ -29,6 +29,9 @@ project.assets.json
 # ===== AVALONIA =====
 *.axaml.g.cs
 *.g.i.cs
+# Статистика сборки Avalonia.BuildServices: в контейнере сборки без папки настроек профиля
+# она ложится рядом с каждым проектом
+.avalonia-build-tasks/
 
 # ===== RIDER / JETBRAINS =====
 .idea/
