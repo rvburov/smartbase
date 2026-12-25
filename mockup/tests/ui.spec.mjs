@@ -444,9 +444,9 @@ test('поле поиска на полосе — с рамкой кнопок, 
   expect(list.y - (before.y + before.height)).toBeCloseTo(4, 0);
   await page.keyboard.type('отчет');
   await expect(input).toHaveValue('отчет'); await expect(panel.locator('.sb-search-result').first()).toBeVisible();
-  // Tab из поля ведет к разделам списка; щелчок мимо — по названию программы, оно под затемнением —
+  // Tab из поля ведет к плиткам «Где искать»; щелчок мимо — по названию программы, оно под затемнением —
   // закрывает список, поле снова обычное.
-  await page.keyboard.press('Tab'); await expect(panel.locator('[data-search-scope="all"]')).toBeFocused();
+  await page.keyboard.press('Tab'); await expect(panel.locator('[data-search-tile="all"]')).toBeFocused();
   const name = await root(page).locator('.sb-titlebar-name').boundingBox();
   await page.mouse.click(name.x + name.width / 2, name.y + name.height / 2);
   await expect(panel).toBeHidden(); await expect(input).not.toBeFocused(); await expect(input).toHaveValue('');
@@ -531,29 +531,37 @@ test('общий поиск ищет только данные: группы, к
   await go(page);
   const panel = root(page).locator('.sb-search-panel'), input = root(page).locator('.sb-titlebar-search .sb-search-input');
   const results = panel.locator('.sb-search-result'), count = panel.locator('.sb-search-count');
-  const scope = name => panel.locator(`[data-search-scope="${name}"]`);
   // Запрос набирают в самом поле на полосе: подпись «Поиск по данным» — подсказка пустого поля.
   await expect(input).toHaveAttribute('placeholder', 'Поиск по данным'); await expect(input).toHaveValue('');
   await page.keyboard.press('Control+Shift+F');
   await expect(panel).toBeVisible(); await expect(input).toBeFocused(); await expect(input).toHaveAttribute('aria-expanded', 'true');
-  // Пока запрос пуст, где ищет поиск — плитками «Где искать»: название, что ищется и сколько этого в базе;
-  // «Все» выбрана, кнопок разделов сверху нет. Полностью «где ищет» — в подсказке плитки; углы — 8.
-  const tile = name => panel.locator(`[data-search-tile="${name}"]`);
-  await expect(panel.locator('.sb-search-scopes')).toBeHidden();
+  // Где ищет поиск — плитками «Где искать» над списком: название, сколько этого в базе и что ищется;
+  // «Все» выбрана, других кнопок разделов нет. Полностью «где ищет» — в подсказке плитки; углы — 8.
+  const tile = name => panel.locator(`[data-search-tile="${name}"]`), amounts = panel.locator('.sb-search-tile-count');
+  await expect(panel.locator('.sb-search-scopes, [data-search-scope]')).toHaveCount(0);
   await expect(panel.locator('.sb-search-tile-title')).toHaveText(['Все', 'Группы', 'Коллекции', 'Свойства', 'Записи']);
   await expect(panel.locator('.sb-search-tile-hint')).toHaveText(['везде сразу', 'по названию', 'по названию', 'название и тип', 'все значения']);
-  await expect(panel.locator('.sb-search-tile-count')).toHaveText(['19', '1', '2', '9', '7']);
+  await expect(amounts).toHaveText(['19', '1', '2', '9', '7']);
+  // Число — на своей строке между названием и подсказкой, во всю ширину плитки: ничего не обрезано.
+  expect(await panel.locator('.sb-search-tile').evaluateAll(items => items.map(item => {
+    const [top, count, hint] = ['.sb-search-tile-top', '.sb-search-tile-count', '.sb-search-tile-hint'].map(part => item.querySelector(part).getBoundingClientRect());
+    const number = item.querySelector('.sb-search-tile-count');
+    return top.bottom <= count.top && count.bottom <= hint.top && Math.round(count.width) === Math.round(hint.width) && number.scrollWidth <= number.clientWidth;
+  }))).toEqual([true, true, true, true, true]);
   await expect(tile('all')).toHaveAttribute('aria-checked', 'true');
   await expect(tile('property')).toHaveAttribute('title', 'Свойства: по названию и типу («Дата», «Файл», «Пользователь»…)');
   expect(await tile('all').evaluate(element => getComputedStyle(element).borderRadius)).toBe('8px');
-  // Справки «Как уточнить поиск» нет: пока ничего не искали, в панели одна «Где искать».
+  // Справки «Как уточнить поиск» нет: пока ничего не искали, в панели одна «Где искать»; она над списком,
+  // не прокручивается с ним и отделена линией.
   expect(await panel.locator('.sb-search-section').evaluateAll(items => items.map(item => item.getAttribute('aria-label')))).toEqual(['Где искать']);
+  await expect(panel.locator('.sb-search-results .sb-search-tiles')).toHaveCount(0);
+  expect(await panel.locator('.sb-search-where').evaluate(element => getComputedStyle(element).borderBottomStyle)).toBe('solid');
   await expect(panel.locator('.sb-search-about, [data-search-option], .sb-search-explain, [data-search-toggle], .sb-search-example')).toHaveCount(0);
-  // Плитка выбирает раздел: набранный запрос ищет только там, сверху — тот же раздел кнопкой.
+  // Плитка выбирает раздел: набранный запрос ищет только там, плитки остаются, выбор прежний.
   await tile('record').click(); await expect(input).toBeFocused(); await expect(tile('record')).toHaveAttribute('aria-checked', 'true');
-  await input.fill('материал'); await expect(panel.locator('.sb-search-scopes')).toBeVisible();
-  await expect(scope('record')).toHaveAttribute('aria-checked', 'true'); await expect(results).toHaveCount(2);
-  await scope('all').click(); await input.fill('');
+  await input.fill('материал'); await expect(panel.locator('.sb-search-tile')).toHaveCount(5);
+  await expect(tile('record')).toHaveAttribute('aria-checked', 'true'); await expect(results).toHaveCount(2);
+  await tile('all').click(); await input.fill('');
   // С клавиатуры: Tab из поля — к выбранной плитке, стрелки и Home переключают раздел.
   await input.press('Tab'); await expect(tile('all')).toBeFocused();
   await page.keyboard.press('ArrowRight'); await expect(tile('group')).toBeFocused(); await expect(tile('group')).toHaveAttribute('aria-checked', 'true');
@@ -569,11 +577,16 @@ test('общий поиск ищет только данные: группы, к
   await expect(panel.locator('.sb-search-empty')).toHaveText('Таких данных нетПроверьте написание или уберите часть условий.');
   await expect(count).toHaveText('');
 
-  // Одно слово находит коллекции и записи: у записи видно свойство, в котором совпало.
+  // Одно слово находит коллекции и записи: у записи видно свойство, в котором совпало. На плитках —
+  // сколько найдено в разделе; раздел без найденного серый.
   await input.fill('материал');
   await expect(panel.locator('.sb-search-group')).toHaveCount(2);
   expect(await panel.locator('.sb-search-group').evaluateAll(groups => groups.map(group => group.getAttribute('aria-label')))).toEqual(['Коллекции', 'Записи']);
-  await expect(panel.locator('.sb-search-scope-count')).toHaveText(['4', '0', '2', '0', '2']);
+  await expect(amounts).toHaveText(['4', '0', '2', '0', '2']);
+  const muted = await tokenColor(page, '--muted'), heading = await tokenColor(page, '--heading');
+  expect(await panel.locator('.sb-search-tile:not([aria-checked=true])').evaluateAll(items => items.map(item => [
+    item.dataset.searchTile, item.classList.contains('sb-search-tile-empty'), getComputedStyle(item.querySelector('.sb-search-tile-count')).color]))).toEqual([
+    ['group', true, muted], ['collection', false, heading], ['property', true, muted], ['record', false, heading]]);
   await expect(results.locator('.sb-search-title')).toHaveText(['Рабочие материалы', 'Справочник материалов', 'Комплект рабочих материалов', 'План первого этапа']);
   await expect(results.nth(3).locator('.sb-search-context')).toContainText('Описание:');
   await expect(results.nth(3).locator('mark').first()).toHaveText('материал');
@@ -581,8 +594,8 @@ test('общий поиск ищет только данные: группы, к
   await expect(results.nth(2).locator('.sb-search-place')).toHaveAttribute('title', 'Демонстрационная база › Рабочий проект › Рабочие материалы');
   await expect(results.first().locator('.sb-search-place')).toHaveText('Рабочий проект');
   await expect(results.first().locator('.sb-search-context')).toHaveText('9 свойств · 7 записей');
-  // Раздел сверху оставляет только свои строки; стрелки переключают разделы.
-  await scope('collection').click(); await expect(input).toBeFocused();
+  // Плитка оставляет только свои строки; стрелки переключают разделы.
+  await tile('collection').click(); await expect(input).toBeFocused();
   await expect(results).toHaveCount(2); await expect(count).toHaveText('Найдено: 2 из 4');
   await input.press('ArrowDown'); await input.press('Enter');
   await expect(panel).toBeHidden(); await expect(page.locator('#view-picker')).toHaveValue('screen/constructor');
@@ -593,13 +606,13 @@ test('общий поиск ищет только данные: группы, к
   await expect(stage(page).locator('.sb-search-found')).toHaveCount(0);
 
   await root(page).locator('[data-titlebar="search"]').click(); await expect(input).toBeFocused();
-  await expect(scope('collection')).toHaveAttribute('aria-checked', 'true');
+  await expect(tile('collection')).toHaveAttribute('aria-checked', 'true');
   await input.fill('пользователь');
   await expect(panel.locator('.sb-search-empty')).toContainText('В разделе «Коллекции» таких данных нет');
   await expect(panel.locator('.sb-search-empty')).toContainText('В других разделах — 2: выберите «Все».');
-  await input.press('Tab'); await expect(scope('collection')).toBeFocused();
-  await page.keyboard.press('Home'); await expect(scope('all')).toBeFocused(); await expect(scope('all')).toHaveAttribute('aria-checked', 'true');
-  await page.keyboard.press('ArrowRight'); await expect(scope('group')).toHaveAttribute('aria-checked', 'true');
+  await input.press('Tab'); await expect(tile('collection')).toBeFocused();
+  await page.keyboard.press('Home'); await expect(tile('all')).toBeFocused(); await expect(tile('all')).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('ArrowRight'); await expect(tile('group')).toHaveAttribute('aria-checked', 'true'); await expect(tile('group')).toBeFocused();
   await page.keyboard.press('Home');
   // Свойства находятся и по типу; свойство открывается заголовком столбца в таблице.
   await expect(results.locator('.sb-search-title')).toHaveText(['Исполнитель', 'Назначил']);
@@ -619,7 +632,7 @@ test('общий поиск ищет только данные: группы, к
   await expect(panel.locator('.sb-search-suggestion').first()).toContainText('2 записи');
   await input.press('Enter'); await expect(input).toHaveValue('[Статус:В работе] ');
   await expect(results.locator('.sb-search-title')).toHaveText(['План первого этапа', 'Проверка спецификации']);
-  await expect(panel.locator('.sb-search-scope-count')).toHaveText(['2', '0', '0', '0', '2']);
+  await expect(amounts).toHaveText(['2', '0', '0', '0', '2']);
   // Фраза, исключение, место в дереве и ИЛИ — как в Obsidian; регистр букв не важен.
   for (const [query, titles] of [
     ['"исходные данные"', ['План первого этапа']],
@@ -670,7 +683,7 @@ test('пока база ищет записи, «Поиск…» стоит то
   // Медленная база: записи приходят через 2,5 с после паузы в наборе.
   await page.goto('/index.html?theme=light&search-delay=2500#/screen/constructor'); await enter(page);
   const panel = root(page).locator('.sb-search-panel'), input = root(page).locator('.sb-titlebar-search .sb-search-input');
-  const count = panel.locator('.sb-search-count'), chips = panel.locator('.sb-search-scope-count');
+  const count = panel.locator('.sb-search-count'), amounts = panel.locator('.sb-search-tile-count');
   const words = () => panel.evaluate(element => ({ search: (element.textContent.match(/Поиск…/g) || []).length, old: /Ищу|ищу/.test(element.textContent) }));
   await page.keyboard.press('Control+Shift+F');
   // Ничего другого не найдено: по центру — «Поиск…», нижняя строка слова не повторяет.
@@ -682,11 +695,11 @@ test('пока база ищет записи, «Поиск…» стоит то
   await expect(panel.locator('.sb-search-empty strong')).toHaveText('Таких данных нет', { timeout: 8000 });
   await expect(panel.locator('.sb-search-searching')).toHaveCount(0);
   await expect(count).toHaveText('');
-  // Коллекции нашлись сразу, записи еще ищутся: «Поиск…» под найденным, числа «Все» и «Записи» ждут базу.
+  // Коллекции нашлись сразу, записи еще ищутся: «Поиск…» под найденным, у «Все» и «Записи» вместо числа «…».
   await input.fill('материал');
   await expect(panel.locator('.sb-search-group')).toHaveCount(1);
   await expect(panel.locator('.sb-search-pending')).toHaveText('Поиск…');
-  await expect(chips).toHaveText(['', '0', '2', '0', '']);
+  await expect(amounts).toHaveText(['…', '0', '2', '0', '…']);
   await expect(count).toHaveText('Найдено: 2');
   expect(await words()).toEqual({ search: 1, old: false });
   // Строка, выбранная до ответа базы, остается выбранной, когда записи пришли.
@@ -695,12 +708,12 @@ test('пока база ищет записи, «Поиск…» стоит то
   await expect(active).toHaveText('Справочник материалов');
   await expect(panel.locator('.sb-search-group')).toHaveCount(2, { timeout: 8000 });
   await expect(panel.locator('.sb-search-pending')).toHaveCount(0);
-  await expect(chips).toHaveText(['4', '0', '2', '0', '2']);
+  await expect(amounts).toHaveText(['4', '0', '2', '0', '2']);
   await expect(count).toHaveText('Найдено: 4');
   await expect(active).toHaveText('Справочник материалов');
   expect(await words()).toEqual({ search: 0, old: false });
   // В разделе «Записи» ожидание тоже по центру; записей нет — так и сказано, с числом в других разделах.
-  await panel.locator('[data-search-scope="record"]').click();
+  await panel.locator('[data-search-tile="record"]').click();
   await input.fill('справочник');
   await expect(panel.locator('.sb-search-searching')).toHaveText('Поиск…');
   await expect(panel.locator('.sb-search-empty strong')).toHaveText('В разделе «Записи» таких данных нет', { timeout: 8000 });

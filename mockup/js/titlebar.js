@@ -95,7 +95,6 @@ function recordsDelay() {
   return value !== null && value.trim() !== '' && Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 250 + 550;
 }
 // Разделы панели: «Все» и виды данных в порядке дерева.
-const scopes = [{ key: 'all', title: 'Все' }, ...kinds];
 const kindOf = key => kinds.find(kind => kind.key === key);
 // Путь в дереве до найденного: на строке — без базы (у группы — база), в подсказке — полный.
 const pathOf = item => item.kind === 'group' ? [item.base] : item.kind === 'collection' ? [item.base, item.group] : [item.base, item.group, item.collection];
@@ -121,7 +120,7 @@ export function startTitlebar({ open, where = () => '' }) {
     return html + esc(text.slice(at));
   }
   function panelHtml() {
-    return `<div class="sb-search-scopes" role="radiogroup" aria-label="Где искать">${scopes.map(scope => `<button type="button" class="sb-search-scope" role="radio" data-search-scope="${scope.key}" aria-checked="false">${scope.icon ? icon(scope.icon, 14) : ''}<span>${esc(scope.title)}</span><span class="sb-search-scope-count"></span></button>`).join('')}</div>
+    return `<div class="sb-search-where"></div>
       <div class="sb-search-results" id="sb-search-results" role="listbox" aria-label="Найдено"></div>
       <footer class="sb-search-foot"><span class="sb-search-count" role="status"></span><span class="sb-search-keys">${keyHint([arrow('IconArrowUp', 'Вверх'), arrow('IconArrowDown', 'Вниз')], 'выбрать')}${keyHint(['<kbd>Enter</kbd>'], 'открыть')}${keyHint(['<kbd>Esc</kbd>'], 'закрыть')}</span></footer>`;
   }
@@ -132,15 +131,17 @@ export function startTitlebar({ open, where = () => '' }) {
   const section = (title, content, extra = '') => content ? `<div class="sb-search-section" role="group" aria-label="${esc(title)}"><div class="sb-search-heading" role="presentation">${esc(title)}${extra}</div>${content}</div>` : '';
   const note = text => `<span class="sb-search-heading-note">${esc(text)}</span>`;
   const headingAction = (attributes, text) => `<button type="button" class="sb-search-heading-action" ${attributes}>${esc(text)}</button>`;
-  // Пока запрос пуст, «Где искать» — плитки разделов: что в разделе ищется и сколько этого в базе. Выбранная
-  // плитка — раздел поиска, тот же, что у кнопок разделов над найденным; полностью «где ищет» — в подсказке.
+  // «Где искать» — плитки разделов над списком, и у пустого запроса, и у набранного: значок с названием,
+  // под ними крупно число, ниже — что в разделе ищется. Число у пустого запроса — сколько этого в базе, у
+  // набранного — сколько найдено; пока база ищет записи, у «Все» и «Записи» вместо числа «…». Выбранная
+  // плитка — раздел поиска; полностью «где ищет» — в подсказке.
   const tileScopes = [{ key: 'all', title: 'Все', icon: 'IconDatabase', hint: 'везде сразу', where: 'группы, коллекции, свойства и записи' }, ...kinds];
-  const tiles = index => `<div class="sb-search-tiles" role="radiogroup" aria-label="Где искать">${tileScopes.map(scope => {
-    const current = scope.key === state.scope;
-    const amount = scope.key === 'all' ? index.items.length : index.items.filter(item => item.kind === scope.key).length;
-    return `<button type="button" class="sb-search-tile" role="radio" data-search-tile="${scope.key}" aria-checked="${current}" tabindex="${current ? 0 : -1}" title="${esc(`${scope.title}: ${scope.where}`)}">`
+  const tiles = amounts => `<div class="sb-search-tiles" role="radiogroup" aria-label="Где искать">${tileScopes.map(scope => {
+    const current = scope.key === state.scope, amount = amounts[scope.key];
+    return `<button type="button" class="sb-search-tile${amount === 0 ? ' sb-search-tile-empty' : ''}" role="radio" data-search-tile="${scope.key}" aria-checked="${current}" tabindex="${current ? 0 : -1}" title="${esc(`${scope.title}: ${scope.where}`)}">`
       + `<span class="sb-search-tile-top">${icon(scope.icon, 16)}<span class="sb-search-tile-title">${esc(scope.title)}</span></span>`
-      + `<span class="sb-search-tile-low"><span class="sb-search-tile-hint">${esc(scope.hint)}</span><span class="sb-search-tile-count">${amount}</span></span></button>`;
+      + `<span class="sb-search-tile-count">${amount === null ? '…' : esc(amount.toLocaleString('ru-RU'))}</span>`
+      + `<span class="sb-search-tile-hint">${esc(scope.hint)}</span></button>`;
   }).join('')}</div>`;
   // Вторая строка: у записи — в каком свойстве совпало, у остальных — что это и сколько в нем.
   function context({ item, fields, terms }) {
@@ -218,9 +219,8 @@ export function startTitlebar({ open, where = () => '' }) {
     let body = section('Подсказки', hints.map(hint => add({ type: 'replace', ...hint },
       `${hint.icon ? icon(hint.icon, 14) : ''}<code class="sb-search-token">${esc(hint.label)}</code><span class="sb-search-hint">${esc(hint.hint)}</span>`, 'sb-search-suggestion')).join(''));
     if (!state.query.trim()) {
-      // Пустой запрос: «Где искать» и недавние запросы. Справки по записи запроса в панели нет.
-      body += section('Где искать', tiles(index), note('щелчок — искать только там'))
-        + section('Недавние запросы', state.recent.map(text => add({ type: 'query', text }, `${icon('IconHistory', 14)}<span class="sb-search-hint-text">${esc(text)}</span>`, 'sb-search-recent')).join(''),
+      // Пустой запрос: под плитками недавние запросы. Справки по записи запроса в панели нет.
+      body += section('Недавние запросы', state.recent.map(text => add({ type: 'query', text }, `${icon('IconHistory', 14)}<span class="sb-search-hint-text">${esc(text)}</span>`, 'sb-search-recent')).join(''),
           headingAction('data-search-clear="recent"', 'Очистить'));
     }
     if (result.effective) {
@@ -234,15 +234,12 @@ export function startTitlebar({ open, where = () => '' }) {
     }
     state.actions = actions;
     box.querySelector('.sb-search-results').innerHTML = body;
-    box.querySelector('.sb-search-scopes').hidden = !state.query.trim();
-    for (const chip of box.querySelectorAll('[data-search-scope]')) {
-      const key = chip.dataset.searchScope, current = key === state.scope;
-      chip.setAttribute('aria-checked', String(current));
-      chip.tabIndex = current ? 0 : -1;
-      const known = result.effective && !pending(key);
-      chip.querySelector('.sb-search-scope-count').textContent = known ? String(result.counts[key]) : '';
-      chip.classList.toggle('sb-search-scope-empty', known && !result.counts[key]);
-    }
+    // Плитки: пока условия нет — сколько в базе, у набранного запроса — сколько найдено (пока ищется — «…»).
+    const inBase = key => key === 'all' ? index.items.length : index.items.filter(item => item.kind === key).length;
+    const amounts = Object.fromEntries(tileScopes.map(({ key }) => [key, !result.effective ? inBase(key) : pending(key) ? null : result.counts[key]]));
+    const focused = box.querySelector('.sb-search-where').contains(document.activeElement);
+    box.querySelector('.sb-search-where').innerHTML = section('Где искать', tiles(amounts), note('щелчок — искать только там'));
+    if (focused) box.querySelector(`[data-search-tile="${state.scope}"]`)?.focus({ preventScroll: true });
     // Нижняя строка — только сколько найдено: «Поиск…» и «Таких данных нет» стоят по центру панели.
     const shown = state.scope === 'all' ? result.total : result.counts[state.scope];
     box.querySelector('.sb-search-count').textContent = !result.effective
@@ -257,8 +254,7 @@ export function startTitlebar({ open, where = () => '' }) {
   function chooseScope(key, focusChip) {
     state.scope = key;
     update();
-    // Пока запрос пуст, разделы — плитки, иначе — кнопки над найденным.
-    if (focusChip) panel().querySelector(`[data-search-tile="${key}"], .sb-search-scopes:not([hidden]) [data-search-scope="${key}"]`)?.focus({ preventScroll: true });
+    if (focusChip) panel().querySelector(`[data-search-tile="${key}"]`)?.focus({ preventScroll: true });
     else input()?.focus({ preventScroll: true });
   }
   function setActive(number, scroll = true) {
@@ -435,8 +431,8 @@ export function startTitlebar({ open, where = () => '' }) {
       if (name === 'zoom-reset') setAppZoom(zoomLimits.standard);
       return;
     }
-    const scope = event.target.closest('[data-search-scope],[data-search-tile]');
-    if (scope) { chooseScope(scope.dataset.searchScope ?? scope.dataset.searchTile, event.detail === 0); return; }
+    const tile = event.target.closest('[data-search-tile]');
+    if (tile) { chooseScope(tile.dataset.searchTile, event.detail === 0); return; }
     // «Очистить» у недавних запросов: раздел пропадает, курсор возвращается в поле.
     if (event.target.closest('[data-search-clear]')) {
       state.recent = [];
@@ -451,7 +447,7 @@ export function startTitlebar({ open, where = () => '' }) {
   });
   // Щелчок по строкам и разделам не уводит фокус из поля запроса.
   root.addEventListener('mousedown', event => {
-    if (event.target.closest('.sb-search-item,.sb-search-scope,.sb-search-tile,.sb-search-heading-action,.sb-search-scrim')) event.preventDefault();
+    if (event.target.closest('.sb-search-item,.sb-search-tile,.sb-search-heading-action,.sb-search-scrim')) event.preventDefault();
   });
   root.addEventListener('pointermove', event => {
     const item = event.target.closest('.sb-search-item');
@@ -470,10 +466,10 @@ export function startTitlebar({ open, where = () => '' }) {
     if (!event.target.closest('.sb-search-panel,.sb-titlebar-search') || panel().hidden || event.isComposing) return;
     // Escape закрывает только поиск: страница просмотра не выходит из режима без панелей.
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSearch(true); return; }
-    // Разделы — одна группа выбора: стрелки и Home/End переключают раздел.
-    if (event.target.closest('[data-search-scope],[data-search-tile]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+    // Плитки — одна группа выбора: стрелки и Home/End переключают раздел.
+    if (event.target.closest('[data-search-tile]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
-      const order = scopes.map(scope => scope.key), at = order.indexOf(state.scope);
+      const order = tileScopes.map(scope => scope.key), at = order.indexOf(state.scope);
       chooseScope(order[event.key === 'Home' ? 0 : event.key === 'End' ? order.length - 1 : (at + (event.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length], true);
       return;
     }

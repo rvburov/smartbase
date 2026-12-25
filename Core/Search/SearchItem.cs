@@ -4,7 +4,7 @@ namespace SmartBase.Core.Search;
 public enum SearchKind { Group, Collection, Property, Record }
 
 /// <summary>Раздел панели: название, значок и где ищет поиск — коротко (<see cref="Hint"/>, на плитке
-/// «Где искать» пустого запроса) и полностью (<see cref="Where"/>, в ее подсказке).</summary>
+/// «Где искать») и полностью (<see cref="Where"/>, в ее подсказке).</summary>
 public sealed record SearchKindInfo(SearchKind Kind, string Title, string Icon, string Hint, string Where);
 
 /// <summary>

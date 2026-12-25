@@ -1086,7 +1086,7 @@ export const iconSourceHashes = {
   "Controls/Widgets/Selector.axaml": "8289a8ef63cacd9a1dd1fb9c7586dafd2b2464a584ae5510971e9c0d31196978",
   "Controls/Widgets/NoticeBanner.axaml": "396924136c9ee9c2cc73dc2d2a1a67474cc4c8e5b563ab4bfcdb98d3523e74aa",
   "Controls/Components/ActivityBar.axaml": "b3f54970832f87358655fb98917f3b1cc4c393f78e3bd552cb3f484f56c655ef",
-  "Views/MainWindow.axaml": "bd198f356ae15f4814a204e9b50be0ff6eadd7453547d4b62997aa94ee884583"
+  "Views/MainWindow.axaml": "701d29962c051cdf49258976b8517cb22d36cab272ec0e9dc51395ff8e5b23aa"
 };
 export const iconTokens = {
   "IconSizeSmall": "16",

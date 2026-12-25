@@ -134,47 +134,16 @@
   user-select:text;
 }
 .sb-search-panel[hidden] { display:none; }
-/* Разделы поиска: где искать. Число — сколько найдено в разделе. */
-.sb-search-scopes {
-  flex:none;
-  display:flex;
-  flex-wrap:wrap;
-  gap:6px;
-  padding:7px 10px;
-  border-bottom:1px solid var(--border);
-}
-.sb-search-scope {
-  display:inline-flex;
-  align-items:center;
-  gap:5px;
-  height:24px;
-  padding:0 9px;
-  border:1px solid var(--border-strong);
-  border-radius:var(--radius-pill);
-  background:var(--bg);
-  color:var(--text);
-  cursor:pointer;
-}
-.sb-search-scope > svg { flex:none; color:var(--muted); }
-.sb-search-scope:hover { background:var(--hover); }
-.sb-search-scope[aria-checked=true] { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
-.sb-search-scope[aria-checked=true] > svg { color:currentColor; }
-.sb-search-scope:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
-.sb-search-scope-count { color:var(--muted); font-variant-numeric:tabular-nums; }
-.sb-search-scope-count:empty { display:none; }
-.sb-search-scope[aria-checked=true] .sb-search-scope-count { color:inherit; }
-.sb-search-scope-empty:not([aria-checked=true]) { color:var(--muted); }
-
-/* Кнопки разделов — только у набранного запроса; у пустого разделы — плитки «Где искать». */
-.sb-search-scopes[hidden] { display:none; }
-
-/* Где искать — пока запрос пуст: пять плиток в ряд, название целиком, под ним что ищется и сколько этого
-   в базе. Выбранная — синей рамкой и фоном, как раздел сверху у набранного запроса. */
-.sb-search-tiles { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; padding:2px 12px 4px; }
+/* Где искать — над списком и у пустого запроса, и у набранного: пять плиток в ряд. В плитке значок с
+   названием, под ними крупно число, ниже мелко — что ищется; у каждой строки вся ширина плитки, они не
+   теснят друг друга. Число у пустого запроса — сколько этого в базе, у набранного — сколько найдено;
+   раздел без найденного — серый. Выбранная плитка — синей рамкой, фоном, значком, названием и числом. */
+.sb-search-where { flex:none; padding-bottom:6px; border-bottom:1px solid var(--border); }
+.sb-search-tiles { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; padding:2px 12px 0; }
 .sb-search-tile {
   display:flex;
   flex-direction:column;
-  gap:3px;
+  gap:2px;
   min-width:0;
   padding:9px 10px;
   border:1px solid var(--border);
@@ -192,9 +161,9 @@
 .sb-search-tile-top > svg { flex:none; color:var(--muted); }
 .sb-search-tile[aria-checked=true] .sb-search-tile-top > svg { color:currentColor; }
 .sb-search-tile-title, .sb-search-tile-hint { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.sb-search-tile-low { display:flex; align-items:baseline; gap:6px; min-width:0; }
-.sb-search-tile-hint { flex:1; color:var(--muted); font-size:var(--font-size-small); }
-.sb-search-tile-count { flex:none; font-size:var(--font-size-medium); line-height:18px; font-weight:var(--font-weight-bold); font-variant-numeric:tabular-nums; }
+.sb-search-tile-count { margin-top:3px; font-size:var(--font-size-medium); line-height:20px; font-weight:var(--font-weight-bold); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.sb-search-tile-hint { color:var(--muted); font-size:var(--font-size-small); }
+.sb-search-tile-empty:not([aria-checked=true]) { color:var(--muted); }
 
 .sb-search-results {
   flex:1;

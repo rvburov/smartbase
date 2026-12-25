@@ -172,16 +172,17 @@ internal static class TitleBarChecks
             Check(Marks(panel).Count(m => Equals(m.Tag, "calendar")) > 0 && Marks(panel).Count(m => Equals(m.Tag, "tasks")) > 0
                   && Marks(panel).Count(m => Equals(m.Tag, "constructor")) > 0,
                   "у записей — значки «Календаря», «Задач» и «Конструктора»");
+            FoundTiles(window, panel, Check);
             Save(window, "search-results-light", frames, output);
 
-            // Раздел «Записи»: только записи. Щелчок мышью, как это делает человек.
-            Press(window, Chip(panel, "Записи"));
+            // Плитка «Записи»: только записи. Щелчок мышью, как это делает человек.
+            Press(window, Tile(panel, "Записи"));
             Settle(window, 250);
             var results = Find<StackPanel>(panel, "Results");
             Check(!Texts(results).Contains("Коллекции") && Texts(results).Contains("План первого этапа"),
-                  "раздел «Записи» показывает только записи");
-            Check(query.IsFocused, "щелчок по разделу оставляет фокус в поле");
-            Press(window, Chip(panel, "Все"));
+                  "плитка «Записи» оставляет только записи");
+            Check(query.IsFocused && Tile(panel, "Записи").Classes.Contains("checked"), "щелчок по плитке оставляет фокус в поле");
+            Press(window, Tile(panel, "Все"));
             Settle(window, 200);
 
             // Подсказки.
@@ -475,11 +476,7 @@ internal static class TitleBarChecks
         window.MouseUp(point, MouseButton.Left);
     }
 
-    private static Button Chip(DataSearchPanel panel, string title) =>
-        Find<WrapPanel>(panel, "Scopes").Children.OfType<Button>()
-            .First(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
-
-    // Плитки «Где искать» пустого запроса.
+    // Плитки «Где искать».
     private static List<Button> Tiles(DataSearchPanel panel) =>
         panel.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("tile")).ToList();
 
@@ -489,8 +486,63 @@ internal static class TitleBarChecks
     private static TextBlock TileTitle(Button tile) => tile.GetVisualDescendants().OfType<TextBlock>().First();
 
     // Число на плитке.
-    private static string? TileCount(Button tile) =>
-        tile.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("tileCount")).Text;
+    private static TextBlock TileNumber(Button tile) =>
+        tile.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("tileCount"));
+
+    private static string? TileCount(Button tile) => TileNumber(tile).Text;
+
+    private static TextBlock TileHint(Button tile) =>
+        tile.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("tileHint"));
+
+    // Число плитки — на своей строке между названием и подсказкой, во всю ширину плитки, и
+    // помещается целиком.
+    private static bool NumberFits(Button tile, Window window)
+    {
+        var number = TileNumber(tile);
+        var title  = TileTitle(tile);
+        var hint   = TileHint(tile);
+        double Top(Control c) => c.TranslatePoint(default, window)!.Value.Y;
+        return Top(title) + title.Bounds.Height <= Top(number) + 0.5 && Top(number) + number.Bounds.Height <= Top(hint) + 0.5
+               && Math.Abs(number.Bounds.Width - hint.Bounds.Width) < 0.5
+               && number.TextLayout.WidthIncludingTrailingWhitespace <= number.Bounds.Width + 0.5;
+    }
+
+    private static int Number(string? text) =>
+        int.Parse((text ?? "").TrimEnd('+').Replace("\u00a0", "").Replace("\u202f", "").Replace(" ", ""));
+
+    // Набран запрос «план»: плитки остаются над списком, число — сколько найдено в разделе, раздел
+    // без найденного серый; пока база ищет записи, у «Все» и «Записи» вместо числа «…».
+    private static void FoundTiles(MainWindow window, DataSearchPanel panel, Action<bool, string> check)
+    {
+        var tiles = Tiles(panel);
+        check(tiles.Count == 5 && tiles.All(t => t.IsEffectivelyVisible) && Find<Border>(panel, "WhereBar").IsVisible,
+              "у набранного запроса плитки «Где искать» остаются");
+        static string N(int value) => value.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+        var records = ((System.Collections.ICollection)Field(panel, "_records")!).Count;
+        var more = (bool)Field(panel, "_recordsMore")! ? "+" : "";
+        check(records > 0 && TileCount(Tile(panel, "Записи")) == N(records) + more,
+              $"на плитке «Записи» — сколько записей найдено ({TileCount(Tile(panel, "Записи"))}, найдено {records}{more})");
+        var counts = new[] { "Группы", "Коллекции", "Свойства", "Записи" }.Select(t => Number(TileCount(Tile(panel, t)))).ToList();
+        check(TileCount(Tile(panel, "Все")) == N(counts.Sum()) + more, $"на плитке «Все» — сколько найдено всего ({TileCount(Tile(panel, "Все"))})");
+        var empty = tiles.Where(t => TileCount(t) == "0").ToList();
+        var muted = Resource(window, "BrushSecondaryText");
+        check(empty.Count > 0 && empty.All(t => t.Classes.Contains("empty") && SameColor(TileTitle(t).Foreground, muted) && SameColor(TileNumber(t).Foreground, muted))
+              && tiles.Except(empty).All(t => !t.Classes.Contains("empty")),
+              $"разделы без найденного серые ({string.Join(", ", empty.Select(t => TileTitle(t).Text))})");
+        check(tiles.All(t => NumberFits(t, window)), "у набранного запроса числа плиток — на своей строке и целиком");
+
+        // База еще ищет записи: у «Все» и «Записи» — «…», у остальных — число.
+        var render = typeof(DataSearchPanel).GetMethod("Render", Private)!;
+        SetField(panel, "_recordsRunning", true);
+        render.Invoke(panel, [false]);
+        check(TileCount(Tile(panel, "Все")) == "\u2026" && TileCount(Tile(panel, "Записи")) == "\u2026"
+              && TileCount(Tile(panel, "Группы")) == N(counts[0]) && TileCount(Tile(panel, "Коллекции")) == N(counts[1]),
+              "пока база ищет записи, у «Все» и «Записи» вместо числа «…»");
+        SetField(panel, "_recordsRunning", false);
+        render.Invoke(panel, [false]);
+        Settle(window, 150);
+        check(TileCount(Tile(panel, "Записи")) == N(records) + more, "записи найдены — снова число");
+    }
 
     // Пустой запрос: «Где искать» — пять плиток с подсказкой и числом того, что есть в базе, кнопок
     // разделов над списком нет, справки по записи запроса нет.
@@ -502,7 +554,12 @@ internal static class TitleBarChecks
         check(texts.Contains("Где искать") && texts.Contains("щелчок \u2014 искать только там"), "пустой запрос: раздел «Где искать»");
         check(!texts.Contains("Поиск идет только по вашим данным") && !texts.Contains("Как уточнить поиск"),
               "справки «где ищет» и «как уточнить» больше нет");
-        check(!Find<Border>(panel, "ScopesBar").IsVisible, "у пустого запроса кнопок разделов над списком нет");
+        var where  = Find<Border>(panel, "WhereBar");
+        var scroll = Find<ScrollViewer>(panel, "ResultsScroll");
+        check(where.IsVisible && !scroll.IsVisualAncestorOf(where)
+              && where.TranslatePoint(default, panel)!.Value.Y < scroll.TranslatePoint(default, panel)!.Value.Y
+              && panel.GetVisualDescendants().OfType<Button>().All(b => !b.Classes.Contains("scope")),
+              "«Где искать» — над списком и с ним не прокручивается, других кнопок разделов нет");
         var tiles = Tiles(panel);
         check(tiles.Count == 5 && tiles.All(t => t.IsEffectivelyVisible)
               && tiles.Select(t => t.GetVisualDescendants().OfType<TextBlock>().First().Text).SequenceEqual(["Все", "Группы", "Коллекции", "Свойства", "Записи"]),
@@ -531,6 +588,16 @@ internal static class TitleBarChecks
         var widths = tiles.Select(t => t.Bounds.Width).ToList();
         check(tops.Max() - tops.Min() < 0.5 && widths.Max() - widths.Min() < 1.5,
               $"плитки — в один ряд одной ширины ({string.Join(", ", widths.Select(w => w.ToString("0.#")))})");
+        check(tiles.All(t => NumberFits(t, window)), "число плитки — на своей строке между названием и подсказкой, целиком");
+        // Большая база: «100 012+» и «10 000+» помещаются, подсказка остается целой строкой ниже.
+        TileNumber(Tile(panel, "Все")).Text = 100_012.ToString("N0", System.Globalization.CultureInfo.CurrentCulture) + "+";
+        TileNumber(Tile(panel, "Записи")).Text = 10_000.ToString("N0", System.Globalization.CultureInfo.CurrentCulture) + "+";
+        Settle(window, 100);
+        check(NumberFits(Tile(panel, "Все"), window) && NumberFits(Tile(panel, "Записи"), window)
+              && TileHint(Tile(panel, "Все")).Text == "везде сразу",
+              "большие числа («100 012+», «10 000+») помещаются в плитку");
+        typeof(DataSearchPanel).GetMethod("Render", Private)!.Invoke(panel, [false]);
+        Settle(window, 150);
         check(count.Text == "Введите название или любое значение записи", "подвал пустого запроса");
         check(string.IsNullOrEmpty(query.Text), "поле пустое");
     }
@@ -547,13 +614,13 @@ internal static class TitleBarChecks
         Type(window, query, "план");
         Wait(window, () => !Running(panel) && Equals(Field(panel, "_recordsFor"), "план"));
         Settle(window, 200);
-        check(Find<Border>(panel, "ScopesBar").IsVisible && Chip(panel, "Записи").Classes.Contains("checked")
-              && !Texts(Find<StackPanel>(panel, "Results")).Contains("Коллекции") && !Find<StackPanel>(panel, "Where").IsVisible,
-              "набранный запрос ищет в разделе плитки, сверху — кнопки разделов");
+        check(Find<StackPanel>(panel, "Where").IsEffectivelyVisible && Tile(panel, "Записи").Classes.Contains("checked")
+              && !Texts(Find<StackPanel>(panel, "Results")).Contains("Коллекции"),
+              "набранный запрос ищет в разделе плитки, плитки остаются");
         Type(window, query, "");
         Settle(window, 200);
-        check(Tile(panel, "Записи").Classes.Contains("checked") && !Find<Border>(panel, "ScopesBar").IsVisible,
-              "запрос стерт — снова плитки, выбор прежний");
+        check(Tile(panel, "Записи").Classes.Contains("checked") && Find<StackPanel>(panel, "Where").IsEffectivelyVisible,
+              "запрос стерт — плитки те же, выбор прежний");
 
         window.KeyPressQwerty(PhysicalKey.Tab, RawInputModifiers.None);
         Settle(window, 150);

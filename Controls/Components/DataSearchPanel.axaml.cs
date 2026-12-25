@@ -26,8 +26,10 @@ namespace SmartBase.Controls.Components;
 /// новый поиск, прежние найденные записи сверяются с новым запросом заново: на экране только то,
 /// что ему отвечает, просто еще не все. Записей показывается не больше
 /// <see cref="DataSearchService.RecordLimit"/>, о большем говорит «100+».</para>
-/// <para>Пока запрос пуст, панель показывает «Где искать» — плитки разделов с числом данных в
-/// базах — и недавние запросы; справки по записи запроса в панели нет.</para>
+/// <para>Над списком всегда «Где искать» — плитки разделов. Число на плитке — пока запрос пуст,
+/// сколько этого в базах, когда набран — сколько найдено в разделе; пока база ищет записи, у «Все»
+/// и «Записи» вместо числа «…». Пока запрос пуст, под плитками — недавние запросы; справки по
+/// записи запроса в панели нет.</para>
 /// <para>Язык запроса, разделы, подсказки и плитки — как в макете (mockup/js/search.js,
 /// mockup/js/titlebar.js); подробно — docs/developer/features/data-search.md.</para>
 /// </summary>
@@ -74,7 +76,6 @@ public partial class DataSearchPanel : UserControl
 
     private SearchKind? _scope;
     private readonly Dictionary<SearchKind, int> _shown = [];
-    private readonly List<(SearchKind? Kind, Chip Chip)> _chips = [];
     private readonly List<(SearchKind? Kind, Tile Tile)> _tiles = [];
     private readonly List<RowAction> _actions = [];
     private readonly List<Border> _rows = [];
@@ -91,7 +92,7 @@ public partial class DataSearchPanel : UserControl
     private CancellationTokenSource? _recordsSearch;
     private readonly DispatcherTimer _recordTimer;
     private bool _renderQueued;
-    private bool _chipPressed;
+    private bool _tilePressed;
     private IInputElement? _focusBefore;
 
     private enum RowKind { Replace, Query, More, Open }
@@ -107,7 +108,6 @@ public partial class DataSearchPanel : UserControl
             _               => "query " + Text,
         };
     }
-    private sealed record Chip(Button Button, Path? Icon, TextBlock Count);
     private sealed record Tile(Button Button, Path Icon, TextBlock Count);
 
     public DataSearchPanel()
@@ -122,7 +122,6 @@ public partial class DataSearchPanel : UserControl
             StartRecords();
         };
 
-        BuildScopes();
         BuildTiles();
         BuildKeys();
         AddHandler(KeyDownEvent, OnPanelKeyDown, RoutingStrategies.Tunnel);
@@ -356,14 +355,9 @@ public partial class DataSearchPanel : UserControl
         var hints = _catalog?.Vocabulary.Suggest(text, caret) ?? [];
         AddSection("Подсказки", hints.Select(hint => (Control)AddRow(SuggestionRow(hint), new RowAction(RowKind.Replace, Hint: hint))).ToList());
 
-        // Пустой запрос: «Где искать» (плитки над списком) и недавние запросы. Кнопок разделов над
-        // списком нет: их место заняли плитки.
-        var blank = text.Trim().Length == 0;
-        Where.IsVisible     = blank;
-        ScopesBar.IsVisible = !blank;
-        if (blank)
+        // Пустой запрос: под плитками «Где искать» — недавние запросы.
+        if (text.Trim().Length == 0)
         {
-            UpdateTiles();
             AddSection("Недавние запросы", Recent.Select(recent =>
                 (Control)AddRow(RecentRow(recent), new RowAction(RowKind.Query, Text: recent))).ToList(),
                 action: HeadingAction("Очистить", ClearRecent));
@@ -382,7 +376,7 @@ public partial class DataSearchPanel : UserControl
             else Results.Children.Add(waiting ? Searching() : Empty(total));
         }
 
-        UpdateChips(effective, counts);
+        UpdateTiles(effective, counts);
         UpdateCount(text, effective, total, _scope is { } scope ? counts[scope] : total);
 
         // Выбран вариант, который откроет Enter: подсказка, иначе первое найденное. Новая порция
@@ -665,81 +659,28 @@ public partial class DataSearchPanel : UserControl
         Count.Text = "Найдено: " + shownText + (shownText == totalText || _recordsRunning ? "" : " из " + totalText);
     }
 
-    // ── Разделы ──────────────────────────────────────────────────────────────
+    // ── Выбор раздела ────────────────────────────────────────────────────────
 
-    private void BuildScopes()
-    {
-        AddChip(null, "Все", null);
-        foreach (var kind in SearchCatalog.Kinds) AddChip(kind.Kind, kind.Title, kind.Icon);
-        // Щелчок по разделу оставляет фокус в поле запроса; клавиатурой фокус остается на разделе.
-        Scopes.AddHandler(PointerPressedEvent, (_, _) => _chipPressed = true, RoutingStrategies.Tunnel, handledEventsToo: true);
-    }
-
-    private void AddChip(SearchKind? kind, string title, string? icon)
-    {
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-        Path? path = null;
-        if (icon is not null)
-        {
-            var box = Icon(icon, 14, Brush("BrushSecondaryText"));
-            path = (Path)((Canvas)box.Child!).Children[0];
-            content.Children.Add(box);
-        }
-        content.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
-        var count = new TextBlock { VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
-        content.Children.Add(count);
-        var button = new Button { Classes = { "scope" }, Content = content, Margin = new Thickness(0, 0, 6, 0) };
-        button.Click += (_, _) =>
-        {
-            var byPointer = _chipPressed;
-            _chipPressed = false;
-            ChooseScope(kind, focusChip: !byPointer);
-        };
-        _chips.Add((kind, new Chip(button, path, count)));
-        Scopes.Children.Add(button);
-    }
-
-    private void ChooseScope(SearchKind? kind, bool focusChip)
+    private void ChooseScope(SearchKind? kind, bool focusTile)
     {
         _scope = kind;
         _shown.Clear();
         Render(resetActive: true);
-        if (focusChip) ScopeButton(kind).Focus(NavigationMethod.Directional);
+        if (focusTile) ScopeButton(kind).Focus(NavigationMethod.Directional);
         else Query.Focus();
     }
 
-    // Раздел как кнопка выбора: пока запрос пуст — плитка «Где искать», иначе — кнопка над списком.
-    private Button ScopeButton(SearchKind? kind) =>
-        Where.IsVisible ? _tiles.First(t => t.Kind == kind).Tile.Button : _chips.First(c => c.Kind == kind).Chip.Button;
+    // Раздел как кнопка выбора — плитка «Где искать».
+    private Button ScopeButton(SearchKind? kind) => _tiles.First(t => t.Kind == kind).Tile.Button;
 
-    // Внутри ли кнопок разделов: плиток или кнопок над списком.
-    private bool InScopes(Visual source) => Scopes.IsVisualAncestorOf(source) || Where.IsVisualAncestorOf(source);
-
-    private void UpdateChips(bool effective, IReadOnlyDictionary<SearchKind, int> counts)
-    {
-        var total = counts.Values.Sum();
-        foreach (var (kind, chip) in _chips)
-        {
-            var current = kind == _scope;
-            var count   = kind is { } k ? counts[k] : total;
-            // Числа «Все» и «Записи» известны, когда база ответила.
-            var known = effective && !(_recordsRunning && kind is null or SearchKind.Record);
-            chip.Button.Classes.Set("checked", current);
-            chip.Button.Classes.Set("empty", known && count == 0);
-            // Как одна группа выбора: клавишей Tab попадают только на выбранный раздел.
-            chip.Button.IsTabStop = current;
-            chip.Count.IsVisible  = known;
-            chip.Count.Text       = kind is null || kind == SearchKind.Record ? (_recordsMore ? $"{count}+" : count.ToString()) : count.ToString();
-            chip.Count.Foreground = Brush(current ? "BrushAccent" : "BrushSecondaryText");
-            if (chip.Icon is not null) chip.Icon.Stroke = Brush(current ? "BrushAccent" : "BrushSecondaryText");
-        }
-    }
+    // Внутри ли плиток «Где искать».
+    private bool InScopes(Visual source) => Where.IsVisualAncestorOf(source);
 
     // ── Где искать ───────────────────────────────────────────────────────────
 
-    // Плитки пустого запроса: «Все» и виды данных. Сверху значок и название, снизу — что ищется и
-    // сколько этого в базах; полностью «где ищет» — в подсказке. Выбор плитки — тот же раздел,
-    // что у кнопок над найденным.
+    // Плитки «Все» и виды данных — над списком, и у пустого запроса, и у набранного. Сверху значок и
+    // название, под ними крупно число, ниже — что ищется; у каждой строки вся ширина плитки, они не
+    // теснят друг друга. Полностью «где ищет» — в подсказке. Выбор плитки — раздел поиска.
     private void BuildTiles()
     {
         var heading = Heading("Где искать", bold: false, icon: null);
@@ -748,12 +689,12 @@ public partial class DataSearchPanel : UserControl
         heading.Children.Insert(0, note);
         Where.Children.Add(heading);
 
-        var grid = new Grid { Margin = new Thickness(8, 2, 8, 4) };
+        var grid = new Grid { Margin = new Thickness(8, 2, 8, 0) };
         KeyboardNavigation.SetTabNavigation(grid, KeyboardNavigationMode.Once);
         AddTile(grid, null, "Все", "IconDatabase", "везде сразу", "группы, коллекции, свойства и записи");
         foreach (var kind in SearchCatalog.Kinds) AddTile(grid, kind.Kind, kind.Title, kind.Icon, kind.Hint, kind.Where);
         Where.Children.Add(grid);
-        Where.AddHandler(PointerPressedEvent, (_, _) => _chipPressed = true, RoutingStrategies.Tunnel, handledEventsToo: true);
+        Where.AddHandler(PointerPressedEvent, (_, _) => _tilePressed = true, RoutingStrategies.Tunnel, handledEventsToo: true);
     }
 
     private void AddTile(Grid grid, SearchKind? kind, string title, string iconKey, string hint, string where)
@@ -765,60 +706,64 @@ public partial class DataSearchPanel : UserControl
         top.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
         var count = new TextBlock
         {
-            Classes = { "tileCount" }, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Bottom, LineHeight = 18,
+            Classes = { "tileCount" }, Margin = new Thickness(0, 3, 0, 0), LineHeight = 20,
             FontSize = Resource("FontSizeMedium", 16.0), FontWeight = Resource("FontWeightBold", FontWeight.SemiBold),
         };
-        var low = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 3, 0, 0) };
-        DockPanel.SetDock(count, global::Avalonia.Controls.Dock.Right);
-        low.Children.Add(count);
-        low.Children.Add(new TextBlock
-        {
-            Text = hint, Foreground = Brush("BrushSecondaryText"), FontSize = Resource("FontSizeSmall", 10.0),
-            VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 2), TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-        var content = new StackPanel();
+        var content = new StackPanel { Spacing = 2 };
         content.Children.Add(top);
-        content.Children.Add(low);
+        content.Children.Add(count);
+        content.Children.Add(new TextBlock
+        {
+            Classes = { "tileHint" }, Text = hint, Foreground = Brush("BrushSecondaryText"), FontSize = Resource("FontSizeSmall", 10.0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
         var button = new Button { Classes = { "tile" }, Content = content };
         ToolTip.SetTip(button, $"{title}: {where}");
         button.Click += (_, _) =>
         {
-            var byPointer = _chipPressed;
-            _chipPressed = false;
-            ChooseScope(kind, focusChip: !byPointer);
+            var byPointer = _tilePressed;
+            _tilePressed = false;
+            ChooseScope(kind, focusTile: !byPointer);
         };
         Grid.SetColumn(button, _tiles.Count);
         grid.Children.Add(button);
         _tiles.Add((kind, new Tile(button, (Path)((Canvas)icon.Child!).Children[0], count)));
     }
 
-    // Выбранная плитка — синяя, у остальных значок серый. Числа — сколько в базах того, что видно:
-    // групп, коллекций, свойств и записей; записей больше предела — «10 000+». Пока строение баз
-    // читается, чисел нет.
-    private void UpdateTiles()
+    // Выбранная плитка — синяя, у остальных значок серый. Число — пока условия нет, сколько в базах
+    // того, что видно: групп, коллекций, свойств и записей (записей больше предела — «10 000+»); у
+    // набранного запроса — сколько найдено в разделе (записей больше предела — «100+»). Пока строение
+    // баз читается, вместо чисел «…»; пока база ищет записи — у «Все» и «Записи». Раздел, где ничего
+    // нет, серый.
+    private void UpdateTiles(bool effective, IReadOnlyDictionary<SearchKind, int> found)
     {
         var catalog = _catalog;
         var records = catalog?.RecordCount ?? 0;
-        var more    = catalog?.RecordCountCapped == true;
+        var total   = found.Values.Sum();
         foreach (var (kind, tile) in _tiles)
         {
             var current = kind == _scope;
+            var withRecords = kind is null or SearchKind.Record;
             tile.Button.Classes.Set("checked", current);
             tile.Button.IsTabStop = current;
             tile.Icon.Stroke = Brush(current ? "BrushAccent" : "BrushSecondaryText");
-            if (catalog is null)
+            if (catalog is null || effective && _recordsRunning && withRecords)
             {
-                tile.Count.Text = "";
+                tile.Count.Text = "\u2026";
+                tile.Button.Classes.Set("empty", false);
                 continue;
             }
-            var count = kind switch
-            {
-                null              => catalog.StructureItems.Count + records,
-                SearchKind.Record => records,
-                { } k             => catalog.StructureItems.Count(item => item.Kind == k),
-            };
-            tile.Count.Text = count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)
-                            + (more && kind is null or SearchKind.Record ? "+" : "");
+            var count = effective
+                ? kind is { } shown ? found[shown] : total
+                : kind switch
+                {
+                    null              => catalog.StructureItems.Count + records,
+                    SearchKind.Record => records,
+                    { } k             => catalog.StructureItems.Count(item => item.Kind == k),
+                };
+            var more = withRecords && (effective ? _recordsMore : catalog.RecordCountCapped);
+            tile.Count.Text = count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture) + (more ? "+" : "");
+            tile.Button.Classes.Set("empty", count == 0);
         }
     }
 
@@ -919,12 +864,12 @@ public partial class DataSearchPanel : UserControl
             Close(restoreFocus: true);
             return;
         }
-        // Разделы — одна группа выбора: стрелки и Home/End переключают раздел (и плитки «Где искать»).
+        // Плитки — одна группа выбора: стрелки и Home/End переключают раздел.
         if (e.Source is Visual source && InScopes(source)
             && e.Key is Key.Left or Key.Right or Key.Home or Key.End)
         {
             e.Handled = true;
-            var order = _chips.Select(c => c.Kind).ToList();
+            var order = _tiles.Select(t => t.Kind).ToList();
             var at    = order.IndexOf(_scope);
             var next  = e.Key switch
             {
@@ -933,7 +878,7 @@ public partial class DataSearchPanel : UserControl
                 Key.Right => (at + 1) % order.Count,
                 _         => (at - 1 + order.Count) % order.Count,
             };
-            ChooseScope(order[next], focusChip: true);
+            ChooseScope(order[next], focusTile: true);
             return;
         }
         if (e.Key is Key.Down or Key.Up)
@@ -943,10 +888,10 @@ public partial class DataSearchPanel : UserControl
             return;
         }
         var inQuery = ReferenceEquals(e.Source, Query) || e.Source is Visual v && Query.IsVisualAncestorOf(v);
-        // Из разделов Tab возвращает в поле запроса: фокус не уходит из поиска.
+        // С плиток Tab возвращает в поле запроса: фокус не уходит из поиска.
         if (!inQuery)
         {
-            if (e.Key == Key.Tab && e.Source is Visual chip && InScopes(chip))
+            if (e.Key == Key.Tab && e.Source is Visual tile && InScopes(tile))
             {
                 e.Handled = true;
                 Query.Focus(NavigationMethod.Tab);
@@ -965,7 +910,7 @@ public partial class DataSearchPanel : UserControl
             var hint = _active >= 0 && _active < _actions.Count && _actions[_active].Kind == RowKind.Replace
                 ? _active : _actions.FindIndex(a => a.Kind == RowKind.Replace);
             e.Handled = true;
-            // Подсказок нет — Tab ведет к разделам списка (у пустого запроса — к плиткам).
+            // Подсказок нет — Tab ведет к выбранной плитке «Где искать».
             if (hint < 0) ScopeButton(_scope).Focus(NavigationMethod.Tab);
             else Activate(hint);
         }
