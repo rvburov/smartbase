@@ -45,25 +45,25 @@ public partial class MainWindow
                 RecordId = previous.RecordId == change.RecordId ? change.RecordId : null,
             };
         _relationChanges[key] = change;
-        _relationChangesTimer?.Stop();
         ScheduleRelationChanges();
     }
 
     private long _lastRemotePass;
 
+    // Каждый новый повод перезапускает отсчет с 250 мс, даже если таймер выжидал паузу широких
+    // пересчетов: проход сам снова отложит одни широкие пересчеты на остаток паузы, а проверка
+    // после подключения базы и свои точечные правки ее не ждут.
     private void ScheduleRelationChanges()
     {
         if (_relationChangesRunning) return;
         if (_relationChangesTimer is null)
         {
-            _relationChangesTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            _relationChangesTimer = new DispatcherTimer();
             _relationChangesTimer.Tick += FlushRelationChanges;
         }
-        if (!_relationChangesTimer.IsEnabled)
-        {
-            _relationChangesTimer.Interval = TimeSpan.FromMilliseconds(250);
-            _relationChangesTimer.Start();
-        }
+        _relationChangesTimer.Stop();
+        _relationChangesTimer.Interval = TimeSpan.FromMilliseconds(250);
+        _relationChangesTimer.Start();
     }
 
     private bool MountsInProgress() =>
@@ -183,7 +183,9 @@ public partial class MainWindow
             }
         }
         if (ids.Count == 0) ids.Add(mounted[0].DbId);
-        foreach (var id in ids) ApplyLocalChanges(id, structural, stamp, links);
+        var round = new RefreshPlan.Round();
+        foreach (var id in ids) ApplyLocalChanges(id, structural, stamp, links, round: round);
+        RunRefresh(round, changed: null);
     }
 }
 

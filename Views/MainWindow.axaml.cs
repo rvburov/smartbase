@@ -967,6 +967,7 @@ public partial class MainWindow : Window
         var mounted = _workspace.Mounted;
         var changed = mounted.Where(m => batch.Any(e => string.Equals(e.DbPath, m.Path, StringComparison.OrdinalIgnoreCase)))
                              .Select(m => m.DbId).ToHashSet();
+        var round = new RefreshPlan.Round();
         foreach (var entry in batch)
         {
             // База еще монтируется (миграции, сиды) или уже отключена — ее покажет SyncMountedToUi,
@@ -977,8 +978,9 @@ public partial class MainWindow : Window
 
             _lastChange[db.DbId] = Math.Max(_lastChange.GetValueOrDefault(db.DbId), entry.Stamp);
             ApplyLocalChanges(db.DbId, entry.Structural, entry.Stamp, remote: entry.Remote,
-                hasRemote: entry.HasRemote, changed: changed);
+                hasRemote: entry.HasRemote, changed: changed, round: round);
         }
+        RunRefresh(round, changed);
     }
 
     // Перечитать то, что читало данные раньше коммита stamp. Само правило — RefreshPlan (чистое,
@@ -988,8 +990,11 @@ public partial class MainWindow : Window
     /// <param name="links">Коммит мог поменять ребра связей: блоку ссылок панели есть что перечитать.
     /// Пересчет автосвязей без изменений (<see cref="FlushRelationChanges"/>) их не меняет.</param>
     /// <param name="remote">Только чужие правки: пересчет всего списка таблицы — с паузой.</param>
+    /// <param name="round">Пачка по нескольким базам: здесь перечитываются только боковые панели этой
+    /// базы, остальное вызывающий выполнит один раз (<see cref="RunRefresh"/>). Без пачки — сразу.</param>
     private void ApplyLocalChanges(int dbId, bool structural, long stamp, bool links = true, bool remote = false,
-                                   bool hasRemote = false, IReadOnlySet<int>? changed = null)
+                                   bool hasRemote = false, IReadOnlySet<int>? changed = null,
+                                   RefreshPlan.Round? round = null)
     {
         if (_workspace.Get(dbId) is not { } db) return;
         if (WindowAway)
@@ -1001,6 +1006,8 @@ public partial class MainWindow : Window
         }
 
         // Своя запись ячейки передвигает DataStamp, хотя соседние строки и структура не прочитаны.
+        // Поэтому при чужих правках отметки таблицы и панели не сравниваются, и устаревшими их
+        // признает каждая такая база пачки: перечитываются они один раз, в RunRefresh.
         var screen = new RefreshPlan.Screen(
             CommitStamp:             stamp,
             Structural:              structural,
@@ -1036,20 +1043,37 @@ public partial class MainWindow : Window
         // Подсказка календаря «нет полей-дат» опрашивает базы только после правки структуры.
         if (structural && changed is null) _calendarView?.ForgetCalendarDates();
 
+        // Запоминаем только заблокированные части. Общая отметка боковой панели при чтении
+        // одной базы не меняется, поэтому повтор всего плана снова читал бы три дерева.
+        var waiting = steps.Has(RefreshPlan.Steps.Retry)
+            ? RefreshPlan.After(screen with { CellEditing = false, RecordPanelFocused = false })
+            : RefreshPlan.Steps.None;
+        if (round is not null)
+        {
+            round.Add(steps, waiting, remote);
+            return;
+        }
+        var single = new RefreshPlan.Round();
+        single.Add(steps, waiting, remote);
+        RunRefresh(single, changed);
+    }
+
+    // Разделы, таблица и панель записи — один раз на пачку, после боковых панелей всех ее баз.
+    private void RunRefresh(RefreshPlan.Round round, IReadOnlySet<int>? changed)
+    {
+        var steps = round.Run;
         if (steps.Has(RefreshPlan.Steps.Calendar)) _calendarView?.RefreshAfterCommit(CalendarSidebar.GetActiveIds());
         if (steps.Has(RefreshPlan.Steps.Tasks))    _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true, changed: changed);
 
         if (steps.Has(RefreshPlan.Steps.ConstructorFull))      ConstructorModule.Refresh();
-        else if (steps.Has(RefreshPlan.Steps.ConstructorRows)) RefreshConstructorRows(remote);
+        else if (steps.Has(RefreshPlan.Steps.ConstructorRows)) RefreshConstructorRows(round.RowsRemote);
 
         if (steps.Has(RefreshPlan.Steps.RecordPanel)) RecordPanel.ReloadFromDb();
         if (steps.Has(RefreshPlan.Steps.RecordPanelBacklinks)) RecordPanel.RefreshBacklinks();
 
+        var waiting = round.Waiting;
         if (steps.Has(RefreshPlan.Steps.Retry))
         {
-            // Запоминаем только заблокированные части. Общая отметка боковой панели при чтении
-            // одной базы не меняется, поэтому повтор всего плана снова читал бы три дерева.
-            var waiting = RefreshPlan.After(screen with { CellEditing = false, RecordPanelFocused = false }) & ~steps;
             if (waiting.Has(RefreshPlan.Steps.ConstructorFull) || waiting.Has(RefreshPlan.Steps.ConstructorRows))
             {
                 DeferTable(waiting.Has(RefreshPlan.Steps.ConstructorFull));

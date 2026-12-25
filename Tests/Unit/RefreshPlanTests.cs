@@ -211,6 +211,91 @@ public sealed class RefreshPlanTests
             After(own with { RecordPanelShowsDb = false, RecordPanelFocused = true }));
     }
 
+    // Пачка чужих правок в нескольких базах, каждая из которых показана в открытой таблице (своя
+    // база и базы, на которые таблица ссылается) и в панели записи: при чужих правках отметки
+    // таблицы и панели не сравниваются, поэтому устаревшими их признает каждая база. Перечитать
+    // их нужно один раз на пачку, а боковые панели остаются за каждой базой.
+    [Fact]
+    public void A_batch_over_several_databases_rereads_the_table_and_the_panel_once()
+    {
+        var round = new Round();
+        var own   = AllFresh(structural: true) with { ConstructorStamp = 0, RecordPanelStamp = 0, CalendarSidebarStamp = Old };
+        var other = AllFresh() with { ConstructorShowsDb = false, ConstructorLinksDb = true, ConstructorStamp = 0, RecordPanelStamp = 0 };
+
+        round.Add(After(own), Steps.None, remote: true);
+        round.Add(After(other), Steps.None, remote: true);
+        round.Add(After(other), Steps.None, remote: true);
+
+        // Полная пересборка своей базы покрывает строки, нужные базам по связи.
+        Assert.Equal(Steps.ConstructorFull | Steps.RecordPanel, round.Run);
+        Assert.Equal(Steps.None, round.Waiting);
+        Assert.True(round.RowsRemote);
+    }
+
+    [Fact]
+    public void Own_change_in_the_batch_rereads_rows_without_the_remote_pause()
+    {
+        var rows = After(AllFresh() with { ConstructorStamp = Old });
+        var remoteOnly = new Round();
+        remoteOnly.Add(rows, Steps.None, remote: true);
+        remoteOnly.Add(rows, Steps.None, remote: true);
+        Assert.Equal(Steps.ConstructorRows, remoteOnly.Run);
+        Assert.True(remoteOnly.RowsRemote);
+
+        var mixed = new Round();
+        mixed.Add(rows, Steps.None, remote: true);
+        mixed.Add(rows, Steps.None, remote: false);
+        Assert.False(mixed.RowsRemote);
+
+        // Правка в базе без открытой таблицы не снимает паузу.
+        var elsewhere = new Round();
+        elsewhere.Add(rows, Steps.None, remote: true);
+        elsewhere.Add(Steps.None, Steps.None, remote: false);
+        Assert.True(elsewhere.RowsRemote);
+    }
+
+    // Перечитанная целиком панель читает и блок ссылок: отдельное чтение блока по другой базе пачки
+    // не нужно. Без чтения панели блок по базе-источнику перечитывается.
+    [Fact]
+    public void Whole_panel_in_the_batch_covers_the_backlinks()
+    {
+        var panel  = After(AllFresh() with { RecordPanelStamp = Old });
+        var source = After(AllFresh() with
+        {
+            RecordPanelShowsDb = false, RecordPanelBacklinkSource = true, RecordPanelBacklinksStamp = Old,
+        });
+        Assert.Equal(Steps.RecordPanelBacklinks, source);
+
+        var both = new Round();
+        both.Add(panel, Steps.None, remote: true);
+        both.Add(source, Steps.None, remote: true);
+        Assert.Equal(Steps.RecordPanel, both.Run);
+
+        var only = new Round();
+        only.Add(source, Steps.None, remote: true);
+        Assert.Equal(Steps.RecordPanelBacklinks, only.Run);
+    }
+
+    // Отложенное до конца ввода — только у плана с повтором и только то, что этот план не выполнил.
+    [Fact]
+    public void Waiting_parts_are_collected_from_plans_with_a_retry()
+    {
+        var typing = AllFresh(module: "calendar") with { ConstructorStamp = Old, CellEditing = true, CalendarStamp = Old };
+        var steps = After(typing);
+        var waiting = After(typing with { CellEditing = false, RecordPanelFocused = false });
+
+        var round = new Round();
+        round.Add(steps, waiting, remote: true);
+        round.Add(After(AllFresh() with { RecordPanelStamp = Old }), Steps.Calendar, remote: true);
+
+        Assert.Equal(Steps.Calendar | Steps.RecordPanel | Steps.Retry, round.Run);
+        Assert.Equal(Steps.ConstructorRows, round.Waiting);
+
+        var calm = new Round();
+        calm.Add(After(AllFresh() with { ConstructorStamp = Old }), Steps.ConstructorRows, remote: true);
+        Assert.Equal(Steps.None, calm.Waiting);
+    }
+
     [Fact]
     public void Retry_round_after_typing_finds_the_rest_already_fresh()
     {

@@ -14,8 +14,6 @@ namespace SmartBase.Views;
 /// </summary>
 public static class RefreshPlan
 {
-    /// <summary>Часть экрана читала данные раньше коммита — ей пора перечитать. Равные отметки
-    /// и нулевой коммит (коммитов еще не было) — не устарела.</summary>
     /// <summary>Чужая правка в таблице с отбором или сортировкой пересчитывает весь список — не чаще
     /// раза в этот промежуток: коллега, правящий запись за записью, иначе держал бы такой пересчет
     /// на каждом опросе. Свои правки идут без паузы.</summary>
@@ -26,6 +24,8 @@ public static class RefreshPlan
     public static long RemoteFullReloadWait(long lastAt, long now) =>
         lastAt == 0 ? 0 : Math.Max(0, lastAt + RemoteFullReloadGapMs - now);
 
+    /// <summary>Часть экрана читала данные раньше коммита — ей пора перечитать. Равные отметки
+    /// и нулевой коммит (коммитов еще не было) — не устарела.</summary>
     public static bool IsStale(long readStamp, long commitStamp) => readStamp < commitStamp;
 
     [Flags]
@@ -123,4 +123,49 @@ public static class RefreshPlan
     }
 
     public static bool Has(this Steps steps, Steps step) => (steps & step) != 0;
+
+    /// <summary>
+    /// Планы одной пачки коммитов по нескольким базам. План считается по каждой базе: боковые
+    /// панели перечитывают каждую свою базу. Таблица, панель записи и видимый раздел на экране
+    /// одни — их достаточно перечитать один раз на пачку. При чужих правках отметки таблицы и
+    /// панели не сравниваются: их двигает и своя запись ячейки (<c>MainWindow.ApplyLocalChanges</c>).
+    /// Без пачки правки коллег в N базах, связанных с открытой таблицей, перечитывали бы ее N раз.
+    /// </summary>
+    public sealed class Round
+    {
+        private const Steps Sidebars = Steps.CalendarSidebar | Steps.TasksSidebar | Steps.ConstructorSidebar;
+        private Steps _steps, _waiting;
+        private bool _rowsLocal;
+
+        /// <summary>План одной базы.</summary>
+        /// <param name="waiting">План того же экрана без редактора ячейки и фокуса панели:
+        /// что отложено до конца ввода. Нужен, только если в плане есть <see cref="Steps.Retry"/>.</param>
+        /// <param name="remote">Только чужие правки этой базы.</param>
+        public void Add(Steps steps, Steps waiting, bool remote)
+        {
+            _steps |= steps;
+            if (steps.Has(Steps.Retry)) _waiting |= waiting & ~steps;
+            if (steps.Has(Steps.ConstructorRows) && !remote) _rowsLocal = true;
+        }
+
+        /// <summary>Что выполнить один раз. Полная пересборка таблицы читает и строки, перечитанная
+        /// целиком панель — и блок ссылок. Боковые панели сюда не входят.</summary>
+        public Steps Run
+        {
+            get
+            {
+                var run = _steps & ~Sidebars;
+                if (run.Has(Steps.ConstructorFull)) run &= ~Steps.ConstructorRows;
+                if (run.Has(Steps.RecordPanel))     run &= ~Steps.RecordPanelBacklinks;
+                return run;
+            }
+        }
+
+        /// <summary>Что ждет конца ввода в таблице или панели записи.</summary>
+        public Steps Waiting => _steps.Has(Steps.Retry) ? _waiting : Steps.None;
+
+        /// <summary>Строки таблицы просят только чужие правки: пересчет всего списка — с паузой
+        /// <see cref="RemoteFullReloadGapMs"/>. Своя правка в той же пачке перечитывает сразу.</summary>
+        public bool RowsRemote => !_rowsLocal;
+    }
 }

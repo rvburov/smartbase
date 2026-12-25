@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using SmartBase.Core.Models;
 using SmartBase.Database;
+using SmartBase.Database.Repositories;
 using SmartBase.Utils;
 using SmartBase.Views;
 
@@ -155,6 +156,8 @@ internal static class DatabaseLoadChecks
                 if (!oneOk) faults++;
                 faults += MinimizedPhase(sharedPaths);
                 faults += EditorPhase(sharedPaths[0]);
+                faults += LinkedPhase(sharedPaths);
+                faults += RelationGapPhase(sharedPaths[0]);
                 if (ws.Mounted.Count != expected) throw new InvalidOperationException("Потеряно подключение.");
                 return faults;
             }
@@ -216,6 +219,84 @@ internal static class DatabaseLoadChecks
                 var saved = db.Constructor.GetRecord(record.Id!.Value, true)?.Title == "Своё значение";
                 var ok = stable && saved && title.Text == "Новое имя";
                 Console.WriteLine(ok ? "editor_check ok" : $"editor_check НЕ ПРОШЛО: дерево={stable}, запись={saved}, заголовок={title.Text}");
+                return ok ? 0 : 1;
+            }
+
+            // Пачка чужих правок в четырех базах, и любая из них может показывать данные в открытой
+            // таблице: список свойств-связей забыт, поэтому таблица считает связанной каждую базу.
+            // При чужих правках отметка таблицы не сравнивается, и до 25.12.2026 таблица
+            // перечитывалась по разу на базу пачки. Теперь — один раз, как при правке одной базы.
+            int LinkedPhase(string[] shared)
+            {
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic |
+                                                              System.Reflection.BindingFlags.Instance;
+                void Wait(int ms)
+                {
+                    var until = clock.ElapsedMilliseconds + ms;
+                    while (clock.ElapsedMilliseconds < until) Pump();
+                }
+                var db = ws.Mounted.Single(m => m.Path == shared[0]);
+                var col = db.Constructor.GetAllCollections().First();
+                var module = window.FindControl<Views.ConstructorDb.ConstructorControllerView>("ConstructorModule")!;
+                typeof(MainWindow).GetMethod("ShowModule", flags)!.Invoke(window, ["constructor"]);
+                typeof(MainWindow).GetField("_currentConstructorDbId", flags)!.SetValue(window, db.DbId);
+                module.OpenFrom(db.Constructor, col.Id!.Value, col.Name);
+                typeof(MainWindow).GetMethod("ApplyConstructorContentVisibility", flags)!.Invoke(window, [true]);
+                var batch = (ChangeBatch)typeof(MainWindow).GetField("_localChanges", flags)!.GetValue(window)!;
+                var flush = typeof(MainWindow).GetMethod("FlushLocalChanges", flags)!;
+                var file = Path.GetFileName(shared[0]);
+                int Reads(string phase, string[] paths)
+                {
+                    Wait(1500);
+                    Report(phase + "_before");
+                    ConstructorRepository.ForgetRelationCatalog();
+                    var stamp = ChangeBus.Now();
+                    foreach (var path in paths)
+                        batch.Add(path, [new ChangeBus.Change("update", "record", null)], stamp, remote: true);
+                    flush.Invoke(window, null);
+                    Wait(1500);
+                    return Report(phase).GetValueOrDefault(file);
+                }
+                var one = Reads("linked_remote1", [shared[0]]);
+                var four = Reads("linked_remote4", shared);
+                var ok = one > 0 && four <= one + 2;
+                Console.WriteLine(ok ? $"linked_check ok: одна база={one}, четыре={four}"
+                    : $"linked_check НЕ ПРОШЛО: чтений таблицы при одной базе={one}, при четырех={four}");
+                return ok ? 0 : 1;
+            }
+
+            // Пауза широких пересчетов автосвязей по чужим правкам (5 с) не задерживает проход после
+            // подключения базы: он начинается через 0,25 с, а не после остатка паузы.
+            int RelationGapPhase(string path)
+            {
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic |
+                                                              System.Reflection.BindingFlags.Instance;
+                void Wait(int ms)
+                {
+                    var until = clock.ElapsedMilliseconds + ms;
+                    while (clock.ElapsedMilliseconds < until) Pump();
+                }
+                var type = typeof(MainWindow);
+                var running = type.GetField("_relationChangesRunning", flags)!;
+                var all = type.GetField("_relationRefreshAll", flags)!;
+                var pending = (System.Collections.ICollection)type.GetField("_relationChanges", flags)!.GetValue(window)!;
+                bool Idle() => running.GetValue(window) is false && all.GetValue(window) is false && pending.Count == 0;
+                var deadline = clock.ElapsedMilliseconds + 10000;
+                while (!Idle() && clock.ElapsedMilliseconds < deadline) Pump();
+                var db = ws.Mounted.Single(m => m.Path == path);
+                // Только что прошел широкий пересчет: следующий ждет паузу.
+                type.GetField("_lastRemotePass", flags)!.SetValue(window, Environment.TickCount64);
+                type.GetMethod("QueueRelationChange", flags)!.Invoke(window,
+                    [new RelationDataChange(db.Constructor.DbPath, RelationDbResolver.DbIdFor(db.Constructor),
+                                            RelationDataChange.AnyCollection)]);
+                Wait(600);
+                var held = pending.Count == 1 && running.GetValue(window) is false;
+                type.GetMethod("QueueAllRelationRefreshes", flags)!.Invoke(window, [false]);
+                Wait(700);
+                var started = all.GetValue(window) is false;
+                var ok = held && started;
+                Console.WriteLine(ok ? "relation_gap_check ok"
+                    : $"relation_gap_check НЕ ПРОШЛО: пауза шла={held}, проход начался={started}");
                 return ok ? 0 : 1;
             }
 
