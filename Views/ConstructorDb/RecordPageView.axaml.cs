@@ -357,11 +357,11 @@ public partial class RecordPageView : UserControl
         var collectionId = _vm.CollectionId;
         var previous = _vm;
         var repo = _repo;
+        if (SharedCellEdits.Busy(repo)) { ReloadLater(); return; }
         if (repo.NeedsRelationSnapshot)
         {
             var stamp = DataStamp;
             var edits = _edits;
-            if (SharedCellEdits.Busy(repo)) { ReloadLater(); return; }
             var page = await ReadSharedAsync(repo, recordId);
             // Пока шло чтение, в панели набирали или открыли ту же запись заново со снимком постарше:
             // прочитанное показывать нельзя. Перечитываем после паузы — иначе чужая правка, ради
@@ -982,7 +982,7 @@ public partial class RecordPageView : UserControl
         if (_vm is null) return;
         _edits++;
         ApplyFileSideEffects(_vm.SaveTitleInput(text));   // «Название» — источник авто-file: обновить файл-ячейки
-        if (_repo?.UsesSharedCellQueue != true) NotifyRecordChanged();
+        if (_repo?.UsesQueuedCellEdits != true) NotifyRecordChanged();
 
         var shown = _vm.EditableTitle;
         if (source != TitleSource.Header) HeaderBar.SetTitle(shown);
@@ -1623,7 +1623,7 @@ public partial class RecordPageView : UserControl
     {
         _edits++;
         ApplyFileSideEffects(row.Persist());
-        if (_repo?.UsesSharedCellQueue != true) NotifyRecordChanged();
+        if (_repo?.UsesQueuedCellEdits != true) NotifyRecordChanged();
         PropertiesHost.RefreshValues();
     }
 

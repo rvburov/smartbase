@@ -23,8 +23,8 @@ internal static class MultiUserBench
         {
             Console.Error.WriteLine(ex.Message);
             Console.Error.WriteLine("multiuser --provider sqlite|postgres [--profile wal|shared] " +
-                "[--scenario lifecycle|hotcell|rollback|planning|access|structure] [--clients 1000] [--rounds 1] " +
-                "[--timeout-seconds 180] [--p95-ms N] [--out НОВАЯ_ПАПКА]");
+                "[--scenario lifecycle|hotcell|rollback|planning|mixed|same-record|access|structure] [--clients 1000] [--rounds 1] " +
+                "[--timeout-seconds 180] [--spread-seconds N] [--p95-ms N] [--out НОВАЯ_ПАПКА]");
             return 2;
         }
 
@@ -45,6 +45,8 @@ internal static class MultiUserBench
             var scenario = options.Scenario switch
             {
                 "planning" => MultiUserPlanningScenario.Create(fixture),
+                "mixed" => new MultiUserMixedScenario(fixture),
+                "same-record" => new MultiUserSameRecordScenario(fixture),
                 "access" => MultiUserAccessScenario.Create(fixture),
                 "structure" => MultiUserStructureScenario.Create(fixture),
                 _ => (IMultiUserScenario?)null,
@@ -65,6 +67,16 @@ internal static class MultiUserBench
             var peakActive = 0;
             var timedOut = false;
             var limit = TimeSpan.FromSeconds(options.TimeoutSeconds);
+            var sameRecord = scenario as MultiUserSameRecordScenario;
+            var monitor = scenario is MultiUserMixedScenario or MultiUserSameRecordScenario
+                ? new MultiUserConnectionMonitor(fixture.Connection) : null;
+
+            void Fail(MultiUserClient client, Exception ex)
+            {
+                client.Failure = MultiUserFailure.From(ex);
+                // Без одного из участников продолжать передачу хода и ждать общего снимка нельзя.
+                if (sameRecord is not null) stop.Cancel();
+            }
 
             void Client(MultiUserClient client)
             {
@@ -79,6 +91,7 @@ internal static class MultiUserBench
                     context.Database.OpenConnection();
                     client.OpenMilliseconds = open.Elapsed.TotalMilliseconds;
                     client.Connected = true;
+                    using var watch = monitor?.Watch(context.Database.GetDbConnection(), client);
                     var permissions = new PermissionService(context);
                     permissions.Reload();
                     var repo = new ConstructorRepository(context) { Permissions = permissions };
@@ -90,9 +103,16 @@ internal static class MultiUserBench
                     announced = true;
                     start.Wait(stop.Token);
                     if (stop.IsCancellationRequested) return;
-                    // После доказанного одновременного открытия соединения живут как в
-                    // приложении: EF открывает их для команды и возвращает в пул после нее.
-                    context.Database.CloseConnection();
+                    // При контроле связи до конца работы наблюдаем за исходным подключением. В других
+                    // сценариях EF по-прежнему возвращает соединение в пул после команды.
+                    if (monitor is null) context.Database.CloseConnection();
+                    // Все сессии уже открыты. При равномерном старте ждущие своего
+                    // времени участники еще не считаются активными.
+                    if (options.SpreadSeconds > 0 && options.Clients > 1)
+                    {
+                        var delay = TimeSpan.FromSeconds((double)options.SpreadSeconds * client.Id / (options.Clients - 1));
+                        if (stop.Token.WaitHandle.WaitOne(delay)) return;
+                    }
                     client.Started = true;
                     var concurrent = Interlocked.Increment(ref active);
                     int old;
@@ -111,7 +131,7 @@ internal static class MultiUserBench
                     }
                     finally { Interlocked.Decrement(ref active); }
                 }
-                catch (Exception ex) { client.Failure = MultiUserFailure.From(ex); }
+                catch (Exception ex) { Fail(client, ex); }
                 finally
                 {
                     if (!announced) ready.Signal();
@@ -132,7 +152,7 @@ internal static class MultiUserBench
                 }
                 catch (Exception ex)
                 {
-                    client.Failure = MultiUserFailure.From(ex);
+                    Fail(client, ex);
                     ready.Signal();
                     finished.Signal();
                 }
@@ -152,8 +172,10 @@ internal static class MultiUserBench
             checks.Add(new("Все запрошенные сессии одновременно готовы к старту", prepared == options.Clients));
             var elapsed = Stopwatch.StartNew();
             start.Set();
-            while (!finished.Wait(TimeSpan.FromSeconds(5)))
+            monitor?.Probe();
+            while (!finished.Wait(TimeSpan.FromSeconds(monitor is null ? 5 : 1)))
             {
+                monitor?.Probe();
                 Console.WriteLine($"Завершено {clients.Count(c => c.Completed)}/{options.Clients}, " +
                     $"ошибок {clients.Count(c => c.Failure is not null)}, {elapsed.Elapsed.TotalSeconds:F0} с");
                 if (elapsed.Elapsed > limit)
@@ -177,6 +199,7 @@ internal static class MultiUserBench
                 }
             }
             elapsed.Stop();
+            sameRecord?.Dispose();
             timedOut |= elapsed.Elapsed > limit;
             ready.Dispose();
             finished.Dispose();
@@ -185,6 +208,11 @@ internal static class MultiUserBench
             checks.Add(new("Прогон завершен без таймаута", !timedOut));
             checks.Add(new("Каждая сессия завершила все циклы без ошибок",
                 clients.All(c => c.Completed && c.CompletedRounds == options.Rounds && c.Failure is null)));
+            if (monitor is not null)
+            {
+                monitor.Probe();
+                checks.AddRange(monitor.Checks(clients));
+            }
             var verificationFailures = new List<MultiUserFailure>();
             void Verify(string name, Func<IEnumerable<MultiUserCheck>> verify)
             {
@@ -202,7 +230,7 @@ internal static class MultiUserBench
                 Verify("Сверка результатов модуля выполнена", () => scenario.Verify(clients));
                 Verify("Проверка целостности выполнена", () => MultiUserWorkload.VerifyIntegrity(fixture, clients));
             }
-            var operations = Summarize(clients);
+            var operations = Summarize(clients.SelectMany(c => c.Samples));
             if (options.P95Milliseconds is { } p95)
                 checks.Add(new("p95 каждой операции укладывается в заданный предел",
                     operations.Count > 0 && operations.All(o => o.P95Milliseconds <= p95)));
@@ -223,12 +251,26 @@ internal static class MultiUserBench
                     CallerManagedPostgresTransactionsUseRepositoryLimit = false,
                 },
                 RequestedClients = options.Clients,
+                options.Rounds,
+                options.SpreadSeconds,
                 ConnectedClients = clients.Count(c => c.Connected),
                 ReadyClients = prepared,
                 StartedClients = clients.Count(c => c.Started),
                 ClientsWithSuccessfulOperations = clients.Count(c => c.Samples.Any(s => s.Success)),
                 CompletedClients = clients.Count(c => c.Completed),
+                SameRecord = sameRecord is null ? null : new
+                {
+                    sameRecord.Ordered, sameRecord.Accepted, sameRecord.Conflicts,
+                    sameRecord.Overwritten, sameRecord.HistoryRows, sameRecord.FinalValue,
+                    RaceTimings = Summarize(sameRecord.RaceTimings),
+                },
+                MixedRecords = scenario is not MultiUserMixedScenario ? null : new
+                {
+                    Planned = 3 * options.Clients * options.Rounds,
+                    Acknowledged = clients.Sum(c => c.Records.Count),
+                },
                 PeakActiveSessions = peakActive,
+                ConnectionHealth = monitor?.Report(clients),
                 SetupSeconds = setup.Elapsed.TotalSeconds,
                 RunSeconds = elapsed.Elapsed.TotalSeconds,
                 SuccessfulOperationsPerSecond = operations.Sum(o => o.Successful) / Math.Max(elapsed.Elapsed.TotalSeconds, .001),
@@ -242,13 +284,13 @@ internal static class MultiUserBench
                 Clients = clients.Select(c => new
                 {
                     c.Id, c.Connected, c.Ready, c.Started, c.Completed, c.CompletedRounds,
-                    c.OpenMilliseconds, c.FailedOperation, c.Failure,
+                    c.OpenMilliseconds, c.FailedOperation, c.Failure, c.Interruptions,
                     AcknowledgedRecords = c.Records.Values,
                 }),
                 Limitations = new[]
                 {
                     "Независимые сессии в одном процессе на одной машине; это не 1000 окон/компьютеров.",
-                    "1000 готовых сессий входят в обычные очереди приложения: SQLite EF-транзакции пишут по одной, PostgreSQL WriteScope — до 16. Очереди не координируют разные процессы.",
+                    "Готовые сессии входят в очереди приложения. SQLite EF-транзакции пишут по одной, PostgreSQL WriteScope — до 16. Очереди не координируют разные процессы.",
                     "Идентичность задана тестовым scope; вход из разных ОС не моделируется. Маски доступа проверяются отдельным сценарием access.",
                     "Профиль shared на локальном диске не моделирует SMB/NFS, задержку или отказ сети.",
                     "Замеры относятся к этой фикстуре и машине; без --p95-ms задержки не имеют продуктового порога.",
@@ -256,6 +298,14 @@ internal static class MultiUserBench
             };
             var reportPath = Path.Combine(directory, "report.json");
             File.WriteAllText(reportPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+            if (report.SameRecord is { } edits)
+                Console.WriteLine($"Общая запись: по очереди проверено {edits.Ordered}, из общего снимка принято {edits.Accepted}, " +
+                    $"конфликтов {edits.Conflicts}, затерто {edits.Overwritten}, в журнале {edits.HistoryRows}");
+            if (report.MixedRecords is { } records)
+                Console.WriteLine($"Итог: завершили {report.CompletedClients}/{options.Clients}, " +
+                    $"подтверждено записей {records.Acknowledged}/{records.Planned}, " +
+                    $"пик активных сессий {peakActive}, разрыв у {clients.Count(c => c.Interruptions > 0)}, " +
+                    $"таймаут у {clients.Count(c => c.Failure?.Kind == "timeout")}");
             Console.WriteLine("Операция              Успех  Ошибка   p50 мс   p95 мс   p99 мс    max мс");
             foreach (var operation in operations)
                 Console.WriteLine($"{operation.Name,-22}{operation.Successful,6}{operation.Failed,8}" +
@@ -281,8 +331,8 @@ internal static class MultiUserBench
         // Фикстуры намеренно не удаляются: имя новой PG-базы и папка записаны в отчете.
     }
 
-    private static List<MultiUserOperation> Summarize(IEnumerable<MultiUserClient> clients) => clients
-        .SelectMany(c => c.Samples).GroupBy(s => s.Name).OrderBy(g => g.Key).Select(g =>
+    private static List<MultiUserOperation> Summarize(IEnumerable<MultiUserSample> samples) => samples
+        .GroupBy(s => s.Name).OrderBy(g => g.Key).Select(g =>
         {
             var times = g.Select(s => s.Milliseconds).Order().ToArray();
             double P(double p) => times[Math.Clamp((int)Math.Ceiling(times.Length * p) - 1, 0, times.Length - 1)];
@@ -292,13 +342,13 @@ internal static class MultiUserBench
 }
 
 internal sealed record MultiUserOptions(string Provider, string Profile, string Scenario,
-    int Clients, int Rounds, int TimeoutSeconds, double? P95Milliseconds, string? Output)
+    int Clients, int Rounds, int TimeoutSeconds, int SpreadSeconds, double? P95Milliseconds, string? Output)
 {
     internal static MultiUserOptions Parse(string[] args)
     {
         var values = new Dictionary<string, string>();
         var known = new HashSet<string> { "--provider", "--profile", "--scenario", "--clients", "--rounds",
-            "--timeout-seconds", "--p95-ms", "--out" };
+            "--timeout-seconds", "--spread-seconds", "--p95-ms", "--out" };
         for (var i = 0; i < args.Length; i += 2)
         {
             if (!known.Contains(args[i]) || i + 1 >= args.Length || !values.TryAdd(args[i], args[i + 1]))
@@ -317,8 +367,8 @@ internal sealed record MultiUserOptions(string Provider, string Profile, string 
         if (provider is not ("sqlite" or "postgres")) throw new ArgumentException("--provider: sqlite или postgres");
         if (provider == "sqlite" ? profile is not ("wal" or "shared") : profile != "server")
             throw new ArgumentException("--profile: wal/shared только для SQLite; у PostgreSQL профиль server");
-        if (scenario is not ("lifecycle" or "hotcell" or "rollback" or "planning" or "access" or "structure"))
-            throw new ArgumentException("--scenario: lifecycle, hotcell, rollback, planning, access или structure");
+        if (scenario is not ("lifecycle" or "hotcell" or "rollback" or "planning" or "mixed" or "same-record" or "access" or "structure"))
+            throw new ArgumentException("--scenario: lifecycle, hotcell, rollback, planning, mixed, same-record, access или structure");
         double? p95 = null;
         if (values.TryGetValue("--p95-ms", out var threshold))
         {
@@ -327,8 +377,13 @@ internal sealed record MultiUserOptions(string Provider, string Profile, string 
                 throw new ArgumentException("--p95-ms: нужно положительное число в миллисекундах");
             p95 = n;
         }
-        return new(provider, profile, scenario, Number("--clients", 1000, 1000), Number("--rounds", 1, 10000),
-            Number("--timeout-seconds", 180, 3600), p95,
+        var maxClients = provider == "postgres" && scenario == "mixed" ? 2000 : 1000;
+        var timeout = Number("--timeout-seconds", 180, 3600);
+        var spread = values.ContainsKey("--spread-seconds") ? Number("--spread-seconds", 1, 3599) : 0;
+        if (spread > 0 && (scenario != "mixed" || spread >= timeout))
+            throw new ArgumentException("--spread-seconds доступен только для mixed, интервал должен быть короче таймаута");
+        return new(provider, profile, scenario, Number("--clients", 1000, maxClients), Number("--rounds", 1, 10000),
+            timeout, spread, p95,
             values.TryGetValue("--out", out var path) ? Path.GetFullPath(path) : null);
     }
 }
@@ -338,6 +393,7 @@ internal sealed class MultiUserClient(int id)
     internal int Id { get; } = id;
     internal bool Connected, Ready, Started, Completed;
     internal int CompletedRounds;
+    internal int Interruptions;
     internal double OpenMilliseconds;
     internal MultiUserFailure? Failure;
     internal string? FailedOperation;
@@ -362,7 +418,7 @@ internal sealed record MultiUserOperation(string Name, int Successful, int Faile
     double P50Milliseconds, double P95Milliseconds, double P99Milliseconds, double MaxMilliseconds);
 internal sealed record MultiUserCheck(string Name, bool Passed, string? Detail = null);
 internal sealed record MultiUserExpectedRecord(int Id, int CollectionId, string Title, string Text, string Date, string Author);
-internal sealed record MultiUserFailure(string Code, string Message)
+internal sealed record MultiUserFailure(string Code, string Message, string Kind)
 {
     internal static MultiUserFailure From(Exception ex)
     {
@@ -373,6 +429,9 @@ internal sealed record MultiUserFailure(string Code, string Message)
             Microsoft.Data.Sqlite.SqliteException sqlite => $"SQLite:{sqlite.SqliteErrorCode}/{sqlite.SqliteExtendedErrorCode}",
             _ => root.GetType().Name,
         };
-        return new(code, root.Message);
+        var kind = DbHealthMonitor.IsBusyError(ex) ? "busy"
+            : root is TimeoutException ? "timeout"
+            : DbHealthMonitor.IsUnavailableError(ex) ? "unavailable" : "other";
+        return new(code, root.Message, kind);
     }
 }

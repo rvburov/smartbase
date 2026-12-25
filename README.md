@@ -264,13 +264,15 @@ dotnet test SmartBase.sln       # оба набора ядра
 
 ```bash
 dotnet run -c Release --project Tests/Benchmarks  -- <команда>   # перф-замеры
+./Tests/run-concurrency.sh --ramp     # связь и сохранность данных при росте нагрузки на SQLite и тестовый PostgreSQL
+./Tests/run-concurrency.sh --scenario same-record --clients 1000 --timeout-seconds 300  # правки одной ячейки
 dotnet run -c Release --project Tests/DbGenerator                # генератор большого стенда
 dotnet run -c Release --project Tests/MultiProcess -- <режим>    # многопроцессные проверки
 ```
 
 Обзор и принципы разделения тестов — [docs/developer/testing/overview.md](docs/developer/testing/overview.md).
 Проверка одновременного создания, правок, дублирования, переноса и удаления на SQLite и
-PostgreSQL (до 1000 сессий), критерии успеха и ограничения стенда —
+PostgreSQL (до 1000 сессий, для `mixed` на PostgreSQL до 2000), критерии успеха и ограничения стенда —
 [concurrency.md](docs/developer/testing/concurrency.md).
 
 ### Система дизайна и макет интерфейса

@@ -1413,7 +1413,18 @@ int RunKeys()
     var headMenu = table.LastOpenedMenu;
     Expect(cellMenu is { IsOpen: false } && rowMenu is { IsOpen: false } && headMenu is { IsOpen: true }
            && ContextMenuDismiss.Count == 1, $"правый щелчок мимо меню: прежнее закрыто, открыто одно ({ContextMenuDismiss.Count})");
-    Click(CellNow(8, textKey));
+    // Высота меню зависит от шрифта. Восьмая строка под заголовком может оказаться
+    // внутри меню, поэтому сверяем точку на сетке с фактическими границами.
+    if (headMenu is null) throw new InvalidOperationException("Не открылось меню заголовка");
+    var menuTop = headMenu.TranslatePoint(new Point(0, 0), w)
+        ?? throw new InvalidOperationException("Не удалось определить положение меню заголовка");
+    var menuRect = new Rect(menuTop, headMenu.Bounds.Size);
+    var underHeader = CellNow(8, textKey);
+    var outsideMenu = menuRect.Contains(underHeader) ? CellNow(8, num) : underHeader;
+    Expect(menuRect.Width > 0 && menuRect.Height > 0 && new Rect(w.Bounds.Size).Contains(outsideMenu)
+           && !menuRect.Contains(outsideMenu),
+           $"точка нажатия {outsideMenu} вне меню {menuRect}, ячейка под заголовком {underHeader}");
+    Click(outsideMenu);
     Expect(headMenu is { IsOpen: false } && ContextMenuDismiss.Count == 0, "клик мимо меню закрывает его");
 
     // Нажатие внутри меню и в его подменю меню не закрывает; разделитель — место без действия.
@@ -1670,7 +1681,26 @@ int RunEdit()
     // Второй клик по той же ячейке через паузу больше двойного — «медленный» второй клик.
     void OpenBySecondClick(int row, string key) { Click(Center(row, key)); Pause(600); Click(Center(row, key)); }
     TextBox? Box() => p.Editor.Editor as TextBox;
-    string Db(int rid, DbField f) => repo4.GetFieldValues(rid).GetValueOrDefault(f.Id!.Value, "");
+    // Фокус, выделение и текст редактора проверяются без ожидания. Содержимое базы
+    // читаем после подтверждения, включая уведомление панели на потоке окна.
+    void WaitForSave()
+    {
+        if (!WaitUntil(() => !SharedCellEdits.Busy(repo4), TimeSpan.FromSeconds(10)))
+            throw new TimeoutException("Сохранение ячейки не завершилось");
+        Pump();
+        if (SharedCellEdits.Unconfirmed().Any(d => d.Path == repo4.DbPath))
+            throw new InvalidOperationException("Вместо сохранения остался черновик");
+    }
+    string Db(int rid, DbField f)
+    {
+        WaitForSave();
+        return repo4.GetFieldValues(rid).GetValueOrDefault(f.Id!.Value, "");
+    }
+    string? DbTitle(int rid)
+    {
+        WaitForSave();
+        return repo4.GetRecord(rid, refresh: true)?.Title;
+    }
     CellRange? Range() => table.CurrentCellRange;
     TableRowVm Row(int i) => p.Rows!.TryGetCached(i)!;
     void Reload() { WaitUntil(() => p.QueryTask.IsCompleted && s.VisibleCellsLoaded(), TimeSpan.FromSeconds(20)); Pump(); }
@@ -1863,12 +1893,12 @@ int RunEdit()
     Key(Avalonia.Input.Key.A, RawInputModifiers.Control);
     Key(Avalonia.Input.Key.Delete);
     Key(Avalonia.Input.Key.Enter);
-    Expect(repo4.GetRecord(rid7)?.Title == TitleText.Placeholder, $"стертое название — «{TitleText.Placeholder}»");
+    Expect(DbTitle(rid7) == TitleText.Placeholder, $"стертое название — «{TitleText.Placeholder}»");
     OpenBySecondClick(7, title);
     Expect(Box() is { Text: "" } tb7 && tb7.Watermark as string == TitleText.Placeholder, "в правке пустое поле с серой подсказкой");
     Type("Новое название");
     Key(Avalonia.Input.Key.Enter);
-    Expect(repo4.GetRecord(rid7)?.Title == "Новое название", "набрано и записано");
+    Expect(DbTitle(rid7) == "Новое название", "набрано и записано");
 
     Console.WriteLine("Списки, дата, связь:");
     var rid8  = Row(8).RecordId;
@@ -2106,7 +2136,7 @@ int RunEdit()
     Click(Center(17, title));
     TypeChars("Заголовок набором");
     Key(Avalonia.Input.Key.Enter);
-    Expect(repo4.GetRecord(rid17)?.Title == "Заголовок набором", "«Название» набором — записано");
+    Expect(DbTitle(rid17) == "Заголовок набором", "«Название» набором — записано");
     var rid18 = Row(18).RecordId;
     Click(Center(18, K(fText)));
     Click(Center(19, K(fNum)), RawInputModifiers.Shift);
@@ -2252,6 +2282,45 @@ int RunEdit()
     TypeChars("a");
     Expect(!table.IsCellEditing && table.SelectedColumnKeys.Count > 0 && Range() is null, "выделена колонка — набор правку не открывает");
     Click(Center(14, K(fText)));
+
+    Console.WriteLine("Команда сразу после Enter при занятой записи:");
+    var row14 = Row(14).RecordId;
+    foreach (var conflict in new[] { false, true })
+    {
+        Key(Avalonia.Input.Key.F2);
+        Key(Avalonia.Input.Key.A, RawInputModifiers.Control);
+        var mine = conflict ? "Поздний ввод" : "Ввод перед очисткой";
+        Type(mine);
+        using (var other = new AppDbContext(repo4.DbPath))
+        using (var transaction = other.Database.BeginTransaction())
+        {
+            new SmartBase.Database.Repositories.ConstructorRepository(other)
+                .SetFieldValue(row14, fText.Id!.Value, "Значение соседа");
+            Key(Avalonia.Input.Key.Enter);
+            Expect(SharedCellEdits.Busy(repo4) && !table.IsCellEditing && Row(14)[K(fText)] == mine,
+                   "поле закрыто и показывает ввод до ответа базы");
+            Key(Avalonia.Input.Key.Delete);
+            if (conflict) transaction.Commit();
+            else transaction.Rollback();
+        }
+        if (!conflict)
+        {
+            Expect(WaitUntil(() => Db(row14, fText) == "", TimeSpan.FromSeconds(10)), "быстрый Delete дождался Enter");
+            Reload();
+            Key(Avalonia.Input.Key.Z, RawInputModifiers.Control);
+            Expect(WaitUntil(() => Db(row14, fText) == mine, TimeSpan.FromSeconds(10)), "отмена вернула ввод перед Delete");
+            Reload();
+        }
+        else
+        {
+            Expect(WaitUntil(() => !SharedCellEdits.Busy(repo4), TimeSpan.FromSeconds(10)), "получен отказ при конфликте");
+            Pump();
+            var draft = SharedCellEdits.Unconfirmed().SingleOrDefault(d => d.Path == repo4.DbPath && d.Record == row14);
+            Expect(draft?.Value == mine && repo4.GetFieldValues(row14)[fText.Id!.Value] == "Значение соседа",
+                   "отложенная очистка после конфликта не стирает чужое значение, ввод остался в черновике");
+            if (draft is not null) SharedCellEdits.Discard(draft);
+        }
+    }
 
     w.Close();
     Console.WriteLine();

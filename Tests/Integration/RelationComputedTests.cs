@@ -38,6 +38,36 @@ public sealed class RelationComputedTests
             FieldType = type, ConfigJson = new RelationComputedConfig(s.Relation, target, aggregate).ToConfigJson(),
         });
 
+    [SkippableFact]
+    public void Postgres_single_record_keeps_computed_values_with_and_without_stored_cells()
+    {
+        using var f = new MultiUserTestDatabase("postgres");
+        var repo = f.Repo;
+        var s = Seed(repo);
+        var count = Computed(repo, s, "rollup", "__title__", "count").Id!.Value;
+        var lookup = Computed(repo, s, "lookup", s.Number.ToString()).Id!.Value;
+        Assert.False(f.Manager.Context.DbFieldValues.Any(v => v.RecordId == s.Record));
+        var empty = repo.GetFieldValues(s.Record);
+        Assert.Equal("2", empty[count]);
+        Assert.Equal("10,5, 1,25", empty[lookup]);
+
+        var date = SampleData.AddField(repo, s.Source, "Интервал", "date").Id!.Value;
+        var period = repo.AddField(new DbField
+        {
+            CollectionId = s.Source, Name = "Период", FieldType = "date_period", IsSystem = true,
+            ConfigJson = new DatePeriodConfig(date, Automatic: true).ToConfigJson(),
+        }).Id!.Value;
+        const string interval = "2026-10-28T09:00/2026-10-28T11:00";
+        repo.SetFieldValue(s.Record, date, interval);
+        repo.SetLinks(s.Relation, s.Record, [s.A]);
+        var after = repo.GetFieldValues(s.Record);
+        Assert.Equal("1", after[count]);
+        Assert.Equal("1,25", after[lookup]);
+        Assert.Equal("7200", after[period]);
+        Assert.Equal(interval, after[date]);
+        Assert.DoesNotContain(period, repo.GetFieldValues(s.A).Keys);
+    }
+
     [Fact]
     public void Lookup_formats_target_values_preserves_link_order_and_observes_later_edits()
     {

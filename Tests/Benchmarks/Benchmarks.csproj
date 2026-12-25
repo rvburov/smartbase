@@ -16,6 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="11.2.3" />
     <ProjectReference Include="..\..\SmartBase.csproj" />
   </ItemGroup>
 

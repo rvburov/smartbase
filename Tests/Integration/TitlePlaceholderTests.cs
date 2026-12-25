@@ -11,7 +11,7 @@ namespace SmartBase.Tests.Integration;
 public sealed class TitlePlaceholderTests
 {
     [Fact]
-    public void Erased_title_in_a_table_cell_is_stored_as_placeholder()
+    public async Task Erased_title_in_a_table_cell_is_stored_as_placeholder()
     {
         using var db = new TempDatabase();
         var repo = db.Constructor;
@@ -20,12 +20,14 @@ public sealed class TitlePlaceholderTests
         var row  = new TableRowVm(repo, rid, 1, [], "Договор");
 
         row[TableRowVm.TitleKey] = "   ";
-        Assert.Equal(TitleText.Placeholder, repo.GetRecord(rid)!.Title);
+        await SharedCellEditTests.WaitForSave(db);
+        Assert.Equal(TitleText.Placeholder, repo.GetRecord(rid, refresh: true)!.Title);
         Assert.Equal(TitleText.Placeholder, row[TableRowVm.TitleKey]);
 
         // Набранное ячейка пишет как есть — пробелы в тексте тоже данные.
         row[TableRowVm.TitleKey] = "  Новый  ";
-        Assert.Equal("  Новый  ", repo.GetRecord(rid)!.Title);
+        await SharedCellEditTests.WaitForSave(db);
+        Assert.Equal("  Новый  ", repo.GetRecord(rid, refresh: true)!.Title);
     }
 
     /// <summary>Вошли в правку записи без названия и вышли, ничего не набрав, — это не правка:

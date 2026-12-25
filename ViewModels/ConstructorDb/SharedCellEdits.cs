@@ -20,11 +20,14 @@ internal static class SharedCellEdits
         // Когда база отказала: после паузы новый ввод в ту же ячейку снова идет в базу. Спор о значении
         // и отказ в правах повтором не лечатся (null): такой черновик ждет решения пользователя.
         internal long? FailedAt { get; init; }
-        internal string Address => $"{System.IO.Path.GetFileName(Path)} · запись {Record} · " +
-            (Field is int id ? $"свойство {id}" : "Название");
+        internal string? Section { get; init; }
+        internal string DisplayPath => PgConnectionInfo.IsPostgresConnectionString(Path) ? $"PostgreSQL · база {BaseId}" : Path;
+        public override string ToString() => Address;
+        internal string Address => $"{System.IO.Path.GetFileName(DisplayPath)} · запись {Record} · " +
+            (Section ?? (Field is int id ? $"свойство {id}" : "Название"));
         internal bool Matches(ConstructorRepository repo) =>
             BaseId != 0 && repo.MountedBaseId == BaseId && Path == repo.DbPath && User == CurrentUser.Key
-            && repo.UsesSharedCellQueue;
+            && repo.UsesQueuedCellEdits;
     }
 
     private sealed record Draft(Recovery Input, Action<ConstructorRepository.CellReceipt>? Saved, bool Queued = true);
@@ -32,15 +35,63 @@ internal static class SharedCellEdits
     private static readonly Dictionary<Cell, Draft> Drafts = [];
     private static readonly Dictionary<Cell, (Draft Draft, string Stored)> Posted = [];
     private static readonly List<Recovery> Failed = [];
-    private static readonly Dictionary<string, Queue<Cell>> Queues = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly List<Recovery> SavingCards = [];
+    private sealed class CellQueue(Cell first) : Queue<Cell>([first])
+    {
+        public TaskCompletionSource<bool>? Confirmation;
+        public bool Failed;
+    }
+    private static readonly Dictionary<string, CellQueue> Queues = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> Slow = new(StringComparer.OrdinalIgnoreCase);
     // Пока ячейка открыта, буквы после отказа копятся в черновике и не дергают пропавшую папку.
     internal static TimeSpan RetryPause { get; set; } = TimeSpan.FromSeconds(5);
-    internal static bool HasDrafts { get { lock (Sync) return Drafts.Count > 0 || Failed.Count > 0; } }
+    internal static bool HasDrafts { get { lock (Sync) return Drafts.Count > 0 || Failed.Count > 0 || SavingCards.Count > 0; } }
     internal static bool Busy(ConstructorRepository repo) { lock (Sync) return Queues.ContainsKey(repo.DbPath); }
+    // Быстрая команда после Enter ждет именно текущий ввод. Новая правка отменяет
+    // ожидание, чтобы отложенная очистка не задела более позднее значение.
+    internal static Task<bool> ConfirmPendingAsync(ConstructorRepository repo)
+    {
+        lock (Sync)
+        {
+            if (!Queues.TryGetValue(repo.DbPath, out var queue)) return Task.FromResult(true);
+            return (queue.Confirmation ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
+
     internal sealed record Update(ConstructorRepository Repo, int Record, int? Field, ConstructorRepository.CellReceipt Receipt);
     internal static Update? Applying { get; private set; }
     internal static event Action? RecoveryChanged;
+
+    // Карточка может затрагивать несколько свойств. Храним введенное для копирования,
+    // но повторять всю команду поверх новой версии без проверки человеком нельзя.
+    internal static async Task<bool> SaveCardAsync(ConstructorRepository repo, int record, string section,
+        string text, Action<ConstructorRepository> save)
+    {
+        var draft = new Recovery(repo.EditSession, repo.DbPath, repo.MountedBaseId, CurrentUser.Key,
+            record, null, 0, null, "", text) { Section = section };
+        lock (Sync) SavingCards.Add(draft);
+        try
+        {
+            await repo.StructureWriteAsync(save);
+            repo.ForgetSharedCell(record, null);
+            return true;
+        }
+        catch (Exception error) when (error is DbUpdateConcurrencyException or TimeoutException
+            or InvalidOperationException || DbErrors.Handle(error, repo.DbPath))
+        {
+            lock (Sync) Failed.Add(draft);
+            RecoveryChanged?.Invoke();
+            var message = error is DbUpdateConcurrencyException
+                ? "Запись изменена или удалена другим пользователем."
+                : "Нет подтверждения сохранения.";
+            DbErrors.Notify?.Invoke(message + " Ввод доступен в разделе «Несохраненные правки».");
+            return false;
+        }
+        finally
+        {
+            lock (Sync) SavingCards.Remove(draft);
+        }
+    }
 
     internal static Recovery[] Unconfirmed()
     {
@@ -86,8 +137,8 @@ internal static class SharedCellEdits
             Failed.RemoveAt(index);
             Posted.Remove(cell);
             Drafts[cell] = new Draft(item with { Session = repo.EditSession },
-                _ => DbErrors.Notify?.Invoke("Сохранение правки в общей базе подтверждено."));
-            Queues[item.Path] = new Queue<Cell>([cell]);
+                _ => DbErrors.Notify?.Invoke("Сохранение правки в базе подтверждено."));
+            Queues[item.Path] = new CellQueue(cell);
         }
         Start(item.Path);
         RecoveryChanged?.Invoke();
@@ -112,7 +163,7 @@ internal static class SharedCellEdits
             // не рвет подключение, и без этого ячейка молча перестала бы сохраняться.
             if (old is null && Failed.Count > 0)
             {
-                var index = Failed.FindLastIndex(r => r.Session == repo.EditSession && r.User == user
+                var index = Failed.FindLastIndex(r => r.Section is null && r.Session == repo.EditSession && r.User == user
                     && r.Record == record && r.Field == field && r.Collection == collection
                     && r.FieldType == fieldType && r.Value == expected);
                 if (index >= 0)
@@ -131,9 +182,14 @@ internal static class SharedCellEdits
             var input = new Recovery(repo.EditSession, path, repo.MountedBaseId, user, record, field,
                 collection, fieldType, old?.Input.Expected ?? expected, value);
             Drafts[cell] = new Draft(input, saved);
-            if (old is { Queued: true }) return;
-            if (Queues.TryGetValue(path, out var queue)) { queue.Enqueue(cell); return; }
-            Queues[path] = new Queue<Cell>([cell]);
+            if (Queues.TryGetValue(path, out var queue))
+            {
+                queue.Confirmation?.TrySetResult(false);
+                queue.Confirmation = null;
+                if (old is not { Queued: true }) queue.Enqueue(cell);
+                return;
+            }
+            Queues[path] = new CellQueue(cell);
         }
         Start(path);
     }
@@ -152,9 +208,13 @@ internal static class SharedCellEdits
             Draft work;
             lock (Sync)
             {
-                if (!Queues[path].TryDequeue(out cell))
+                var queue = Queues[path];
+                if (!queue.TryDequeue(out cell))
                 {
                     Queues.Remove(path);
+                    // Уведомления о подтвержденных ячейках уже отправлены в диспетчер.
+                    if (queue.Confirmation is { } done)
+                        Dispatcher.UIThread.Post(() => done.TrySetResult(!queue.Failed));
                     if (Slow.Remove(path)) Dispatcher.UIThread.Post(() => RecoveryChanged?.Invoke());
                     return;
                 }
@@ -174,6 +234,7 @@ internal static class SharedCellEdits
                 lock (Sync)
                 {
                     // За время ожидания в редакторе могли набрать продолжение.
+                    Queues[path].Failed = true;
                     Failed.Add(Drafts[cell].Input with
                     {
                         FailedAt = error is DbUpdateConcurrencyException or PermissionDeniedException
@@ -195,7 +256,7 @@ internal static class SharedCellEdits
                 }
                 Drafts.Remove(cell);
                 Posted[cell] = (work, receipt.Value);
-                removed = Failed.RemoveAll(r => r.Record == cell.Record && r.Field == cell.Field
+                removed = Failed.RemoveAll(r => r.Section is null && r.Record == cell.Record && r.Field == cell.Field
                     && r.Collection == work.Input.Collection && r.FieldType == work.Input.FieldType
                     && r.BaseId == work.Input.BaseId && r.Path == path && r.User == work.Input.User
                     && r.Value == receipt.Value) != 0;
@@ -223,7 +284,7 @@ internal static class SharedCellEdits
         Dispatcher.UIThread.Post(() =>
         {
             RecoveryChanged?.Invoke();
-            DbErrors.Notify?.Invoke("Сохраняю изменения в общей базе. Введенный текст можно скопировать.");
+            DbErrors.Notify?.Invoke("Сохраняю изменения в базе. Введенный текст можно скопировать.");
         });
     }
 
@@ -233,12 +294,12 @@ internal static class SharedCellEdits
         {
             DbUpdateConcurrencyException => "Запись, свойство или база изменились. Правка не сохранена.",
             PermissionDeniedException => "Нет прав на изменение записи. Правка не сохранена.",
-            _ when DbHealthMonitor.IsBusyError(error) => "Общая база занята. Правка не сохранена.",
+            _ when DbHealthMonitor.IsBusyError(error) => "База занята. Правка не сохранена.",
             _ => "Нет подтверждения записи. Перед повтором проверьте значение в базе."
         };
         if (DbHealthMonitor.IsBusyError(error)) DbErrors.ReportBusy?.Invoke(path);
         else if (DbHealthMonitor.IsUnavailableError(error)) DbErrors.ReportFailure?.Invoke(path, error);
-        Serilog.Log.Warning("Нет подтверждения правки в общей базе ({Kind})", error.GetType().Name);
+        Serilog.Log.Warning("Нет подтверждения правки в базе ({Kind})", error.GetType().Name);
         Dispatcher.UIThread.Post(() =>
         {
             RecoveryChanged?.Invoke();
@@ -250,14 +311,15 @@ internal static class SharedCellEdits
     {
         for (var i = 0; i < 10; i++)
         {
-            lock (Sync) if (Queues.Count == 0) break;
+            lock (Sync) if (Queues.Count == 0 && SavingCards.Count == 0) break;
             await Task.Delay(100);
         }
         Recovery[] drafts;
-        lock (Sync) drafts = Failed.Concat(Drafts.Values.Select(d => d.Input)).Where(r => r.User == CurrentUser.Key).ToArray();
+        lock (Sync) drafts = Failed.Concat(SavingCards).Concat(Drafts.Values.Select(d => d.Input))
+            .Where(r => r.User == CurrentUser.Key).ToArray();
         if (drafts.Length == 0) return true;
         var copy = await new ConfirmDialog(
-            $"Нет подтверждения сохранения для {drafts.Length} ячеек. Черновики хранятся в памяти до выхода. " +
+            $"Изменений без подтверждения сохранения — {drafts.Length}. Черновики хранятся в памяти до выхода. " +
             "Скопировать их в буфер обмена перед выходом?", "Скопировать", "Не копировать").ShowDialog<bool>(owner);
         if (!copy)
             return await new ConfirmDialog("Выйти без копирования? Неподтвержденные правки могут пропасть.",

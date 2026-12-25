@@ -577,6 +577,7 @@ public partial class RecordDialog : Window
             return;
         }
 
+        if (_editRecord is not null) candidate.TrackEdits(_editRecord);
         Close(new RecordDialogResult(candidate));
     }
 

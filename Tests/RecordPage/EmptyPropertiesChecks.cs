@@ -11,6 +11,7 @@ using SmartBase.Controls.Components;
 using SmartBase.Controls.DrawnGrid;
 using SmartBase.Core.Models;
 using SmartBase.Database;
+using SmartBase.ViewModels.ConstructorDb;
 using SmartBase.Views.ConstructorDb;
 
 /// <summary>Переключение пустых свойств на настоящей странице записи: ввод, фокус, индексы и БД.</summary>
@@ -119,6 +120,9 @@ internal static class EmptyPropertiesChecks
             ClickCard(text.Name, value: true);
             Press(InputKey.End);
             Type(" +");
+            Expect(list.CurrentEditor is TextBox { IsKeyboardFocusWithin: true, Text: "Заполнено +" }
+                   && editor.Text == "Заполнено +", "ввод сразу виден в обоих редакторах и сохраняет фокус");
+            WaitForSave();
             Expect(Value(text) == "Заполнено +" && editor.Text == Value(text),
                    $"редактор карточки после смены индексов меняет нужное свойство и синхронизирует нижний блок: БД «{Value(text)}», снизу «{editor.Text}», инлайн «{(list.CurrentEditor as TextBox)?.Text}», фокус {list.CurrentEditor?.IsFocused}");
             Expect(Value(zero) == "0" && Value(check) == "0" && Value(empty) == "",
@@ -129,6 +133,9 @@ internal static class EmptyPropertiesChecks
             Expect(Names().Contains(text.Name) && list.CurrentEditor?.IsKeyboardFocusWithin == true,
                    "очистка инлайн-поля не убирает карточку из-под каретки до завершения правки");
             Type("Снова");
+            Expect(list.CurrentEditor is TextBox { IsKeyboardFocusWithin: true, Text: "Снова" }
+                   && editor.Text == "Снова", "ввод сразу виден в обоих редакторах и сохраняет фокус");
+            WaitForSave();
             Expect(Value(text) == "Снова" && editor.Text == "Снова" && list.CurrentEditor?.IsKeyboardFocusWithin == true,
                    "после очистки можно продолжить набор в той же карточке");
 
@@ -136,6 +143,7 @@ internal static class EmptyPropertiesChecks
             Press(InputKey.A, RawInputModifiers.Control);
             Press(InputKey.Back);
             Wait(() => !Names().Contains(text.Name));
+            WaitForSave();
             Expect(Value(text) == "" && !Names().Contains(text.Name), "очистка снизу скрывает карточку текстового свойства");
             Expect(editor.IsFocused && editor.Text == "" && Crumb() == text.Name,
                    "при исчезновении карточки нижний редактор сохраняет фокус, пустой текст и цель");
@@ -161,12 +169,14 @@ internal static class EmptyPropertiesChecks
                    "наведение создало незанятый редактор другого свойства, фокус остался внизу");
             Type("Описание заполнено");
             Wait(() => Names().Contains(description.Name));
+            WaitForSave();
             Expect(Value(description) == "Описание заполнено" && Card(description.Name).Value() == Value(description),
                    "ввод в скрытое описание возвращает карточку без ухода мыши с другого свойства");
             Expect(editor.IsFocused && Crumb() == description.Name, "появление карточки не выдергивает фокус из описания");
             Press(InputKey.A, RawInputModifiers.Control);
             Press(InputKey.Back);
             Wait(() => !Names().Contains(description.Name));
+            WaitForSave();
             Expect(!Names().Contains(description.Name) && editor.IsFocused && editor.Text == "" && Crumb() == description.Name,
                    "повторная очистка описания скрывает карточку и сохраняет редактор");
 
@@ -265,6 +275,13 @@ internal static class EmptyPropertiesChecks
                 host.UpdateLayout();
                 using var frame = host.CaptureRenderedFrame();
                 Dispatcher.UIThread.RunJobs();
+            }
+
+            void WaitForSave()
+            {
+                Wait(() => !SharedCellEdits.Busy(repo));
+                Expect(!SharedCellEdits.Busy(repo) && !SharedCellEdits.Unconfirmed().Any(d => d.Path == repo.DbPath),
+                       "фоновая запись завершена без конфликтов");
             }
 
             void Wait(Func<bool> ready)

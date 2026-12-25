@@ -307,7 +307,7 @@ public class TableRowVm : INotifyPropertyChanged
 
     private bool QueueSharedEdit(int? field, string previous, string value)
     {
-        if (_repository is not { UsesSharedCellQueue: true } repo) return false;
+        if (_repository is not { UsesQueuedCellEdits: true } repo) return false;
         var record = RecordId;
         SharedCellEdits.Submit(repo, record, field, previous, value, receipt =>
         {

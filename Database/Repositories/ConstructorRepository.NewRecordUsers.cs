@@ -30,7 +30,7 @@ public partial class ConstructorRepository
             {
                 (record.Id, record.CollectionId, record.FieldId) = original;
                 return AddCalendarRecordCore(record, resolveAutoFiles: true, initializeUserValues: initializeUserValues);
-            });
+            }).TrackEdits();
         }
         catch
         {

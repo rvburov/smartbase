@@ -42,7 +42,7 @@ public sealed class RecordPageTitleTests
     }
 
     [Fact]
-    public void Typed_title_is_trimmed_and_empty_is_stored_as_placeholder()
+    public async Task Typed_title_is_trimmed_and_empty_is_stored_as_placeholder()
     {
         using var db = new TempDatabase();
         var repo = db.Constructor;
@@ -51,15 +51,18 @@ public sealed class RecordPageTitleTests
         var vm   = new RecordPageViewModel(repo, rid, col);
 
         vm.SaveTitleInput("  Длинное название события  ");
-        Assert.Equal("Длинное название события", repo.GetRecord(rid)!.Title);
+        await SharedCellEditTests.WaitForSave(db);
+        Assert.Equal("Длинное название события", repo.GetRecord(rid, refresh: true)!.Title);
         Assert.Equal("Длинное название события", vm.EditableTitle);
 
         vm.SaveTitleInput("   ");
-        Assert.Equal("Без названия", repo.GetRecord(rid)!.Title);
+        await SharedCellEditTests.WaitForSave(db);
+        Assert.Equal("Без названия", repo.GetRecord(rid, refresh: true)!.Title);
         Assert.Equal("", vm.EditableTitle);   // полям ввода «Без названия» — плейсхолдер, не текст
 
         // Многострочное (импорт) хранится как есть, без крайних пробелов.
         vm.SaveTitleInput("Первая\nВторая\n");
-        Assert.Equal("Первая\nВторая", repo.GetRecord(rid)!.Title);
+        await SharedCellEditTests.WaitForSave(db);
+        Assert.Equal("Первая\nВторая", repo.GetRecord(rid, refresh: true)!.Title);
     }
 }

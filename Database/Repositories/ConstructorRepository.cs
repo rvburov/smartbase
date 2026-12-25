@@ -5530,12 +5530,40 @@ public partial class ConstructorRepository(AppDbContext db)
     // чтобы после «Сохранить» таблица и страница записи не возвращали прежний путь из tracker.
     public Dictionary<int, string> GetFieldValues(int recordId)
     {
+        if (db.IsPostgres) return ReadPostgresFieldValues(recordId);
         var values = db.DbFieldValues.AsNoTracking()
           .Where(fv => fv.RecordId == recordId)
           .ToDictionary(fv => fv.FieldId, fv => fv.Value);
         var batch = new Dictionary<int, Dictionary<int, string>> { [recordId] = values };
         FillRelationComputedValues([recordId], batch);
         FillDatePeriodValues([recordId], batch);
+        return batch[recordId];
+    }
+
+    // При перечитывании записи после правки не посылаем два дополнительных запроса
+    // в поисках вычисляемых полей. В том же снимке получаем их типы для этой коллекции.
+    // Отдельные строки с признаком Computed нужны и для записи без сохраненных значений.
+    private Dictionary<int, string> ReadPostgresFieldValues(int recordId)
+    {
+        var stored = db.DbFieldValues.Where(v => v.RecordId == recordId)
+            .Select(v => new { Id = v.FieldId, Text = v.Value, Computed = false });
+        var computed = (from r in db.DbRecords
+                        join f in db.DbFields on r.CollectionId equals f.CollectionId
+                        where r.Id == recordId && (f.FieldType == "lookup" || f.FieldType == "rollup"
+                                                   || f.FieldType == "date_period")
+                        select new { Id = 0, Text = f.FieldType, Computed = true }).Distinct();
+        var values = new Dictionary<int, string>();
+        bool relations = false, periods = false;
+        foreach (var item in stored.Concat(computed))
+        {
+            if (!item.Computed) values.Add(item.Id, item.Text);
+            else if (item.Text == "date_period") periods = true;
+            else relations = true;
+        }
+        if (!relations && !periods) return values;
+        var batch = new Dictionary<int, Dictionary<int, string>> { [recordId] = values };
+        if (relations) FillRelationComputedValues([recordId], batch);
+        if (periods) FillDatePeriodValues([recordId], batch);
         return batch[recordId];
     }
 
@@ -7767,22 +7795,19 @@ public partial class ConstructorRepository(AppDbContext db)
     public void UpdateCalendarRecord(CalendarRecord r)
     {
         if (r.Id is not int id) return;
-        var original = (r.Id, r.CollectionId, r.FieldId);
-        try
+        var saved = ExecuteAtomicWrite(() =>
         {
-            ExecuteAtomicWrite(() =>
+            LockRecordsForWrite([id]);
+            var candidate = r.Copy();
+            if (r.Original is { } original)
             {
-                (r.Id, r.CollectionId, r.FieldId) = original;
-                LockRecordsForWrite([id]);
-                UpdateCalendarRecordCore(r);
-                return 0;
-            });
-        }
-        catch
-        {
-            (r.Id, r.CollectionId, r.FieldId) = original;
-            throw;
-        }
+                Demand(PermAction.EditRecord, original.CollectionId);
+                MergeCalendarCard(original, candidate);
+            }
+            UpdateCalendarRecordCore(candidate);
+            return candidate;
+        });
+        r.Accept(saved);
     }
 
     private void UpdateCalendarRecordCore(CalendarRecord r)
@@ -8433,7 +8458,7 @@ public partial class ConstructorRepository(AppDbContext db)
                     Description = rdr.IsDBNull(7) ? "" : rdr.GetString(7),
                     CollectionName = rdr.IsDBNull(8) ? "" : rdr.GetString(8),
                     Color = rdr.IsDBNull(9) ? "#007AFF" : rdr.GetString(9),
-                });
+                }.TrackEdits());
             }
             return result;
         });
@@ -8503,7 +8528,7 @@ public partial class ConstructorRepository(AppDbContext db)
                     Description    = rdr.IsDBNull(7) ? "" : rdr.GetString(7),
                     CollectionName = rdr.IsDBNull(8) ? "" : rdr.GetString(8),
                     Color          = rdr.IsDBNull(9) ? "#007AFF" : rdr.GetString(9),
-                });
+                }.TrackEdits());
             }
         }
         finally { if (opened) conn.Close(); }
@@ -8609,7 +8634,7 @@ public partial class ConstructorRepository(AppDbContext db)
                     Description = rdr.IsDBNull(7) ? "" : rdr.GetString(7),
                     CollectionName = rdr.IsDBNull(8) ? "" : rdr.GetString(8),
                     Color = rdr.IsDBNull(9) ? "#007AFF" : rdr.GetString(9),
-                });
+                }.TrackEdits());
             }
         }
         finally { if (opened) conn.Close(); }
@@ -9312,7 +9337,7 @@ public partial class ConstructorRepository(AppDbContext db)
                 Description    = rdr.IsDBNull(7) ? "" : rdr.GetString(7),
                 CollectionName = rdr.IsDBNull(8) ? "" : rdr.GetString(8),
                 Color          = rdr.IsDBNull(9) ? "#007AFF" : rdr.GetString(9),
-            });
+            }.TrackEdits());
         }
     }
 

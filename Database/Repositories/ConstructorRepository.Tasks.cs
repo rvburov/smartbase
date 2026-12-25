@@ -537,7 +537,7 @@ public partial class ConstructorRepository
             Status         = rdr.IsDBNull(9) ? "" : rdr.GetString(9),
         };
         if (!rdr.IsDBNull(10)) ApplyDuePacked(t, rdr.GetString(10));
-        return t;
+        return t.TrackEdits();
     }
 
     private static void ApplyDuePacked(TaskRecord t, string packed)
@@ -722,7 +722,7 @@ public partial class ConstructorRepository
             Title = title, Executor = executor, Assigner = assigner, Status = status,
             DueStart = due?.Start, DueEnd = due?.End, AllDay = due?.AllDay ?? false,
             DueFieldId = dueFieldId,
-        };
+        }.TrackEdits();
     }
 
     /// <summary>
@@ -734,22 +734,20 @@ public partial class ConstructorRepository
     public void UpdateTaskRecord(TaskRecord t)
     {
         if (t.Id is not int id) return;
-        var original = (t.Id, t.CollectionId, t.ExecFieldId, t.DueFieldId);
-        try
+        var saved = ExecuteAtomicWrite(() =>
         {
-            ExecuteAtomicWrite(() =>
+            LockRecordsForWrite([id]);
+            var candidate = t.Copy();
+            if (t.Original is { } original)
             {
-                (t.Id, t.CollectionId, t.ExecFieldId, t.DueFieldId) = original;
-                LockRecordsForWrite([id]);
-                if (db.DbRecords.AsNoTracking().Any(record => record.Id == id)) UpdateTaskRecordCore(t);
-                return 0;
-            });
-        }
-        catch
-        {
-            (t.Id, t.CollectionId, t.ExecFieldId, t.DueFieldId) = original;
-            throw;
-        }
+                Demand(PermAction.EditRecord, original.CollectionId);
+                MergeTaskCard(original, candidate);
+            }
+            else if (!db.DbRecords.AsNoTracking().Any(record => record.Id == id)) return null;
+            UpdateTaskRecordCore(candidate);
+            return candidate;
+        });
+        if (saved is not null) t.Accept(saved);
     }
 
     private void UpdateTaskRecordCore(TaskRecord t)

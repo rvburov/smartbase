@@ -10,7 +10,7 @@
 | `Unit` | автотесты ядра, быстрый гейт | `dotnet test Tests/Unit` |
 | `Integration` | автотесты ядра на SQLite + PostgreSQL | `dotnet test Tests/Integration` |
 | `Extensions/*` | тесты расширений, по проекту на расширение ([README](Extensions/README.md)) | `./Tests/run-extensions.sh` |
-| `Benchmarks` | перф-замеры; `multiuser` — нагрузка до 1000 сессий SQLite/PostgreSQL через API приложения со сверкой данных ([покрытие и параметры](../docs/developer/testing/concurrency.md)) | `dotnet run -c Release --project Tests/Benchmarks -- <команда>` |
+| `Benchmarks` | Замеры производительности. `multiuser` проверяет сохранность данных и связь через API приложения на SQLite и PostgreSQL ([покрытие и параметры](../docs/developer/testing/concurrency.md)) | `dotnet run -c Release --project Tests/Benchmarks -- <команда>` |
 | `DbGenerator` | генератор большого стенда: календарный (`Tests/test_database.db`) и широкий — все типы свойств, тысячи колонок, `--variants` — варианты настроек, `--fill` не меньше числа колонок — заполнено все ([test-database.md](../docs/developer/testing/test-database.md)) | `dotnet run -c Release --project Tests/DbGenerator [-- --profile wide --count N --columns N --fill N [--variants] --out PATH]` |
 | `MultiProcess` | многопроцессные/ручные проверки | `dotnet run -c Release --project Tests/MultiProcess -- <режим>` |
 | `MarkupLayout` | раскладка markdown под настоящим шрифтом | `dotnet run --project Tests/MarkupLayout -f net10.0` |
@@ -122,14 +122,65 @@ Windows и macOS, кнопку темы и масштаб, открытие по
 описывает параметры, отчеты и фактические результаты; наличие сценария не означает успешный
 прогон. Все сборки и проверки одной копии выполняются последовательно.
 
-Готовая последовательная матрица — [run-concurrency.sh](run-concurrency.sh):
+### Проверка связи при одновременной работе
+
+Команды для запуска из корня проекта. Выберите один вариант. Для PostgreSQL нужен
+[отдельный тестовый сервер](../docs/developer/guides/postgresql-setup.md) на порту 5455.
+
+```bash
+./Tests/run-concurrency.sh --scenario mixed --clients 8 --rounds 2
+./Tests/run-concurrency.sh --ramp
+./Tests/run-concurrency.sh --ramp --provider sqlite --clients 1000
+./Tests/run-concurrency.sh --ramp --provider postgres --clients 1250
+./Tests/run-concurrency.sh --scenario mixed --clients 1000 --spread-seconds 60
+```
+
+В `mixed` каждый участник создает событие, строку таблицы с ячейкой и задачу со сроком.
+Затем он проверяет их через то же открытое подключение. На каждой ступени все участники
+работают в одной новой базе. `--ramp` повышает нагрузку до 1000 участников по умолчанию.
+При первом отказе рост для этого профиля прекращается, остальные профили проверяются
+отдельно. В консоль выводится последняя успешная ступень. Подробности о разрывах,
+отказах и задержках смотрите в `report.json` по пути из `matrix.tsv`.
+Для одновременной работы 1000 клиентов PostgreSQL нужны 1000 подключений и запас
+для контрольных запросов. Скрипт не меняет настройки сервера.
+
+По умолчанию все начинают работу одновременно. В последнем примере подключения
+уже открыты, а участники начинают работать по очереди в течение минуты. Сравнивайте
+число готовых участников, пик активных сессий и время ответа отдельно для каждого режима.
+
+### Совместное редактирование одной записи
+
+Запуск из корня проекта. Для PostgreSQL нужен отдельный тестовый сервер на порту 5455.
+
+```bash
+./Tests/run-concurrency.sh --scenario same-record --clients 8 --rounds 3
+./Tests/run-concurrency.sh --scenario same-record --clients 1000 --timeout-seconds 300
+dotnet run -c Release --project Tests/Benchmarks -- edit-conflict wal
+dotnet run -c Release --project Tests/Benchmarks -- edit-conflict shared
+dotnet run -c Release --project Tests/Benchmarks -- edit-conflict postgres
+```
+
+В `same-record` участники по очереди меняют одну ячейку и проверяют каждое сохранение.
+Затем все читают одну версию текста и одновременно дописывают к ней разные фрагменты.
+В `report.json` смотрите `SameRecord`, `ConnectionHealth` и задержки в `Operations`.
+Явный конфликт и незаметное затирание принятой правки считаются отдельно.
+
+`edit-conflict` запускает двух участников. Проверяет отклик редактора таблицы при
+блокировке и сохранность чужого названия при изменении описания задачи и события
+из ранее открытой карточки. Проверки запускаются отдельно от `all` и `--ramp`.
+Затирание подтвержденной правки считается ошибкой даже при исправном соединении.
+Подробности в [описании проверок](../docs/developer/testing/concurrency.md).
+
+### Стандартная матрица
+
+Готовая последовательная матрица — [run-concurrency.sh](run-concurrency.sh).
 
 ```bash
 ./Tests/run-concurrency.sh --out /tmp/sb-concurrency-small
 ./Tests/run-concurrency.sh --clients 1000 --out /tmp/sb-concurrency-thousand
 ```
 
-По умолчанию — 8 клиентов, все оставшиеся сценарии и три профиля. Есть фильтры `--provider`
+По умолчанию — 8 клиентов, семь сценариев и три профиля. Есть фильтры `--provider`
 и `--scenario`; скрипт собирает стенд один раз, сохраняет `matrix.tsv`, журналы и отчеты
 каждой попытки, продолжает матрицу после падения и завершает ее ненулевым кодом.
 
@@ -137,7 +188,7 @@ Windows и macOS, кнопку темы и масштаб, открытие по
 Они используют собственные временные БД/файлы; PG требует локального сервера на 5455,
 нативные копии — `pg_dump`/`pg_restore`. Учетные данные сервера PostgreSQL остаются частью подключения.
 
-`multiuser` поддерживает `lifecycle`, `hotcell`, `rollback`, `planning`,
+`multiuser` поддерживает `lifecycle`, `hotcell`, `rollback`, `planning`, `mixed`, `same-record`,
 `access` и `structure`. Сначала малый запуск, затем каждый выбранный
 сценарий с нужным числом сессий на трех профилях:
 

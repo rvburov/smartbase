@@ -168,7 +168,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         _collectionId  = collectionId;
         _fields        = fields;
         _loadGate = repo.UsesSharedCellQueue ? SharedPageReaders.GetValue(repo, static _ => new(4, 4)) : new(4, 4);
-        if (repo.UsesSharedCellQueue) _sharedSchema = FieldTypes(fields);
+        if (repo.UsesQueuedCellEdits) _sharedSchema = FieldTypes(fields);
         _excludeHidden = excludeHidden;
         _source        = source ?? (recordIds is not null ? new IdListRowSource(recordIds) : RowSource.Plain);
         _recordIds     = (_source as IdListRowSource)?.Ids;

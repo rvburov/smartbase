@@ -166,10 +166,23 @@ public partial class TableView
     public Task ClearCellsAsync(string operation = "Очистка") =>
         TrackCellWriteAsync(() => ClearCellsCoreAsync(operation));
 
+    private async Task<bool> EditorSavedAsync(ConstructorRepository repo)
+    {
+        if (!SharedCellEdits.Busy(repo)) return true;
+        var user = CurrentUser.Key;
+        try
+        {
+            if (await SharedCellEdits.ConfirmPendingAsync(repo).WaitAsync(TimeSpan.FromSeconds(1)))
+                return user == CurrentUser.Key && !IsCellEditing && !SharedCellEdits.Busy(repo);
+        }
+        catch (TimeoutException) { }
+        AppNotifications.Info("Команда отменена. Проверьте сохранение ячейки.");
+        return false;
+    }
+
     private async Task ClearCellsCoreAsync(string operation)
     {
         if (!HasCellSelection || _repository is null) return;
-        if (SharedCellEdits.Busy(_repository)) { AppNotifications.Info("Дождитесь сохранения ячейки в общей базе."); return; }
         if (!Can(PermAction.EditRecord)) { PermissionNotice.Show(this, PermAction.EditRecord); return; }
 
         var source = _repository;
@@ -178,6 +191,7 @@ public partial class TableView
         var selection = _cellRange;
         bool Current() => ReferenceEquals(source, _repository) && ReferenceEquals(origin, RowsSource)
             && columns == _columnGeneration && Equals(selection, _cellRange) && Can(PermAction.EditRecord);
+        if (!await EditorSavedAsync(source) || !Current()) return;
         if (await SelectedCellsAsync() is not { } cells || !Current()) return;
 
         var targets = cells
@@ -214,13 +228,16 @@ public partial class TableView
     {
         FollowSelectionIdentity();
         if (_cellRange is not { } range || _repository is null) return;
-        if (SharedCellEdits.Busy(_repository)) { AppNotifications.Info("Дождитесь сохранения ячейки в общей базе."); return; }
         if (!Can(PermAction.EditRecord)) { PermissionNotice.Show(this, PermAction.EditRecord); return; }
 
         var destination = _repository;
         var destinationCollection = _collectionId;
+        var initialRows = RowsSource;
+        var initialColumns = _columnGeneration;
         bool SameSelection() => ReferenceEquals(destination, _repository) && destinationCollection == _collectionId
+            && ReferenceEquals(initialRows, RowsSource) && initialColumns == _columnGeneration
             && Equals(_cellRange, range) && Can(PermAction.EditRecord);
+        if (!await EditorSavedAsync(destination) || !SameSelection()) return;
         var text = await GetClipboardTextAsync();
         if (text is null || !SameSelection()) return;
 

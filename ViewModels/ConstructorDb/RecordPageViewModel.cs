@@ -119,7 +119,7 @@ public partial class RecordPageViewModel : ObservableObject
     // обновила файл-редакторы сразу.
     public IReadOnlyList<(int FieldId, string Value)> SaveTitle()
     {
-        if (_repository.UsesSharedCellQueue)
+        if (_repository.UsesQueuedCellEdits)
         {
             var title = Title ?? "";
             SharedCellEdits.Submit(_repository, RecordId, null, _submittedTitle, title, receipt =>
@@ -183,7 +183,7 @@ public partial class PropertyRowVm : ObservableObject
     /// их к соответствующим файл-редакторам, чтобы обновить показ сразу.</summary>
     public IReadOnlyList<(int FieldId, string Value)> Persist()
     {
-        if (_repository.UsesSharedCellQueue)
+        if (_repository.UsesQueuedCellEdits)
         {
             var value = Value ?? "";
             SharedCellEdits.Submit(_repository, _recordId, Field.Id!.Value, _submittedValue, value, receipt =>

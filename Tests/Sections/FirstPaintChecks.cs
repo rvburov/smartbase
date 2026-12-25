@@ -12,6 +12,7 @@ using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Settings;
 using SmartBase.Utils;
+using SmartBase.ViewModels.ConstructorDb;
 using SmartBase.Views;
 using SmartBase.Views.ConstructorDb;
 using SmartBase.Views.ConstructorDb.Calendar;
@@ -151,6 +152,52 @@ internal static class FirstPaintChecks
         }
         await Until(() => !label.IsVisible && Field(cal, "_gridRecords") is IList { Count: 1 },
                     "событие и снятие индикатора после ответа PostgreSQL");
+        await CheckDelayedMove(cal, db);
+    }
+
+    private static async Task CheckDelayedMove(CalendarControllerView cal, DatabaseManager db)
+    {
+        var repo = db.Constructor;
+        var month = cal.FindControl<Grid>("ViewsHost")!.Children.OfType<MonthView>().Single();
+        var move = (EventHandler<(CalendarRecord, DateTime, DateTime)>)Field(month, "RecordMoved")!;
+        var item = ((List<CalendarRecord>)Field(cal, "_gridRecords")!).Single();
+        var id = item.Id!.Value;
+        var start = item.StartDt;
+        var end = item.EndDt;
+        void Drag(DateTime from, DateTime to)
+        {
+            item.StartDt = from.AddHours(1);
+            item.EndDt = to.AddHours(1);
+            move(month, (item, from, to));
+        }
+
+        using (var other = new AppDbContext(repo.DbPath))
+        using (var tx = other.Database.BeginTransaction())
+        {
+            new SmartBase.Database.Repositories.ConstructorRepository(other).SetRecordTitle(id, "Новое название");
+            Drag(start, end);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+                Check(month.IsEffectivelyVisible && SharedCellEdits.HasDrafts,
+                    "календарь обрабатывает следующее действие до освобождения записи"),
+                DispatcherPriority.Background);
+            tx.Commit();
+        }
+        await Until(() => !SharedCellEdits.HasDrafts || SharedCellEdits.Unconfirmed().Length > 0, "ответ на перенос");
+        var after = repo.GetCalendarRecordsByRange(start.Date, start.Date.AddDays(1)).Single();
+        Check(!SharedCellEdits.HasDrafts && after.Title == "Новое название"
+              && after.StartDt == start.AddHours(1) && after.EndDt == end.AddHours(1),
+            "перенос принят вместе с чужим переименованием");
+
+        var theirs = new DateValue(start.AddHours(3), end.AddHours(3), false).ToStorage();
+        repo.SetFieldValue(id, item.FieldId, theirs);
+        Drag(after.StartDt, after.EndDt);
+        await Until(() => SharedCellEdits.Unconfirmed().Any(d => d.Path == repo.DbPath && d.Record == id),
+            "конфликт при втором переносе оставил черновик");
+        var draft = SharedCellEdits.Unconfirmed().Single(d => d.Path == repo.DbPath && d.Record == id);
+        Check(draft.Section == "Календарь" && draft.Value.Contains(item.StartDt.ToString("g"))
+              && repo.GetFieldValues(id)[item.FieldId] == theirs,
+            "не затерта чужая дата, в черновике доступен предложенный срок");
+        SharedCellEdits.Discard(draft);
     }
 
     private static void Seed(DatabaseManager db, int id, int date, int records, int events)

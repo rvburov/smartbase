@@ -6,6 +6,13 @@ namespace SmartBase.Tests.Integration;
 
 public sealed class SharedCellEditTests
 {
+    internal static async Task WaitForSave(TempDatabase db)
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (SharedCellEdits.Busy(db.Constructor)) await Task.Delay(10, budget.Token);
+        Assert.DoesNotContain(SharedCellEdits.Unconfirmed(), draft => draft.Path == db.Path);
+    }
+
     [Fact]
     public async Task Shared_edit_returns_while_locked_and_last_input_wins()
     {
@@ -22,10 +29,14 @@ public sealed class SharedCellEditTests
             using var connection = SqliteGate.NewConnection($"Data Source={path};Pooling=False");
             connection.Open();
             using var blocker = connection.BeginTransaction(deferred: false);
-            var submitted = Task.Run(() =>
+            var submitted = Task.Run(async () =>
             {
                 row[fid.ToString()] = "первая";
+                var confirmation = SharedCellEdits.ConfirmPendingAsync(repo);
+                Assert.False(confirmation.IsCompleted);
                 row[fid.ToString()] = "последняя";
+                Assert.True(confirmation.IsCompletedSuccessfully);
+                Assert.False(await confirmation);
                 row[TableRowVm.TitleKey] = "после";
             });
             try

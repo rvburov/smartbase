@@ -321,6 +321,7 @@ public partial class TaskDialog : Window
             Color        = colId.HasValue ? _collections[colIdx].Color : "#007AFF",
         };
 
+        if (_editTask is not null) candidate.TrackEdits(_editTask);
         Close(new TaskDialogResult(candidate));
     }
 

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using SmartBase.Core.Models;
 
 namespace SmartBase.Database.Repositories;
@@ -774,7 +775,10 @@ public partial class ConstructorRepository
     /// <see cref="GetTaskRecords"/>, поэтому страница показывает ровно то же, что показал бы
     /// сплошной прочит: расхождения между режимами взяться неоткуда.
     /// </summary>
-    public List<TaskRecord> GetTaskRecordsByIds(int collectionId, IReadOnlyList<int> recordIds)
+    public List<TaskRecord> GetTaskRecordsByIds(int collectionId, IReadOnlyList<int> recordIds) =>
+        ReadTaskCards(collectionId, recordIds, null);
+
+    private List<TaskRecord> ReadTaskCards(int collectionId, IReadOnlyList<int> recordIds, int? executor)
     {
         if (recordIds.Count == 0) return [];
 
@@ -788,6 +792,7 @@ public partial class ConstructorRepository
         try
         {
             using var cmd = conn.CreateCommand();
+            cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
             cmd.CommandText = $@"
                 SELECT r.Id, f.Id, f.CollectionId, c.Name, c.Color,
                        r.Title, {DescExpr}, v.Value,
@@ -812,8 +817,10 @@ public partial class ConstructorRepository
                 LEFT JOIN db_field_values v ON v.RecordId = r.Id AND v.FieldId = f.Id
                 WHERE f.FieldType = 'user' AND f.IsTaskExec = 1
                   AND f.CollectionId = @c
+                  {(executor.HasValue ? "AND f.Id = @executor" : "")}
                   AND r.Id IN ({string.Join(",", recordIds)})";
             AddParam(cmd, "@c").Value = collectionId;
+            if (executor is int field) AddParam(cmd, "@executor").Value = field;
 
             using var rdr = cmd.ExecuteReader();
             while (rdr.Read())

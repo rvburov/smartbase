@@ -240,18 +240,31 @@ public sealed partial class PermissionService(AppDbContext db)
         RetentionMonths  = int.TryParse(meta.GetValueOrDefault(MetaRetentionMonths), out var rm) && rm > 0
             ? rm : DefaultRetentionMonths;
 
+        ApplyGrants(me, me is null ? [] : FreshPerms.Where(p => p.UserId == me.Id).ToList());
+        if (notify) Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    // Только для отдельного контекста записи ячейки. Пользователь и все его маски
+    // читаются одним запросом. Настройки пароля и хранения журнала здесь не нужны.
+    internal void ReloadCellGrants()
+    {
+        var me = FreshUsers.Include(u => u.Permissions).AsSingleQuery()
+            .FirstOrDefault(u => u.UserKey == CurrentUser.Key);
+        CurrentUserId = me?.Id ?? 0;
+        ApplyGrants(me, me?.Permissions ?? []);
+    }
+
+    private void ApplyGrants(DbUserEntity? me, IEnumerable<DbPermissionEntity> permissions)
+    {
         var dbMask = (int)PermAction.All;
         var collectionMasks = new Dictionary<int, int>();
-        if (me is not null)
-            foreach (var p in FreshPerms.Where(p => p.UserId == me.Id).ToList())
-            {
-                if (p.CollectionId is int cid) collectionMasks[cid] = p.ActionsMask;
-                else                           dbMask               = p.ActionsMask;
-            }
+        foreach (var p in permissions)
+        {
+            if (p.CollectionId is int cid) collectionMasks[cid] = p.ActionsMask;
+            else                           dbMask               = p.ActionsMask;
+        }
         _grants = new(me?.IsAdmin ?? false, me?.IsApproved ?? false, dbMask, collectionMasks);
         _appliedRefresh = Interlocked.Increment(ref _nextRefresh);
-
-        if (notify) Changed?.Invoke(this, EventArgs.Empty);
     }
 
     internal Action ReadRemoteSqliteUpdate(int expectedBaseId) => ReadRemoteUpdate(expectedBaseId);

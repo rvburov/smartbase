@@ -7,6 +7,7 @@ using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
 using SmartBase.Utils;
+using SmartBase.ViewModels.ConstructorDb;
 
 namespace SmartBase.Views.ConstructorDb.Calendar;
 
@@ -234,14 +235,45 @@ public partial class CalendarControllerView : UserControl
         v.RecordsDuplicateRequested += (_, rs) => _ = DuplicateRecordsWithConfirm(rs);
     }
 
+    private static Task<bool> SaveEventAsync(ConstructorRepository repo, CalendarRecord proposed) =>
+        SharedCellEdits.SaveCardAsync(repo, proposed.Id!.Value, "Календарь",
+            $"{proposed.Title}\n{proposed.Description}\n{proposed.StartDt:g} — {proposed.EndDt:g}",
+            writer => writer.UpdateCalendarRecord(proposed));
+
+    private async Task SaveMoveAsync(CalendarRecord moved, (DateTime Start, DateTime End)? previous = null)
+    {
+        // Сетка уже передвинула событие. Писатель не должен видеть следующий жест
+        // или менять объект на экране из фонового потока.
+        var repo = _dbs.FirstOrDefault(d => d.DbId == moved.DbId).Repo;
+        if (repo is null || moved.Id is null) { RefreshCurrent(); return; }
+        var stamp = DataStamp;
+        var proposed = moved.Copy().TrackEdits(moved);
+        var requested = (moved.StartDt, moved.EndDt, moved.AllDay);
+        var ok = await SaveEventAsync(repo, proposed);
+        if (!_dbs.Any(d => d.Repo == repo)) return;
+        if (!ok || stamp != DataStamp || requested != (moved.StartDt, moved.EndDt, moved.AllDay))
+        {
+            RefreshCurrent();
+            return;
+        }
+        moved.Accept(proposed);
+        var old = moved;
+        if (previous is { } dates)
+        {
+            old = moved.Copy();
+            (old.StartDt, old.EndDt) = dates;
+        }
+        _journalDelta = [(old, -1), (moved, +1)];
+        _selectAfter = [moved];
+        NotifyChangedAndRefresh(structural: false);
+    }
+
     private void Wire(DayView v)
     {
         v.RecordClicked              += (_, r) => _ = OpenEditDialog(r);
         // Перенос/растяжение времени в Дне/Неделе — дельтой (запись та же, ключ (DbId,Id,FieldId)
-        // не меняется): сетка правится НА МЕСТЕ без чтения окна. Месяц — полной загрузкой:
-        // при переносе между днями старый день записи уже неизвестен (r мутирован drag'ом),
-        // карту счетчиков «+N еще» точно не поправить.
-        v.RecordMoved                += (_, r) => { if (!TryWrite(RepoOf(r), () => RepoOf(r).UpdateCalendarRecord(r))) { RefreshCurrent(); return; } _journalDelta = [(r, -1), (r, +1)]; _selectAfter = [r]; NotifyChangedAndRefresh(structural: false); };
+        // не меняется): сетка правится на месте без чтения окна. Месяц передает еще и старые даты.
+        v.RecordMoved                += (_, r) => _ = SaveMoveAsync(r);
         v.RecordDeleteRequested      += (_, r) => _ = DeleteRecordsWithConfirm([r]);
         v.RecordsDeleteRequested     += (_, rs) => _ = DeleteRecordsWithConfirm(rs);
         v.RecordDuplicateRequested   += (_, r) => _ = DuplicateRecordsWithConfirm([r]);
@@ -253,7 +285,7 @@ public partial class CalendarControllerView : UserControl
     private void Wire(WeekView v)
     {
         v.RecordClicked             += (_, r) => _ = OpenEditDialog(r);
-        v.RecordMoved               += (_, r) => { if (!TryWrite(RepoOf(r), () => RepoOf(r).UpdateCalendarRecord(r))) { RefreshCurrent(); return; } _journalDelta = [(r, -1), (r, +1)]; _selectAfter = [r]; NotifyChangedAndRefresh(structural: false); };
+        v.RecordMoved               += (_, r) => _ = SaveMoveAsync(r);
         v.RecordDeleteRequested     += (_, r) => _ = DeleteRecordsWithConfirm([r]);
         v.RecordsDeleteRequested    += (_, rs) => _ = DeleteRecordsWithConfirm(rs);
         v.RecordDuplicateRequested  += (_, r) => _ = DuplicateRecordsWithConfirm([r]);
@@ -269,22 +301,7 @@ public partial class CalendarControllerView : UserControl
         v.RecordClicked          += (_, r) => _ = OpenEditDialog(r);
         // Перенос в Месяце — дельтой с ИСХОДНЫМИ датами (само событие уже мутировано drag'ом):
         // −1 старому дню, +1 новому — сетка и карта «+N еще» правятся на месте, без перезагрузки.
-        v.RecordMoved            += (_, m) =>
-        {
-            // Не записалось (база занята/пропала) — перечитываем вид, событие «отпрыгивает».
-            if (!TryWrite(RepoOf(m.Rec), () => RepoOf(m.Rec).UpdateCalendarRecord(m.Rec)))
-            { RefreshCurrent(); return; }
-            var old = new CalendarRecord
-            {
-                DbId    = m.Rec.DbId,    Id      = m.Rec.Id,    FieldId = m.Rec.FieldId,
-                CollectionId = m.Rec.CollectionId, AllDay = m.Rec.AllDay,
-                StartDt = m.OldStart,    EndDt   = m.OldEnd,
-                Title   = m.Rec.Title,   Color   = m.Rec.Color,
-            };
-            _journalDelta = [(old, -1), (m.Rec, +1)];
-            _selectAfter  = [m.Rec];
-            NotifyChangedAndRefresh(structural: false);
-        };
+        v.RecordMoved            += (_, m) => _ = SaveMoveAsync(m.Rec, (m.OldStart, m.OldEnd));
         // Дублирование ВЕЗДЕ идет через подтверждение «Вы дублируете N записей» — единый путь
         // DuplicateRecordsWithConfirm, как в Расписании/Журнале (и для одной записи тоже).
         v.RecordDeleteRequested    += (_, r) => _ = DeleteRecordsWithConfirm([r]);
@@ -330,7 +347,7 @@ public partial class CalendarControllerView : UserControl
     {
         v.RecordClicked          += (_, r) => _ = OpenEditDialog(r);
         // Перенос/растяжение дат в Диаграмме — дельтой, как в Дне/Неделе (ключ не меняется).
-        v.RecordMoved            += (_, r) => { if (!TryWrite(RepoOf(r), () => RepoOf(r).UpdateCalendarRecord(r))) { RefreshCurrent(); return; } _journalDelta = [(r, -1), (r, +1)]; _selectAfter = [r]; NotifyChangedAndRefresh(structural: false); };
+        v.RecordMoved            += (_, r) => _ = SaveMoveAsync(r);
         v.RecordDeleteRequested     += (_, r)  => _ = DeleteRecordsWithConfirm([r]);
         v.RecordsDeleteRequested    += (_, rs) => _ = DeleteRecordsWithConfirm(rs);
         v.RecordDuplicateRequested  += (_, r)  => _ = DuplicateRecordsWithConfirm([r]);
@@ -1186,16 +1203,7 @@ public partial class CalendarControllerView : UserControl
             if (rec.DbId == r.DbId)
             {
                 var repo = RepoOf(rec);
-                var ok = TryWrite(repo, () =>
-                {
-                    // Перенос даты в другое поле той же записи (та же коллекция): очищаем старое
-                    // поле, чтобы дата не осталась в обоих — событие переезжает целиком.
-                    if (rec.CollectionId == r.CollectionId && r.FieldId > 0 &&
-                        rec.FieldId != r.FieldId && r.Id is int rid)
-                        repo.SetFieldValue(rid, r.FieldId, "");
-                    repo.UpdateCalendarRecord(rec);
-                });
-                if (!ok) return;
+                if (!await SaveEventAsync(repo, rec)) { RefreshCurrent(); return; }
             }
             else
             {

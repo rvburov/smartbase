@@ -6,6 +6,7 @@ using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
 using SmartBase.Utils;
+using SmartBase.ViewModels.ConstructorDb;
 
 namespace SmartBase.Views.Tasks;
 
@@ -976,11 +977,6 @@ public partial class TasksControllerView : UserControl
             var cid = target.CollectionId ?? t.CollectionId;
             if (!await SectionSetupConfirm.ForTasks(win, repo, cid,
                     moving: cid != t.CollectionId, adoptExec: false)) return;
-            if (cid is int prepared)
-            {
-                try { repo.EnsureTaskCollection(prepared, adoptExisting: false); }
-                catch (InvalidOperationException ex) { TaskList.ShowError(ex.Message); return; }
-            }
         }
 
         try
@@ -992,7 +988,18 @@ public partial class TasksControllerView : UserControl
             else if (res.Task is { } upd)
             {
                 upd.DbId = t.DbId;
-                repo.UpdateTaskRecord(upd);
+                var text = $"{upd.Title}\n{upd.Description}\n{upd.Executor} · {upd.Assigner} · {upd.Status}\n" +
+                           $"{upd.DueStart:g} — {upd.DueEnd:g}";
+                if (!await SharedCellEdits.SaveCardAsync(repo, t.Id!.Value, "Задачи", text, writer =>
+                {
+                    if ((upd.CollectionId ?? t.CollectionId) is int prepared)
+                        writer.EnsureTaskCollection(prepared, adoptExisting: false);
+                    writer.UpdateTaskRecord(upd);
+                }))
+                {
+                    RefreshCurrent(quiet: true);
+                    return;
+                }
             }
         }
         catch (InvalidOperationException ex)

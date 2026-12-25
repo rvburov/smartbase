@@ -28,6 +28,7 @@ using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Tests.ServiceGrids;
 using SmartBase.Utils;
+using SmartBase.ViewModels.ConstructorDb;
 using SmartBase.Views.ConstructorDb;
 
 var home    = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -301,12 +302,26 @@ void Behave(SmartBase.Database.Repositories.ConstructorRepository r, int recordI
     string Value(string name) => r.GetFieldValues(recordId).GetValueOrDefault(f[name].Id!.Value, "");
 
     // 1. Набор в карточке текстового свойства: значение в базе, нижний блок открыт на нем и синхронен.
+    void WaitForSave()
+    {
+        var watch = Stopwatch.StartNew();
+        while (SharedCellEdits.Busy(r) && watch.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            Pump();
+            Thread.Sleep(5);
+        }
+        Pump();
+        Expect(!SharedCellEdits.Busy(r) && !SharedCellEdits.Unconfirmed().Any(d => d.Path == r.DbPath),
+               "фоновая запись завершена без конфликтов");
+    }
+
     var textBefore = Value("Текст");
     Click(w, ValueZone(w, CardNamed(page, "Текст")));
     Expect(InlineBox(CardNamed(page, "Текст"))?.IsFocused == true, "клик по значению «Текст» ставит каретку в поле карточки");
     Expect(Crumb() == "Текст", $"нижний блок открылся на «Текст» (крошка: «{Crumb()}»)");
     Key(w, Avalonia.Input.Key.End);   // каретка встала туда, куда кликнули, — печатаем в конец
     Type(w, " abc");
+    WaitForSave();
     Expect(Value("Текст") == textBefore + " abc", $"набор в карточке записан в базу: «{Value("Текст")}»");
     Expect(editor.Text == Value("Текст"), "нижний редактор повторяет карточку");
     Expect(changed >= 1, $"правка поднимает RecordChanged ({changed})");
@@ -316,6 +331,7 @@ void Behave(SmartBase.Database.Repositories.ConstructorRepository r, int recordI
     Expect(editor.IsFocused, "клик в нижний блок ставит каретку в редактор");
     Key(w, Avalonia.Input.Key.End, RawInputModifiers.Control);
     Type(w, " xyz");
+    WaitForSave();
     Expect(Value("Текст") == textBefore + " abc xyz", $"набор снизу записан в базу: «{Value("Текст")}»");
     Expect(CardValue(CardNamed(page, "Текст")) == Value("Текст"), "карточка повторяет нижний редактор");
 
@@ -335,12 +351,14 @@ void Behave(SmartBase.Database.Repositories.ConstructorRepository r, int recordI
     Click(w, Center(w, editor));
     Key(w, Avalonia.Input.Key.End, RawInputModifiers.Control);
     Type(w, " tail");
+    WaitForSave();
     Expect(r.GetRecord(recordId)!.Title == titleBefore + " tail", $"название снизу записано: «{r.GetRecord(recordId)!.Title}»");
     Expect(CardValue(CardNamed(page, "Название")) == titleBefore + " tail", "карточка «Название» повторяет нижний блок");
 
     // 5. Галочка.
     var checkBefore = Value("Чекбокс");
     Click(w, ControlCenter(w, CardNamed(page, "Чекбокс")));
+    WaitForSave();
     Expect(Value("Чекбокс") != checkBefore, $"клик по галочке пишет значение: «{checkBefore}» → «{Value("Чекбокс")}»");
 
     // 6. Число: набор в поле, уход фокуса — значение в базе, показ по формату.
@@ -349,6 +367,7 @@ void Behave(SmartBase.Database.Repositories.ConstructorRepository r, int recordI
     Key(w, Avalonia.Input.Key.End);
     Type(w, "7");
     Click(w, NameZone(w, CardNamed(page, "Дата")));   // уход фокуса
+    WaitForSave();
     Expect(Value("Число") != numBefore && Value("Число").EndsWith('7'), $"число записано: «{numBefore}» → «{Value("Число")}»");
     Expect(IsSelected(CardNamed(page, "Дата")) && Crumb() == "Название", "клик по подписи даты выделяет ее, нижний блок не меняет");
 
@@ -362,6 +381,7 @@ void Behave(SmartBase.Database.Repositories.ConstructorRepository r, int recordI
     Pump();
     Expect(editor.IsFocused && (editor.Text ?? "").EndsWith('Q') && Crumb() == "Текст 1",
            $"ReloadFromDb при фокусе снизу: редактор в фокусе, текст «{editor.Text}», крошка «{Crumb()}»");
+    WaitForSave();
     Expect(Value("Текст 1").EndsWith('Q'), "набранное до перечитывания — в базе");
 
     // 8. Ручка ⋮: общая ширина колонки названий у всех карточек.
@@ -395,6 +415,7 @@ void Behave(SmartBase.Database.Repositories.ConstructorRepository r, int recordI
     Type(w, "W");
     var back = CardNamed(page, "Текст 5");   // прокрутит к ней
     Expect(IsSelected(back), "выделение «Текст 5» пережило уход карточки из окна");
+    WaitForSave();
     Expect(CardValue(back).EndsWith('W') && Value("Текст 5").EndsWith('W'),
            $"набранное снизу, пока карточка была вне окна, видно в ней («{CardValue(back)}») и в базе");
     Expect(Math.Abs(NameColumnWidth(back) - (wBefore + 40)) < 1,

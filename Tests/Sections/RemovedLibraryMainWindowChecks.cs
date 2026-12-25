@@ -131,11 +131,30 @@ internal static class RemovedLibraryMainWindowChecks
             Expect(markdownEditor.Classes.Contains("notesEditor") && markdownEditor.IsEffectivelyVisible
                 && markdownEditor.Text == markdown,
                 "общий TextBox описания сохранил стиль и исходный Markdown");
+            void WaitForMarkdown()
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                do
+                {
+                    Pump(window);
+                    if (!SharedCellEdits.Busy(repo)) break;
+                    Thread.Sleep(5);
+                } while (watch.Elapsed < TimeSpan.FromSeconds(5));
+                Expect(!SharedCellEdits.Busy(repo) && !SharedCellEdits.Unconfirmed().Any(d => d.Path == repo.DbPath),
+                    "описание сохранено без конфликтов");
+            }
+
             const string editedMarkdown = "# Измененное описание\n\n**Правка** общего редактора записи.";
             markdownEditor.Text = editedMarkdown;
-            Pump(window);
+            WaitForMarkdown();
             Expect(repo.GetFieldValues(record)[description] == editedMarkdown,
                 "правка общего редактора сохраняет Markdown в запись");
+            Call(window, "CloseRecordPanel");
+            Pump(window);
+            Call(window, "OpenRecordPanel", 0, record);
+            Pump(window);
+            Expect(panel.IsVisible && markdownEditor.Text == editedMarkdown,
+                "после повторного открытия записи виден сохраненный Markdown");
             footer.IsPreview = true;
             Pump(window);
             var preview = panel.FindControl<AppMarkdown>("MarkdownPreview");
@@ -145,7 +164,7 @@ internal static class RemovedLibraryMainWindowChecks
             footer.IsPreview = false;
             Pump(window);
             markdownEditor.Text = markdown;
-            Pump(window);
+            WaitForMarkdown();
             Expect(repo.GetFieldValues(record)[description] == markdown,
                 "возврат в редактор сохраняет возможность вернуть исходное описание");
 

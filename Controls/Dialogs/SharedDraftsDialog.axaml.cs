@@ -58,12 +58,14 @@ public partial class SharedDraftsDialog : Window
         PrevBtn.IsEnabled = _index > 0;
         NextBtn.IsEnabled = _index + 1 < items.Length;
         AddressLabel.Text = _shown.Address;
-        ToolTip.SetTip(AddressLabel, _shown.Path);
+        ToolTip.SetTip(AddressLabel, _shown.DisplayPath);
         ValueBox.Text = _shown.Value;
         ValueBox.Watermark = _shown.Value.Length == 0 ? "Очистить значение" : null;
         DiscardBtn.IsEnabled = SharedCellEdits.IsFailed(_shown);
         RetryBtn.IsEnabled = DiscardBtn.IsEnabled && _shown.Collection > 0 && (_shown.Field is null || _shown.FieldType is not null);
-        StatusLabel.Text = !DiscardBtn.IsEnabled
+        StatusLabel.Text = _shown.Section is not null
+            ? "Скопируйте введенные данные, заново откройте запись и сравните значения перед сохранением."
+            : !DiscardBtn.IsEnabled
             ? "Сохранение еще идет. Можно скопировать текст. Для проверки результата откройте список заново."
             : RetryBtn.IsEnabled
             ? "Черновик хранится до выхода. После подключения можно сохранить его, если прежнее значение в базе не изменилось."

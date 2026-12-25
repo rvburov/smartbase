@@ -93,13 +93,10 @@ public partial class TableView
         if (_repository is null || _undoSteps.Count == 0) return;
         if (!Can(PermAction.EditRecord)) { PermissionNotice.Show(this, PermAction.EditRecord); return; }
         var repository = _repository;
-        if (SmartBase.ViewModels.ConstructorDb.SharedCellEdits.Busy(repository))
-        {
-            AppNotifications.Info("Дождитесь сохранения ячейки в общей базе.");
-            return;
-        }
-
         var step = _undoSteps[^1];
+        if (!await EditorSavedAsync(repository) || !ReferenceEquals(repository, _repository)
+            || !ReferenceEquals(step, _undoSteps.LastOrDefault()) || _pendingCellWrite is not null
+            || !Can(PermAction.EditRecord)) return;
         _undoSteps.RemoveAt(_undoSteps.Count - 1);
         if (step.CollectionId != _collectionId) { ForgetUndo(); return; }
 
