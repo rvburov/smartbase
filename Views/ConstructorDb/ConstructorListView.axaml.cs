@@ -777,21 +777,25 @@ public partial class ConstructorListView : UserControl
         protected static void PaintValues(PreparedRow? row, bool showBackground, ViewText title,
                                           CellView[] cells, string titleBrush, ViewText? description = null)
         {
-            // Общая заливка уже нарисована рамкой. При разных цветах красим каждое
-            // показанное значение отдельно, без наложения полупрозрачных заливок.
-            var separate = showBackground && row?.Background is null;
-            title.Background = separate ? ColorTools.Fill(row?.TitleStyle.Bg) : null;
+            // Как в таблице: цвет записи заливает ее целиком (это рамка, Restyle), а значение с другим
+            // итоговым цветом — ячейки, колонки или явным «По умолчанию» — только себя. Заливки
+            // полупрозрачные, поэтому на залитой записи под таким значением лежит фон вида: его цвет
+            // выглядит как у ячейки таблицы, а не смешивается с цветом записи.
+            var record = showBackground ? row?.Background : null;
+            (IBrush? Fill, bool Under) Own(string? bg) =>
+                !showBackground || bg == record ? (null, false) : (ColorTools.Fill(bg), record is not null);
+            (title.Background, title.Underlaid) = Own(row?.TitleStyle.Bg);
             title.Foreground = row is null ? AppTheme.Brush("BrushSecondaryText")
                 : ColorTools.Text(row.TitleStyle.Fg) ?? AppTheme.Brush(titleBrush);
             if (description is not null)
             {
-                description.Background = separate ? ColorTools.Fill(row?.DescriptionStyle.Bg) : null;
+                (description.Background, description.Underlaid) = Own(row?.DescriptionStyle.Bg);
                 description.Foreground = ColorTools.Text(row?.DescriptionStyle.Fg) ?? AppTheme.Brush("BrushSecondaryText");
             }
             for (var i = 0; i < cells.Length; i++)
             {
                 var style = row?.Styles[i] ?? default;
-                cells[i].Root.Background = separate ? ColorTools.Fill(style.Bg) : null;
+                (cells[i].Root.Background, cells[i].Root.Underlaid) = Own(style.Bg);
                 cells[i].Paint(ColorTools.Text(style.Fg));
             }
         }
@@ -1454,10 +1458,7 @@ public partial class ConstructorListView : UserControl
             fields ??= reader.GetFields(collection);
             var own = fields.Where(f => f.Id.HasValue && f.FieldType != "markdown").ToList();
             var (order, title, marks) = reader.GetListColumns(collection);
-            // Порядок столбцов таблицы: позиция из column_meta, иначе стандарт (поле — 3000 + Position).
-            var columns = own.Select(f => (Key: f.Id!.Value.ToString(), f.Name, Position: 3000 + f.Position))
-                .Prepend((Key: TableRowVm.TitleKey, Name: title, Position: 1000))
-                .OrderBy(c => order.GetValueOrDefault(c.Key, c.Position)).Select(c => (c.Key, c.Name)).ToList();
+            var columns = ConstructorRepository.MovableColumns(own, order, title);
             var byKey = own.ToDictionary(f => f.Id!.Value.ToString());
             var ordered = columns.Where(c => c.Key != TableRowVm.TitleKey).Select(c => ViewField.Of(byKey[c.Key])).ToList();
             return new ViewStructure(ordered, CollectionViewProperties.Defaults(own), marks, title,
@@ -1559,14 +1560,12 @@ public partial class ConstructorListView : UserControl
                     structure.ColumnStyles.GetValueOrDefault(key));
                 var title = Resolve(TableRowVm.TitleKey);
                 var description = descriptionKey is null ? recordStyle : Resolve(descriptionKey);
-                var background = title.Bg == recordStyle.Bg && description.Bg == recordStyle.Bg ? recordStyle.Bg : null;
                 var styles = new RowStyle[plan.Shown.Count];
                 var texts = new string[plan.Shown.Count];
                 for (var i = 0; i < texts.Length; i++)
                 {
                     var f = plan.Shown[i];
                     styles[i] = Resolve(f.Key);
-                    if (styles[i].Bg != background) background = null;
                     var type = f.Field.FieldType;
                     texts[i] = FieldTypeInfo.IsRelation(type)
                         ? CollectionViewText.OneLine(string.Join(f.RelationSeparator,
@@ -1577,7 +1576,7 @@ public partial class ConstructorListView : UserControl
                         : CollectionViewText.Value(type, Raw(f.Field.Id!.Value), f.Format, f.Separator);
                 }
                 result.Add(new PreparedRow(id, row.DisplayTitle, texts,
-                    plan.DescriptionUnderId is { } d ? Plain(Raw(d)) : "", background, title, description, styles));
+                    plan.DescriptionUnderId is { } d ? Plain(Raw(d)) : "", recordStyle.Bg, title, description, styles));
             }
             return result;
         }

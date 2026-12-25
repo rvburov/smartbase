@@ -242,6 +242,7 @@ public partial class ConstructorControllerView : UserControl
         // оформление таблицы и оценка числа строк. Проверка доступа и существования остается.
         var openingRecords = !reload && RecordsShown;
         var revision = _viewRevision;
+        var external = _externalRevision;
         DbCollection? header = null;
         CollectionOpenSnapshot? snapshot = null;
         var denied = false;
@@ -282,9 +283,15 @@ public partial class ConstructorControllerView : UserControl
             Touch();
             _currentCollectionId = collectionId;
             NavbarConstructor.SetTitle(header.Name);
+            // Другой вид прочитает свое сам, уже после обновлений. Первую страницу списка ShowOpening
+            // начал читать до заголовка: ее догоняет обновление, пришедшее за это время.
             if (NavbarConstructor.CurrentViewMode != ListViewCtrl.Mode)
                 SwitchView(NavbarConstructor.CurrentViewMode);
-            else TryRevealFoundRecord();
+            else
+            {
+                TryRevealFoundRecord();
+                CatchUpRows(external);
+            }
             return;
         }
         if (snapshot is null)
@@ -300,6 +307,7 @@ public partial class ConstructorControllerView : UserControl
             return;
         }
         SelectCollection(collectionId, snapshot, reload);
+        CatchUpRows(external);
     }
 
     /// <summary>Показать в таблице свойство, найденное поиском по данным: заголовок его колонки
@@ -401,7 +409,7 @@ public partial class ConstructorControllerView : UserControl
     /// <summary>Чужие правки записей из другой копии приложения (мультипользовательская
     /// синхронизация): обновить строки открытой коллекции на месте — без пересборки
     /// колонок и мелькания (число записей могло измениться → структурный путь).</summary>
-    public void RefreshRowsRemote() => RefreshRows(structural: true);
+    public void RefreshRowsRemote() => RefreshRows(structural: true, external: true);
 
     /// <summary>Показана таблица, и обновление строк пересчитает весь ее список (отбор, сортировка).</summary>
     public bool RowsReloadAll => _currentCollectionId is not null && TableViewCtrl.IsVisible && TableViewCtrl.ReloadsAllRows;
@@ -415,12 +423,17 @@ public partial class ConstructorControllerView : UserControl
     // ВИДИМОСТЬ записей (окно «Отображение»): набор фильтра по скрытым другой → нужен полный ReloadRows.
     // countDelta — на сколько изменилось число записей (своя операция его знает); null — неизвестно.
     // counted — TableViewCtrl.CountVersion до записи: пока она шла в фоне, мог прийти новый счет.
-    private void RefreshRows(bool structural = false, int? countDelta = null, int? counted = null)
+    // external — обновление по команде снаружи (RefreshRowsRemote): чужие правки, другие разделы,
+    // проход автосвязей. Оно отмечается и пока коллекция только открывается: показанный снимок его
+    // догонит (CatchUpRows).
+    private void RefreshRows(bool structural = false, int? countDelta = null, int? counted = null,
+                             bool external = false)
     {
+        if (external) ++_externalRevision;
         if (_currentCollectionId is null || _repository is null) return;
         Touch();
 
-        ++_viewRevision;
+        if (!external) ++_viewRevision;
         // Число записей нижней панели больше не нужно (счетчика нет) — его пересчет
         // отсюда убран; индикатор диапазона вид обновит сам, когда разложит записи.
         if (TableViewCtrl.IsVisible)
@@ -524,6 +537,8 @@ public partial class ConstructorControllerView : UserControl
             return;
         }
 
+        // Снимок читается здесь — обновления снаружи за время чтения он может не застать.
+        long? external = snapshot is null ? _externalRevision : null;
         if (snapshot is null)
         {
             try
@@ -549,12 +564,25 @@ public partial class ConstructorControllerView : UserControl
         }
         ListViewCtrl.Clear();
         TableViewCtrl.Load(source, collection, snapshot);
+        if (external is { } before) CatchUpRows(before);
         if (wasRecords && selection.Count > 0) TableViewCtrl.SelectRecords(selection);
         TryRevealFoundRecord();
     }
 
     private int _switchGeneration;
+    // Свои записи вида (цвет, сдвиг, колонки, записи): снимок, прочитанный до такой записи, читается
+    // заново, иначе он вернул бы на экран прежние строки (OpenAsync, SwitchView).
     private long _viewRevision;
+    // Обновления строк снаружи (RefreshRowsRemote). Чтение снимка они не перезапускают: правки
+    // коллег приходят с каждым опросом базы, и если снимок читается дольше (сетевая папка, большая
+    // коллекция), он перечитывался бы без конца, а таблица стояла бы в «Загрузке…». Показанный
+    // снимок их догоняет одним обновлением строк (CatchUpRows).
+    private long _externalRevision;
+
+    private void CatchUpRows(long external)
+    {
+        if (external != _externalRevision) RefreshRows(structural: true, external: true);
+    }
 
     // ── Записи ────────────────────────────────────────────────────────────────
 
@@ -961,8 +989,10 @@ public partial class ConstructorControllerView : UserControl
                 await TableViewCtrl.MoveColumn(key, up);
                 return;
             }
-            var keys = CurrentColumns().Select(c => c.Key).ToList();
-            try { await shown.Repo.StructureWriteAsync(r => r.MoveColumn(shown.CollectionId, key, up, keys)); }
+            // Порядок — из базы внутри записи, а не из списка: второй сдвиг, сделанный, пока список
+            // перечитывает колонки после первого, иначе записал бы прежний порядок и отменил первый.
+            var collection = shown.CollectionId;
+            try { await shown.Repo.StructureWriteAsync(r => r.MoveColumn(collection, key, up, r.MovableColumnKeys(collection))); }
             catch (Exception ex) when (ex is not OutOfMemoryException) { ReportCommand(shown.Repo, ex); return; }
             if (await RefreshColumnsAsync(shown.Repo, shown.CollectionId)) NotifyFieldsChanged();
         }

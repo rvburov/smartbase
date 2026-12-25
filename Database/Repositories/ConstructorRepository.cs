@@ -7037,6 +7037,26 @@ public partial class ConstructorRepository(AppDbContext db)
                 PropertyMarks(rows.Select(m => (m.Key, m.InList, m.OnCard)).ToList()));
     }
 
+    /// <summary>Движимые колонки в порядке таблицы: «Название» и свойства, кроме markdown. Позиция
+    /// из column_meta, иначе стандарт, как у TableView.EffectiveColumnPosition (Название — 1000,
+    /// поле — 3000 + Position).</summary>
+    internal static List<(string Key, string Name)> MovableColumns(IEnumerable<DbField> fields,
+        IReadOnlyDictionary<string, int> order, string title) =>
+        fields.Where(f => f.Id.HasValue && f.FieldType != "markdown")
+              .Select(f => (Key: f.Id!.Value.ToString(), f.Name, Position: 3000 + f.Position))
+              .Prepend((Key: TitleKey, Name: title, Position: 1000))
+              .OrderBy(c => order.GetValueOrDefault(c.Key, c.Position))
+              .Select(c => (c.Key, c.Name)).ToList();
+
+    /// <summary>Ключи движимых колонок по базе — для сдвига свойства без построенной таблицы.
+    /// Читается внутри той же записи: два быстрых сдвига подряд видят результат первого, а не
+    /// порядок, который вид еще не успел перечитать.</summary>
+    internal List<string> MovableColumnKeys(int collectionId)
+    {
+        var (order, title, _) = GetListColumns(collectionId);
+        return MovableColumns(GetFields(collectionId), order, title).Select(c => c.Key).ToList();
+    }
+
     private static ViewPropertyMarks PropertyMarks(List<(string Key, bool? InList, bool? OnCard)> rows)
     {
         IReadOnlySet<string>? Marks(Func<bool?, bool?, bool?> pick) =>

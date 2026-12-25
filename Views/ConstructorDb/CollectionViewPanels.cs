@@ -282,12 +282,28 @@ internal sealed class ViewText : Control
     public static readonly StyledProperty<IBrush?> BackgroundProperty = Border.BackgroundProperty.AddOwner<ViewText>();
     public IBrush? Background { get => GetValue(BackgroundProperty); set => SetValue(BackgroundProperty, value); }
 
+    // Под значением залитой записи — фон вида (см. ConstructorListView.PaintValues).
+    public static readonly StyledProperty<bool> UnderlaidProperty =
+        AvaloniaProperty.Register<ViewText, bool>(nameof(Underlaid));
+    public bool Underlaid { get => GetValue(UnderlaidProperty); set => SetValue(UnderlaidProperty, value); }
+    internal static readonly StyledProperty<IBrush?> BaseProperty = AvaloniaProperty.Register<ViewText, IBrush?>("Base");
+
     // Цвет текста задается при создании раскладки. Фону нужна только перерисовка.
     static ViewText()
     {
         AffectsMeasure<ViewText>(TextProperty, FontFamilyProperty, FontSizeProperty, FontWeightProperty,
                                  ForegroundProperty, PillProperty);
-        AffectsRender<ViewText>(BackgroundProperty);
+        AffectsRender<ViewText>(BackgroundProperty, UnderlaidProperty, BaseProperty);
+    }
+
+    // Фон вида берется из темы и меняется вместе с ней.
+    public ViewText() => Bind(BaseProperty, this.GetResourceObservable("BrushBg"));
+
+    // Подложка и цвет значения на всю его площадь.
+    internal static void PaintFill(DrawingContext context, Rect area, bool underlaid, IBrush? under, IBrush? fill)
+    {
+        if (underlaid && under is not null) context.FillRectangle(under, area);
+        if (fill is not null) context.FillRectangle(fill, area);
     }
 
     // Плашка: поля 10 и 3, строка 16 — высота 22, как у свойства на карточке; скругление в половину высоты.
@@ -326,7 +342,7 @@ internal sealed class ViewText : Control
 
     public override void Render(DrawingContext context)
     {
-        if (Background is { } fill) context.FillRectangle(fill, new Rect(Bounds.Size));
+        PaintFill(context, new Rect(Bounds.Size), Underlaid, GetValue(BaseProperty), Background);
         if (_layout is null) return;
         if (Pill is not { } pill)
         {
@@ -424,12 +440,17 @@ internal sealed class ViewCell : Control
 
     public static readonly StyledProperty<IBrush?> BackgroundProperty = Border.BackgroundProperty.AddOwner<ViewCell>();
     public IBrush? Background { get => GetValue(BackgroundProperty); set => SetValue(BackgroundProperty, value); }
+    public static readonly StyledProperty<bool> UnderlaidProperty = ViewText.UnderlaidProperty.AddOwner<ViewCell>();
+    public bool Underlaid { get => GetValue(UnderlaidProperty); set => SetValue(UnderlaidProperty, value); }
+    private static readonly StyledProperty<IBrush?> BaseProperty = ViewText.BaseProperty.AddOwner<ViewCell>();
 
     static ViewCell()
     {
         AffectsMeasure<ViewCell>(TextProperty, FontFamilyProperty, FontSizeProperty, ForegroundProperty, PillProperty);
-        AffectsRender<ViewCell>(BackgroundProperty);
+        AffectsRender<ViewCell>(BackgroundProperty, UnderlaidProperty, BaseProperty);
     }
+
+    public ViewCell() => Bind(BaseProperty, this.GetResourceObservable("BrushBg"));
 
     public string? Text { get => GetValue(TextProperty); set => SetValue(TextProperty, value); }
     public IBrush? Foreground { get => GetValue(ForegroundProperty); set => SetValue(ForegroundProperty, value); }
@@ -499,7 +520,7 @@ internal sealed class ViewCell : Control
 
     public override void Render(DrawingContext context)
     {
-        if (Background is { } fill) context.FillRectangle(fill, new Rect(Bounds.Size));
+        ViewText.PaintFill(context, new Rect(Bounds.Size), Underlaid, GetValue(BaseProperty), Background);
         var height = Bounds.Height;
         double Y(double part) => Top ? 0 : Math.Max(0, (height - part) / 2);
         if (Icon is not null && _leadWidth > 0)

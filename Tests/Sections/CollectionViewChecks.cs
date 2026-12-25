@@ -535,21 +535,125 @@ internal static class CollectionViewChecks
                 move(page, true);
                 Expect(await WaitAsync(() => Ready("list") && list.Columns.FirstOrDefault().Key == key),
                     "название вернулось на первое место");
+                // Два сдвига подряд: второй — пока список еще перечитывает колонки после первого.
+                // Порядок берется из базы внутри записи, поэтому второй сдвиг не отменяет первый.
+                int TitleAt() => list.Columns.Select(c => c.Key).ToList().IndexOf(key);
+                move(page, false);
+                move(page, false);
+                Expect(await WaitAsync(() => Ready("list") && TitleAt() == 2, 5000),
+                    $"два быстрых сдвига из панели — оба в порядке свойств (название на месте {TitleAt()}, ждали 2)");
+                move(page, true);
+                Expect(await WaitAsync(() => Ready("list") && TitleAt() == 1), "название сдвинуто обратно на шаг");
+                move(page, true);
+                Expect(await WaitAsync(() => Ready("list") && TitleAt() == 0), "название снова первое");
                 var change = (EventHandler<(StyleAspect, string?)>)typeof(RecordPageView)
                     .GetField(nameof(RecordPageView.TitleColorRequested),
                         System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(page)!;
+                // Цвет записи — раньше цвета колонки «Название»: колонка, окрашенная позже, у названия
+                // перекрывает цвет записи, как в таблице.
+                var rowColor = ((ISolidColorBrush)ColorTools.Fill("#D6E8FF")!).Color;
+                bool Framed(string kind) => Items(kind).FirstOrDefault(b => Id(b) == colored)?.Background
+                    is ISolidColorBrush bg && bg.Color == rowColor;
+                Color(list, "#D6E8FF");
+                Expect(await WaitAsync(() => Ready("list") && Framed("viewRow")), "цвет записи заливает строку списка");
                 change(page, (StyleAspect.Background, "#FFD6D6"));
                 bool TitlePainted(string kind) => Items(kind).Any(b => Id(b) == colored &&
                     b.GetVisualDescendants().OfType<ViewText>().Any(t => t.Background is ISolidColorBrush bg && bg.Color == expected));
+                // Строка залита целиком, как в таблице, а название со своим цветом лежит на фоне вида:
+                // полупрозрачные заливки не смешиваются.
+                bool TitleOwn(string kind, bool own) => Items(kind).Any(b => Id(b) == colored &&
+                    b.GetVisualDescendants().OfType<ViewText>().Any(t => t.Underlaid
+                        && Equals(t.GetValue(ViewText.BaseProperty), AppTheme.Brush("BrushBg"))
+                        && (own ? t.Background is ISolidColorBrush bg && bg.Color == expected : t.Background is null)));
                 Expect(await WaitAsync(() => Ready("list") && TitlePainted("viewRow")), "цвет свойства из панели в списке");
+                Expect(Framed("viewRow") && TitleOwn("viewRow", true),
+                    "строка с цветом записи залита целиком, название со своим цветом — на подложке");
                 choose("cards");
                 Expect(await WaitAsync(() => Ready("cards") && TitlePainted("viewCard")), "цвет свойства из панели на карточке");
+                Expect(Framed("viewCard") && TitleOwn("viewCard", true),
+                    "карточка с цветом записи залита целиком, название со своим цветом — на подложке");
                 await TableAsync();
                 Expect(grid.ColumnStyleOf(key).Bg == "#FFD6D6", "цвет свойства из панели виден в таблице");
                 change(page, (StyleAspect.Background, null));
                 await table.StyleUpdate;
                 choose("list");
                 Expect(await WaitAsync(() => Ready("list") && !TitlePainted("viewRow")), "сброс цвета свойства виден в списке");
+                // Сброс у колонки выставлен позже цвета записи: в таблице ячейка «Названия» без цвета,
+                // и в списке название без цвета на фоне вида, а строка вокруг залита.
+                Expect(Framed("viewRow") && TitleOwn("viewRow", false),
+                    "сброшенный позже цвет колонки снимает цвет записи с названия, как в таблице");
+                Color(list, null);
+                Expect(await WaitAsync(() => Ready("list") && !Framed("viewRow")), "цвет записи снят");
+
+                const System.Reflection.BindingFlags inner =
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var opened = typeof(ConstructorControllerView).GetField("_openGeneration", inner)!;
+
+                // Обновление, пришедшее во время чтения снимка (вид меняется синхронно, снимок
+                // читается в фоне, его продолжение ждет UI-поток): таблица показывает снимок и сразу
+                // одним обновлением строк догоняет это обновление, а не читает снимок заново.
+                var outsideField = typeof(ConstructorControllerView).GetField("_externalRevision", inner);
+                long Outside() => outsideField is null ? -1 : (long)outsideField.GetValue(section)!;
+                var outside = Outside();
+                choose("table");
+                section.RefreshRowsRemote();
+                Expect(await WaitAsync(() => table.IsVisible && list.Probe.Total == 0
+                        && grid.Rows?.FindCachedByRecordId(colored) != null),
+                    "таблица показана после обновления во время чтения снимка");
+                Expect(outsideField is not null && Outside() - outside == 2,
+                    $"показанная таблица догнала обновление во время чтения (обновлений строк {Outside() - outside}, ждали 2)");
+                // То же при перечитывании открытой коллекции (правка структуры, возврат в раздел).
+                outside = Outside();
+                section.Refresh();
+                section.RefreshRowsRemote();
+                var caught = await WaitAsync(() => Outside() - outside >= 2, 5000);
+                await Task.Delay(300);   // и не больше одного догоняющего обновления
+                Expect(caught && Outside() - outside == 2,
+                    $"перечитанная коллекция догнала обновление во время чтения (обновлений строк {Outside() - outside}, ждали 2)");
+                choose("list");
+                Expect(await WaitAsync(() => Ready("list")), "список открыт перед потоком обновлений");
+
+                // Поток обновлений строк снаружи (правки коллег приходят с каждым опросом базы) во
+                // время перехода на таблицу и перечитывания коллекции: чтение снимка не начинается
+                // заново на каждое обновление, таблица показывается. Обновление приходит на каждом
+                // свободном шаге UI-потока (не чаще раза в 2 мс), то есть и во время каждого чтения
+                // снимка: оно идет в фоне, а его продолжение встает в очередь после обновления.
+                var storming = true;
+                var sinceStorm = Stopwatch.StartNew();
+                void Storm()
+                {
+                    if (!storming) return;
+                    if (sinceStorm.ElapsedMilliseconds >= 2) { sinceStorm.Restart(); section.RefreshRowsRemote(); }
+                    Dispatcher.UIThread.Post(Storm, DispatcherPriority.Background);
+                }
+                Dispatcher.UIThread.Post(Storm, DispatcherPriority.Background);
+                try
+                {
+                    // Таблица видна еще до чтения снимка, и обновления под потоком перезагружают ее
+                    // прежние строки. Конец перехода — снимок показан: список перед этим очищен.
+                    choose("table");
+                    Expect(await WaitAsync(() => table.IsVisible && list.Probe.Total == 0
+                            && grid.Rows?.FindCachedByRecordId(colored) != null, 5000),
+                        "переход на таблицу под потоком обновлений строк закончился");
+                    var before = (int)opened.GetValue(section)!;
+                    section.Refresh();
+                    await Task.Delay(1500);
+                    var reads = (int)opened.GetValue(section)! - before;
+                    Expect(reads == 1, $"перечитывание коллекции под потоком обновлений — одно открытие ({reads})");
+                }
+                finally { storming = false; }
+                choose("list");
+                Expect(await WaitAsync(() => Ready("list")), "список снова открыт");
+
+                // Первое открытие коллекции в списке: пока читается ее заголовок, раздел еще без
+                // коллекции. Обновление, пришедшее за это время, догоняет первую страницу списка.
+                outside = Outside();
+                section.OpenFrom(repo, small, "Прогрев");
+                section.RefreshRowsRemote();
+                caught = await WaitAsync(() => Ready("list") && Outside() - outside >= 2, 5000);
+                await Task.Delay(300);
+                Expect(caught && Outside() - outside == 2,
+                    $"открытая в списке коллекция догнала обновление во время открытия (обновлений строк {Outside() - outside}, ждали 2)");
                 AppSettings.SaveConstructorView("table");
             }
             finally { panel.Close(); }
