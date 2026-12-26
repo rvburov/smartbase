@@ -11,8 +11,11 @@ public partial class ConstructorRepository
     // только правкой свойств: свою ловит шина (ChangeBus.Publish), чужую — поллер (ChangePoller),
     // смену набора баз — главное окно. На случай правки мимо них проход перечитывает запись, если
     // ей больше RelationCatalogLifetime.
+    // Links — какие коллекции базы ссылаются на другие базы (обновление таблиц), Targets — на какие
+    // коллекции каких баз ведут ее связи (блок «Ссылаются на эту запись»).
     private sealed record RelationCatalog(long Epoch, long Generation, long ReadAt, DbField[] Fields,
-                                          (int Collection, int TargetDb)[] Links);
+                                          (int Collection, int TargetDb)[] Links,
+                                          (int TargetDb, int TargetCollection)[] Targets);
 
     private static readonly Dictionary<string, RelationCatalog> RelationCatalogs = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, long> RelationCatalogGenerations = new(StringComparer.Ordinal);
@@ -50,6 +53,21 @@ public partial class ConstructorRepository
                 : null;
     }
 
+    /// <summary>У базы <paramref name="dbPath"/> есть свойство «Связь» на коллекцию
+    /// <paramref name="collectionId"/> базы с номером связи <paramref name="linkId"/> — по списку из
+    /// памяти, без чтения. null — списка нет или он старше RelationCatalogLifetime (проход его еще не
+    /// читал, забыл или давно не перечитывал): вызывающий считает, что есть. Срок тот же, что у
+    /// прохода: базу без такой связи блок «Ссылаются на эту запись» не читает вовсе, и правку свойств
+    /// мимо шины и поллера он должен застать не позже прохода.</summary>
+    public static bool? RefersTo(string dbPath, int linkId, int collectionId)
+    {
+        lock (RelationCatalogs)
+            return RelationCatalogs.TryGetValue(dbPath, out var known) && known.Epoch == _relationCatalogEpoch
+                   && Environment.TickCount64 - known.ReadAt < RelationCatalogLifetimeMs
+                ? known.Targets.Contains((linkId, collectionId))
+                : null;
+    }
+
     // Свойства «Связь» базы: из памяти или чтением на своем подключении. cached = false — всегда
     // чтение и ничего не запоминается (API без окна, тесты).
     private static DbField[] RelationFields(string path, bool cached)
@@ -71,13 +89,16 @@ public partial class ConstructorRepository
                 .ToArray();
         if (!cached) return fields;
 
-        var links = fields.Select(f => (Collection: f.CollectionId, TargetDb: RelationConfig.FromConfig(f.ConfigJson)?.TargetDbId ?? 0))
-            .Where(l => l.TargetDb > 0).Distinct().ToArray();
+        var foreign = fields.Select(f => (f.CollectionId, Config: RelationConfig.FromConfig(f.ConfigJson)))
+            .Where(f => f.Config is { TargetDbId: > 0 }).ToArray();
+        var links = foreign.Select(f => (Collection: f.CollectionId, TargetDb: f.Config!.TargetDbId)).Distinct().ToArray();
+        var targets = foreign.Select(f => (TargetDb: f.Config!.TargetDbId, TargetCollection: f.Config.TargetCollectionId))
+            .Distinct().ToArray();
         lock (RelationCatalogs)
         {
             // Свойства правили во время чтения: прочитанное могло этого не застать — не запоминаем.
             if (epoch == _relationCatalogEpoch && generation == RelationCatalogGenerations.GetValueOrDefault(path))
-                RelationCatalogs[path] = new(epoch, generation, Environment.TickCount64, fields, links);
+                RelationCatalogs[path] = new(epoch, generation, Environment.TickCount64, fields, links, targets);
         }
         return fields;
     }

@@ -49,10 +49,11 @@ public partial class RecordPageView
     public (ConstructorRepository Repo, int CollectionId)? Shown =>
         _vm is not null && _repo is not null ? (_repo, _vm.CollectionId) : null;
 
-    /// <summary>Коммит в этой базе может изменить блок ссылок: база записи или прочитанная другая
-    /// база. Пока блок не прочитан (первое чтение, сбой), годится любая подключенная база.</summary>
+    /// <summary>Коммит в этой базе может изменить блок ссылок: база записи, прочитанная другая база
+    /// или пропущенная, в которой правили свойства (<see cref="RelationBacklinkReader.Watches"/>).
+    /// Пока блок не прочитан (первое чтение, сбой), годится любая подключенная база.</summary>
     public bool BacklinksWatch(ConstructorRepository? repo) =>
-        repo is not null && _vm is not null && (Shows(repo) || (_backlinkReader?.Reads(repo.DbPath) ?? true));
+        repo is not null && _vm is not null && (Shows(repo) || (_backlinkReader?.Watches(repo.DbPath) ?? true));
 
     /// <summary>Перечитать блок ссылок: коммит в базе-источнике, подключили или отключили базу,
     /// сменились права.</summary>

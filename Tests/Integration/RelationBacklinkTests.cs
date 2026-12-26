@@ -415,4 +415,82 @@ public sealed class RelationBacklinkWorkspaceTests
         }
         finally { foreach (var p in new[] { other, def, appDb }) TempDatabase.Cleanup(p); }
     }
+
+    // Подключенную базу, у которой по списку связей в памяти окна нет связи на коллекцию записи,
+    // блок не читает, и ее правки его не перечитывают, пока в ней не правили свойства. Без списка
+    // (проход его еще не читал, его забыли) читаются все базы с допуском, как раньше.
+    [Fact]
+    public void A_database_without_links_to_the_collection_is_not_read_until_its_fields_change()
+    {
+        var appDb = TempDatabase.NewTempPath();
+        var def   = TempDatabase.NewTempPath();
+        var other = TempDatabase.NewTempPath();
+        var store = TempDatabase.NewTempPath();
+        try
+        {
+            using var registry = DatabaseRegistry.Open(def, appDb);
+            var defDb = DatabaseManager.Open(registry.GetAll().First(d => d.IsDefault).Id, "def", def);
+            var ws = Workspace.Attach(registry, defDb);
+            DatabaseManager.CreateSqliteFile(other);
+            DatabaseManager.CreateSqliteFile(store);
+            var accounting = ws.Mount(registry.Add("Учет", other))!.Constructor;
+            var warehouse  = ws.Mount(registry.Add("Склад", store))!.Constructor;
+            RelationDbResolver.Configure(ws);
+            try
+            {
+                var own = defDb.Constructor.RelationBaseId;
+                var clients   = SampleData.AddCollection(defDb.Constructor, "Клиенты").Id!.Value;
+                var suppliers = SampleData.AddCollection(defDb.Constructor, "Поставщики").Id!.Value;
+                var client    = SampleData.AddRecord(defDb.Constructor, clients, "ООО Ромашка").Id!.Value;
+                var bills = SampleData.AddCollection(accounting, "Счета").Id!.Value;
+                var bill  = SampleData.AddRecord(accounting, bills, "Счет 1").Id!.Value;
+                var toClient = SampleData.AddField(accounting, bills, "Клиент", "relation");
+                toClient.ConfigJson = new RelationConfig(clients, false, TargetDbId: own).ToConfigJson();
+                accounting.UpdateField(toClient);
+                accounting.SetLinks(toClient.Id!.Value, bill, [client]);
+                // «Склад» ссылается на ту же базу, но на другую ее коллекцию.
+                var goods = SampleData.AddCollection(warehouse, "Товары").Id!.Value;
+                var toSupplier = SampleData.AddField(warehouse, goods, "Поставщик", "relation");
+                toSupplier.ConfigJson = new RelationConfig(suppliers, false, TargetDbId: own).ToConfigJson();
+                warehouse.UpdateField(toSupplier);
+
+                ConstructorRepository.ForgetRelationCatalog();
+                var unknown = RelationBacklinkReader.Capture(defDb.Constructor, client, clients);
+                Assert.True(unknown.Reads(accounting.DbPath));
+                Assert.True(unknown.Reads(warehouse.DbPath));
+
+                // Проход окна прочитал списки связей.
+                ConstructorRepository.CaptureAutoRefreshGraph([defDb.Constructor, accounting, warehouse],
+                    [new RelationDataChange(defDb.Constructor.DbPath, own, RelationDataChange.AnyCollection)],
+                    cachedRules: true)(CancellationToken.None);
+                var reader = RelationBacklinkReader.Capture(defDb.Constructor, client, clients);
+                Assert.True(reader.Reads(accounting.DbPath));
+                Assert.False(reader.Reads(warehouse.DbPath));
+                Assert.True(reader.Watches(defDb.Constructor.DbPath));
+                Assert.True(reader.Watches(accounting.DbPath));
+                Assert.False(reader.Watches(warehouse.DbPath));
+                var sections = reader.Load(default);
+                Assert.Equal(new[] { 0, accounting.RelationBaseId }, sections.Select(s => s.SourceDbId).ToArray());
+                Assert.Equal(["Счет 1"], Assert.Single(sections[1].Groups).First.Select(s => s.Title));
+
+                // У записи «Поставщиков» — наоборот: «Склад» читается, «Учет» нет.
+                var supplier = SampleData.AddRecord(defDb.Constructor, suppliers, "ООО Лютик").Id!.Value;
+                var forSupplier = RelationBacklinkReader.Capture(defDb.Constructor, supplier, suppliers);
+                Assert.True(forSupplier.Reads(warehouse.DbPath));
+                Assert.False(forSupplier.Reads(accounting.DbPath));
+
+                // Правка свойств «Склада» забывает его список: открытый блок снова следит за базой,
+                // новый снимок ее читает.
+                SampleData.AddField(warehouse, goods, "Покупатель", "relation");
+                Assert.True(reader.Watches(warehouse.DbPath));
+                Assert.True(RelationBacklinkReader.Capture(defDb.Constructor, client, clients).Reads(warehouse.DbPath));
+            }
+            finally
+            {
+                RelationDbResolver.Configure(null);
+                ws.CloseAll(TimeSpan.FromSeconds(30));
+            }
+        }
+        finally { foreach (var p in new[] { store, other, def, appDb }) TempDatabase.Cleanup(p); }
+    }
 }

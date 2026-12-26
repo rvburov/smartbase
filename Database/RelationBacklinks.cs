@@ -14,16 +14,29 @@ namespace SmartBase.Database;
 /// Другая база ссылается номером базы записи, а номер ведет в основную копию файла
 /// (<see cref="RelationDbResolver.MountedRepoFor"/>): у второй подключенной копии с тем же номером
 /// ссылок из других баз нет.
+///
+/// Другую базу, у которой по списку свойств-связей в памяти окна
+/// (<see cref="ConstructorRepository.RefersTo"/>) нет связи на коллекцию записи, снимок не читает и
+/// ее правки блок не перечитывают: ссылок оттуда быть не может — то же условие отбирает свойства в
+/// <see cref="ConstructorRepository.RelationBacklinkGroups"/>. Раньше страница записи открывала
+/// каждую подключенную базу при показе и на каждую правку в любой из них, хотя бы связей между
+/// базами не было вовсе, а у сетевой базы открытие — это файл по сети. Списка нет или он старше
+/// минуты (проход его еще не читал, в базе правили свойства) — база читается, как раньше.
 /// </summary>
 public sealed class RelationBacklinkReader
 {
     private readonly RelationBaseRef _own;
     private readonly IReadOnlyList<RelationBaseRef> _others;
+    // Подключенные базы с допуском, которые снимок не читает: по списку в памяти связей на
+    // коллекцию записи у них нет.
+    private readonly IReadOnlyList<string> _skipped;
 
-    private RelationBacklinkReader(RelationBaseRef own, IReadOnlyList<RelationBaseRef> others, int recordId, int collectionId)
+    private RelationBacklinkReader(RelationBaseRef own, IReadOnlyList<RelationBaseRef> others,
+                                   IReadOnlyList<string> skipped, int recordId, int collectionId)
     {
         _own = own;
         _others = others;
+        _skipped = skipped;
         RecordId = recordId;
         CollectionId = collectionId;
     }
@@ -34,15 +47,26 @@ public sealed class RelationBacklinkReader
     /// <summary>Читает ли снимок базу по этому пути (своя или другая подключенная).</summary>
     public bool Reads(string dbPath) => _own.Path == dbPath || _others.Any(b => b.Path == dbPath);
 
+    /// <summary>Может ли коммит в этой базе изменить блок: база прочитана снимком или пропущена, но
+    /// список в памяти больше не говорит, что связей на коллекцию записи у нее нет (в ней правили
+    /// свойства — список забыт, или он старше минуты).</summary>
+    public bool Watches(string dbPath) => Reads(dbPath)
+        || _skipped.Contains(dbPath) && ConstructorRepository.RefersTo(dbPath, _own.LinkId, CollectionId) != false;
+
     /// <summary>Снимок баз для записи <paramref name="recordId"/> базы <paramref name="owner"/>. Только
     /// с UI-потока: читает общие репозитории.</summary>
     public static RelationBacklinkReader Capture(ConstructorRepository owner, int recordId, int collectionId)
     {
         var own = RelationBaseRef.Of(owner);
-        var others = own.LinkId > 0 && RelationDbResolver.MountedRepoFor(own.LinkId)?.DbPath == owner.DbPath
+        var mounted = own.LinkId > 0 && RelationDbResolver.MountedRepoFor(own.LinkId)?.DbPath == owner.DbPath
             ? RelationBaseRef.Mounted().Where(b => b.Path != own.Path && b.Permissions?.AccessGranted != false).ToList()
             : [];
-        return new(own, others, recordId, collectionId);
+        var others = new List<RelationBaseRef>();
+        var skipped = new List<string>();
+        foreach (var b in mounted)
+            if (ConstructorRepository.RefersTo(b.Path, own.LinkId, collectionId) == false) skipped.Add(b.Path);
+            else others.Add(b);
+        return new(own, others, skipped, recordId, collectionId);
     }
 
     /// <summary>Разделы блока: своя база первой, затем другие базы, где ссылки есть или могли бы
