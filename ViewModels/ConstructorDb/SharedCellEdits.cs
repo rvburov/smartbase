@@ -81,7 +81,8 @@ internal static class SharedCellEdits
         {
             lock (Sync) Failed.Add(draft);
             RecoveryChanged?.Invoke();
-            var message = error is DbUpdateConcurrencyException
+            var message = error is SmartBase.Core.Models.PermissionDeniedException ? error.Message
+                : error is DbUpdateConcurrencyException
                 ? "Запись изменена или удалена другим пользователем."
                 : "Нет подтверждения сохранения.";
             DbErrors.Notify?.Invoke(message + " Ввод доступен в разделе «Несохраненные правки».");

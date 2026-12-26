@@ -13,6 +13,19 @@ namespace SmartBase.Tests.Unit;
 /// </summary>
 public sealed class AdminUserRowTests
 {
+    [Theory]
+    [InlineData(true, 0, "Права базы")]
+    [InlineData(true, 2, "Исключений 2")]
+    [InlineData(false, 0, "Права базы")]
+    [InlineData(false, 1, "Права коллекции")]
+    public void Source_distinguishes_saved_exception_from_inherited_identical_mask(bool database, int count, string label)
+    {
+        var row = new AdminUserRow(User("other@pc"), (int)PermAction.ViewCollection, database) { ExceptionCount = count };
+        Assert.Equal(label, row.RightsSource);
+        Assert.Equal("Все права", Other(admin: true).RightsSource);
+        Assert.Equal("Нет доступа", Other(approved: false).RightsSource);
+    }
+
     private static DbUserEntity User(string key, bool admin = false, bool approved = true,
                                      bool? decided = null) => new()
     {

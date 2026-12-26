@@ -99,10 +99,10 @@ public partial class ConstructorRepository
                 throw new DbUpdateConcurrencyException("Номер общей базы не совпадает.");
             void CheckAccess(int collectionId)
             {
-                Permissions?.Demand(PermAction.EditRecord, collectionId);
+                Demand(PermAction.EditRecord, collectionId);
                 if (ctx.IsPostgres) rights?.ReloadCellGrants();
                 else rights?.Reload(notify: false);
-                rights?.Demand(PermAction.EditRecord, collectionId);
+                writer.Demand(PermAction.EditRecord, collectionId);
             }
             if (!writer.TryLockSharedCell(recordId, fieldId, collection, fieldType, expected, value))
             {

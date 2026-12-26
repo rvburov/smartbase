@@ -549,6 +549,8 @@ public partial class TableView
     }
 
     /// <summary>Закрыть правку без записи: Escape, правка этой же записи в панели записи.</summary>
+    internal void CancelRevokedEdit() => CancelEdit(focusGrid: false);
+
     private void CancelEdit(bool focusGrid)
     {
         if (!IsCellEditing) return;

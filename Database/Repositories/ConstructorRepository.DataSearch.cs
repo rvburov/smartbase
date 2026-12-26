@@ -105,6 +105,7 @@ public partial class ConstructorRepository
         {
             foreach (var scan in scans)
             {
+                if (!CanView(scan.CollectionId)) continue;
                 foreach (var (sql, patterns) in ScanQueries(scan, postgres))
                 {
                     ct.ThrowIfCancellationRequested();
@@ -141,7 +142,8 @@ public partial class ConstructorRepository
             var rows = LoadSearchRows(loadConn, pending);
             read += rows.Count;
             pending.Clear();
-            return onBatch(rows);
+            rows.RemoveAll(row => !CanView(row.CollectionId));
+            return rows.Count == 0 || onBatch(rows);
         }
     }
 

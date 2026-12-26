@@ -29,6 +29,8 @@ public partial class RecordDialog : Window
     // ── Календарь-режим ───────────────────────────────────────────────────────
     private readonly CalendarRecord? _editRecord;
     private readonly List<(string Name, int? Id, string Color)> _collections = [];
+    private List<DbCollection> _allCollections = [];
+    private bool _updatingTargets;
     // Смонтированные БД и выбранная цель (выбор перенесен сюда из отдельного окна).
     private readonly List<(int DbId, string Name, ConstructorRepository Repo)> _databases = [];
     private int _selectedDbId;
@@ -130,6 +132,8 @@ public partial class RecordDialog : Window
                 if (idx < 0 || idx >= _databases.Count) return;
                 _selectedDbId = _databases[idx].DbId;
                 LoadCollections(_databases[idx].Repo);
+                UpdateEventDateField();
+                RefreshAccess();
             };
         }
 
@@ -193,11 +197,46 @@ public partial class RecordDialog : Window
 
         // Список «Дата события» зависит от выбранной коллекции — обновляем при ее смене
         // (смена БД тоже сюда приводит: LoadCollections сбрасывает выбор коллекции).
-        CollectionCombo.SelectionChanged += (_, _) => UpdateEventDateField();
+        CollectionCombo.SelectionChanged += (_, _) =>
+        {
+            if (_updatingTargets) return;
+            UpdateEventDateField();
+            RefreshAccess();
+        };
         EventDateCombo.SelectionChanged  += (_, _) => UpdateEventDateHint();
         UpdateEventDateField();
 
         UpdateTimeVisibility();
+        RefreshAccess();
+        PermissionNotice.Watch(this, _databases.Select(d => d.Repo), () =>
+        {
+            if (_editRecord?.CollectionId is int original && !_repository.CanView(original))
+            {
+                Close(null);
+                return;
+            }
+            if (UpdateTargets(changed: true)) UpdateEventDateField();
+            RefreshAccess();
+        });
+    }
+
+    private void RefreshAccess()
+    {
+        var id = _editRecord?.CollectionId;
+        if (id is int source && !_repository.CanView(source)) { if (IsVisible) Close(null); return; }
+        var allowed = id is null || _repository.Permissions?.Can(PermAction.EditRecord, id) != false;
+        DeleteBtn.IsEnabled = _repository.Permissions?.Can(PermAction.DeleteRecord, id) != false;
+        var idx = CollectionCombo.SelectedIndex;
+        SaveBtn.IsEnabled = allowed && idx >= 0 && idx < _collections.Count &&
+            PermissionNotice.CanSaveIn(_repository, id, CurrentRepo, _collections[idx].Id);
+        if (id is null) allowed = SaveBtn.IsEnabled;
+        if (!SaveBtn.IsEnabled)
+            ShowError(id.HasValue && !allowed ? "Запись доступна только для чтения."
+                : "В выбранной коллекции нельзя создать запись. Проверьте права или выберите другую коллекцию.");
+        else HideError();
+        TitleBox.IsReadOnly = DescBox.IsReadOnly = !allowed;
+        StartRow.IsEnabled = EndRow.IsEnabled = AllDayCheck.IsEnabled = EventDateCombo.IsEnabled = allowed;
+        DbCombo.IsEnabled = CollectionCombo.IsEnabled = id is null || allowed && DeleteBtn.IsEnabled;
     }
 
     // Список «Дата записи»: показываем всегда. Перечисляет ВСЕ поля-даты коллекции — и видимые
@@ -262,17 +301,19 @@ public partial class RecordDialog : Window
     // «Без названия» (id=null): при сохранении репозиторий создаст эту коллекцию автоматически.
     private void LoadCollections(ConstructorRepository repo)
     {
-        _collections.Clear();
-        var cols = repo.GetAllCollections();
-        if (cols.Count == 0)
-            _collections.Add(("Без названия", null, "#007AFF"));
-        foreach (var c in cols)
-            _collections.Add((c.Name, c.Id, c.Color ?? "#8E8E93"));
+        _allCollections = repo.GetAllCollections();
+        UpdateTargets(changed: false);
+    }
 
-        // Пункт списка — одна строка (TitleText): многострочное имя коллекции растянуло бы
-        // строку выпадающего списка. Выбор идет по индексу, поэтому показ можно резать.
-        CollectionCombo.ItemsSource   = _collections.Select(c => TitleText.FirstLine(c.Name)).ToList();
-        CollectionCombo.SelectedIndex = 0;
+    private bool UpdateTargets(bool changed)
+    {
+        _updatingTargets = true;
+        try
+        {
+            return PermissionNotice.UpdateTargets(CollectionCombo, _collections, _allCollections,
+                _repository, _editRecord?.CollectionId, CurrentRepo, changed);
+        }
+        finally { _updatingTargets = false; }
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -524,6 +565,7 @@ public partial class RecordDialog : Window
 
     private void TrySaveCalendar(int? existingId)
     {
+        if (!SaveBtn.IsEnabled) return;
         HideError();
 
         // Пустое название сохраняется как «Без названия» — как в любом другом поле правки названия.

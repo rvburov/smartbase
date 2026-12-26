@@ -251,7 +251,7 @@ public partial class RecordPageView : UserControl
         // («Название» синхронизирует его само — сохраненным значением, см. ApplyTitleEdit).
         MarkdownEditor.TextChanging += (_, _) =>
         {
-            if (_vm is null || _suppressAutoSave || _bottomTarget is null) return;
+            if (_vm is null || _suppressAutoSave || _bottomTarget is null || !Can(PermAction.EditRecord)) return;
             var text = MarkdownEditor.Text ?? "";
             if (text == _bottomTarget.Read()) return;   // установка текста кодом — не правка
             _bottomTarget.Write(text);   // сохраняет значение и уведомляет таблицу
@@ -301,6 +301,7 @@ public partial class RecordPageView : UserControl
         ObserveSharedEdits(_vm);
         DataContext = _vm;
 
+        RefreshPermissions();
         HeaderBar.SetTitle(_vm.EditableTitle);
 
         // Начальный вид описания — из «Настройки → Конструктор базы данных»; переключатель
@@ -805,14 +806,20 @@ public partial class RecordPageView : UserControl
 
     // ── Редакторы под указателем ───────────────────────────────────────────────
     //
-    // Контрол значения — тот же, что стоял в карточке (MakeInputForField), но строится только когда
-    // указатель вошел в полосу значения или карточку нажали, и снимается, когда ушел и фокуса нет
-    // (PropertyList). У карточки нет цены контрола, пока к ней не тянутся.
+    internal void RefreshPermissions()
+    {
+        var readOnly = !Can(PermAction.EditRecord);
+        HeaderBar.SetReadOnly(readOnly);
+        MarkdownEditor.IsReadOnly = readOnly || _bottomTarget is null;
+        if (readOnly) PropertiesHost.CloseEditor();
+    }
 
+    // Редактор создается только при наведении на значение или по нажатию на карточку.
     private Control? BuildEditor(int index)
     {
         if (index < 0 || index >= _cards.Count) return null;
         var card = _cards[index];
+        if (card.Kind != PropertyCardKind.Backlink && !Can(PermAction.EditRecord)) return null;
         Control? input = card.Kind switch
         {
             PropertyCardKind.Field when card.Tag is PropertyRowVm row => MakeInputForField(row),
@@ -923,7 +930,8 @@ public partial class RecordPageView : UserControl
         if (card.Kind == PropertyCardKind.Add)
         {
             e.Pointer.Handled = true;
-            AddPropertyRequested?.Invoke(this, EventArgs.Empty);
+            PermissionNotice.Run(this, Can(PermAction.CreateField), PermAction.CreateField,
+                () => AddPropertyRequested?.Invoke(this, EventArgs.Empty));
             return;
         }
 
@@ -979,7 +987,7 @@ public partial class RecordPageView : UserControl
     // (сохраняется название без него — правило шапки, RecordPageViewModel.SaveTitleInput).
     private void ApplyTitleEdit(string text, TitleSource source)
     {
-        if (_vm is null) return;
+        if (_vm is null || !Can(PermAction.EditRecord)) return;
         _edits++;
         ApplyFileSideEffects(_vm.SaveTitleInput(text));   // «Название» — источник авто-file: обновить файл-ячейки
         if (_repo?.UsesQueuedCellEdits != true) NotifyRecordChanged();
@@ -1466,6 +1474,7 @@ public partial class RecordPageView : UserControl
     {
         _bottomTarget  = target;
         _bottomFieldId = target.FieldId;
+        MarkdownEditor.IsReadOnly = !Can(PermAction.EditRecord);
         ApplyBottomMode(target);
         UpdateBottomHeader(target);
 
@@ -1502,7 +1511,7 @@ public partial class RecordPageView : UserControl
     // контроллер, чтобы колонка появилась и в таблице.
     private Control? AddDescriptionLink()
     {
-        if (_vm is null || _vm.DescriptionFieldId is not null) return null;
+        if (_vm is null || _vm.DescriptionFieldId is not null || !Can(PermAction.EditRecord)) return null;
         if (_repo?.Permissions is { } perms && !perms.Can(PermAction.CreateField, _vm.CollectionId)) return null;
 
         // Плюс — часть самой подписи, а не иконка: один TextBlock, поэтому символ идет
@@ -1539,6 +1548,7 @@ public partial class RecordPageView : UserControl
             _bottomTarget  = null;
             _bottomFieldId = null;
             _bottomIsTitle = false;
+            MarkdownEditor.IsReadOnly = true;
             MarkdownEditor.AcceptsReturn = true;
             MarkdownEditor.Watermark     = "Пишите в Markdown...";
             UpdateBottomHeader(null);
@@ -1551,6 +1561,7 @@ public partial class RecordPageView : UserControl
 
         _bottomTarget  = target;
         _bottomFieldId = target.FieldId;
+        MarkdownEditor.IsReadOnly = !Can(PermAction.EditRecord);
         ApplyBottomMode(target);
         UpdateBottomHeader(target);
 

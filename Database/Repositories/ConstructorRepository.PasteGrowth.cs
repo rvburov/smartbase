@@ -25,6 +25,7 @@ public partial class ConstructorRepository
     /// <returns>Id созданных записей сверху вниз.</returns>
     public List<int> AddEmptyRecords(int collectionId, int count)
     {
+        Demand(PermAction.ViewCollection, collectionId);
         Demand(PermAction.CreateRecord, collectionId);
         if (count <= 0) return [];
 

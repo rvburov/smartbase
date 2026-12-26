@@ -278,6 +278,7 @@ public partial class ConstructorControllerView : UserControl
         }
 
         if (gen != _openGeneration || !ReferenceEquals(_repository, repository)) return;
+        if (!repository.CanView(collectionId)) { ClearView(); return; }
         if (openingRecords && header is not null)
         {
             Touch();
@@ -469,6 +470,13 @@ public partial class ConstructorControllerView : UserControl
         Touch();
         if (TableViewCtrl.IsVisible) TableViewCtrl.RefreshRecordRow(recordId);
         else if (RecordsShown)       ListViewCtrl.RefreshValues();
+    }
+
+    internal void CheckAccess(ConstructorRepository repo)
+    {
+        if (!ReferenceEquals(repo, _repository) || _currentCollectionId is not int id) return;
+        if (!repo.CanView(id)) ClearView();
+        else if (repo.Permissions?.Can(PermAction.EditRecord, id) == false) TableViewCtrl.CancelRevokedEdit();
     }
 
     private void ClearView()
@@ -1151,7 +1159,7 @@ public partial class ConstructorControllerView : UserControl
         if (await dlg.ShowDialog<bool?>(win) != true || !Current()) return;
         var newIds = dlg.SavedFieldId is int saved
             ? new List<int> { saved }.Concat(dlg.SavedDataFieldIds).ToList() : [];
-        if (newIds.Count > 0)
+        if (newIds.Count > 0 && source.Permissions?.Can(PermAction.EditField, collection) != false)
         {
             var keys  = newIds.Select(id => id.ToString()).ToList();
             var order = orderBefore.Where(k => !keys.Contains(k)).ToList();
@@ -1271,7 +1279,7 @@ public partial class ConstructorControllerView : UserControl
 
         // Каждую копию — сразу за ее исходником, одним пересохранением порядка колонок.
         if (!Current()) return;
-        if (copies.Count > 0)
+        if (copies.Count > 0 && source.Permissions?.Can(PermAction.EditField, collection) != false)
         {
             var copyBySrc  = copies.ToDictionary(c => c.Src.ToString(), c => c.Copy.ToString());
             var finalOrder = new List<string>();

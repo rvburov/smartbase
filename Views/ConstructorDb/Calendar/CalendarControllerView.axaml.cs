@@ -81,13 +81,9 @@ public partial class CalendarControllerView : UserControl
     // полной загрузке вида 6; дельта-путь переиспользует последний список.
     private List<(int DbId, DbCollection Col)>? _diagramCollections;
 
-    // Репозиторий БД по умолчанию (новые события, сидинг) и маршрутизация по записи.
-    private ConstructorRepository DefaultRepo => _dbs[0].Repo;
-    private ConstructorRepository RepoOf(CalendarRecord r)
-    {
-        foreach (var d in _dbs) if (d.DbId == r.DbId) return d.Repo;
-        return DefaultRepo;
-    }
+    // При отключении базы нельзя подставлять другую с совпадающими номерами записей.
+    private ConstructorRepository? RepoOf(CalendarRecord r) =>
+        _dbs.FirstOrDefault(d => d.DbId == r.DbId).Repo;
 
     // Запись в БД календаря с обработкой ошибок многопользовательского режима: файл занят
     // чужим писателем дольше busy_timeout или пропал → тост (Utils/DbErrors), возврат false —
@@ -245,7 +241,12 @@ public partial class CalendarControllerView : UserControl
         // Сетка уже передвинула событие. Писатель не должен видеть следующий жест
         // или менять объект на экране из фонового потока.
         var repo = _dbs.FirstOrDefault(d => d.DbId == moved.DbId).Repo;
-        if (repo is null || moved.Id is null) { RefreshCurrent(); return; }
+        if (repo is null || moved.Id is null ||
+            !PermissionNotice.CheckRecords(this, PermAction.EditRecord, [(repo, moved.CollectionId)]))
+        {
+            RefreshCurrent();
+            return;
+        }
         var stamp = DataStamp;
         var proposed = moved.Copy().TrackEdits(moved);
         var requested = (moved.StartDt, moved.EndDt, moved.AllDay);
@@ -769,7 +770,7 @@ public partial class CalendarControllerView : UserControl
         var clock = new ReadClock();
         var available = new HashSet<int>();
         var groups = viewIdx == 6 ? StartForAllDbs((repo, active) =>
-            SectionRead.Isolated(repo, isolated => isolated.GetAllCollections()
+            SectionRead.Isolated(repo, isolated => isolated.VisibleCollections()
                 .Where(c => active is null || (c.Id is int id && active.Contains(id))).ToList())) : null;
         try
         {
@@ -1097,8 +1098,9 @@ public partial class CalendarControllerView : UserControl
         var result = await dlg.ShowDialog<RecordDialogResult?>(win);
         if (result?.Record is not null)
         {
-            if (!await ConfirmCalendarSetup(win, result.Record)) return;
-            if (!TryWrite(RepoOf(result.Record), () => RepoOf(result.Record).AddCalendarRecord(result.Record))) return;
+            if (RepoOf(result.Record) is not { } repo || !await ConfirmCalendarSetup(win, result.Record)
+                || !ReferenceEquals(repo, RepoOf(result.Record))) return;
+            if (!TryWrite(repo, () => repo.AddCalendarRecord(result.Record))) return;
             _journalAnchor = result.Record;   // Журнал: к созданной записи
             _journalDelta  = [(result.Record, +1)];
             _selectAfter   = [result.Record];
@@ -1115,8 +1117,9 @@ public partial class CalendarControllerView : UserControl
         var result = await dlg.ShowDialog<RecordDialogResult?>(win);
         if (result?.Record is not null)
         {
-            if (!await ConfirmCalendarSetup(win, result.Record)) return;
-            if (!TryWrite(RepoOf(result.Record), () => RepoOf(result.Record).AddCalendarRecord(result.Record))) return;
+            if (RepoOf(result.Record) is not { } repo || !await ConfirmCalendarSetup(win, result.Record)
+                || !ReferenceEquals(repo, RepoOf(result.Record))) return;
+            if (!TryWrite(repo, () => repo.AddCalendarRecord(result.Record))) return;
             _journalAnchor = result.Record;   // Журнал: к созданной записи
             _journalDelta  = [(result.Record, +1)];
             _selectAfter   = [result.Record];
@@ -1140,8 +1143,7 @@ public partial class CalendarControllerView : UserControl
 
     // Окно «входящие связи оборвутся» для ОДНОЙ записи из окна редактирования — те же проверки, что у
     // DeleteRecordsWithConfirm (удаление списком) и RelocateRecords таблицы, но кнопки «Удалить»/смены
-    // коллекции в самом окне записи шли мимо них. Репозиторий берем прямым поиском по _dbs, а не через
-    // RepoOf: тот подставляет DefaultRepo и проверил бы чужую базу по коллизии id. Нет связей — окна
+    // коллекции в самом окне записи шли мимо них. Нет связей — окна
     // нет (правка записи не должна каждый раз спрашивать). true — можно продолжать.
     // move — перенос в другую коллекцию или базу: запись пересоздается, и ссылки на нее обрываются.
     private async Task<bool> ConfirmIncomingLinkBreak(Avalonia.Controls.Window win, CalendarRecord r, bool move)
@@ -1163,26 +1165,31 @@ public partial class CalendarControllerView : UserControl
     // ДО записи и ТОЛЬКО если коллекция реально изменится; отказ = запись не создается.
     // moving — правка со сменой коллекции или базы (готовится цель переноса).
     private Task<bool> ConfirmCalendarSetup(Avalonia.Controls.Window win, CalendarRecord r, bool moving = false) =>
-        SectionSetupConfirm.ForCalendar(win, RepoOf(r), r.CollectionId, r.FieldId, moving);
+        RepoOf(r) is { } repo ? SectionSetupConfirm.ForCalendar(win, repo, r.CollectionId, r.FieldId, moving)
+                              : Task.FromResult(false);
 
     private async Task OpenEditDialog(CalendarRecord r)
     {
         if (VisualRoot is not Avalonia.Controls.Window win || _dbs.Count == 0) return;
 
         // Выбор БД встроен в окно (при нескольких БД); запись с целевым DbId возвращается.
+        var origin = _dbs.FirstOrDefault(d => d.DbId == r.DbId).Repo;
+        if (origin is null || r.CollectionId is not int source || !origin.CanView(source)) return;
         var dlg = new RecordDialog(_dbs, r.DbId, editRecord: r);
         var result = await dlg.ShowDialog<RecordDialogResult?>(win);
-        if (result is null) return;
+        if (result is null || !_dbs.Any(d => d.DbId == r.DbId && ReferenceEquals(d.Repo, origin))
+            || !origin.CanView(source)) return;
 
         if (result.Deleted)
         {
             if (!await ConfirmIncomingLinkBreak(win, r, move: false)) return;
-            if (!TryWrite(RepoOf(r), () => RepoOf(r).DeleteCalendarRecord(r.Id!.Value))) return;
+            if (!ReferenceEquals(RepoOf(r), origin) || !TryWrite(origin, () => origin.DeleteCalendarRecord(r.Id!.Value))) return;
             _journalDelta = [(r, -1)];
         }
         else if (result.Record is not null)
         {
             var rec = result.Record;
+            if (RepoOf(rec) is not { } destination) return;
             // Диалог оперирует МИНУТАМИ — у времени с секундами (импорт/массовые данные) секунды
             // терялись при каждом сохранении: правка «только названия» молча меняла время
             // (14:48:37 → 14:48:00), и запись реально переезжала внутри дня — первая правка
@@ -1198,12 +1205,12 @@ public partial class CalendarControllerView : UserControl
 
             // Правка тоже готовит коллекцию: перенос — целевую целиком, а правка на месте
             // вернет удаленное «Описание». Спрашиваем и здесь — молча столбцы не появляются.
-            if (!await ConfirmCalendarSetup(win, rec, moving)) return;
+            if (!await ConfirmCalendarSetup(win, rec, moving) || !ReferenceEquals(origin, RepoOf(r))
+                || !ReferenceEquals(destination, RepoOf(rec))) return;
 
             if (rec.DbId == r.DbId)
             {
-                var repo = RepoOf(rec);
-                if (!await SaveEventAsync(repo, rec)) { RefreshCurrent(); return; }
+                if (!await SaveEventAsync(origin, rec)) { RefreshCurrent(); return; }
             }
             else
             {
@@ -1211,12 +1218,15 @@ public partial class CalendarControllerView : UserControl
                 // свойств (по имени, с приведением типов) и исходящие связи (с пересчетом TargetDbId
                 // под целевую базу — как MoveRecordsCore у таблицы), удаляем из исходной. Поле-дату
                 // исключаем, чтобы не затереть выставленную AddCalendarRecord дату.
-                var sourceRepo = RepoOf(r);
-                var targetRepo = RepoOf(rec);
+                var sourceRepo = origin;
+                var targetRepo = destination;
                 var ok = TryWrite(targetRepo, () =>
                 {
                     // Запрет удаления держит и перенос: проверяем до копии, иначе запись осталась бы
                     // в обеих базах.
+                    sourceRepo.Permissions?.Demand(PermAction.EditRecord, source);
+                    sourceRepo.Permissions?.Demand(PermAction.DeleteRecord, source);
+                    targetRepo.Permissions?.Demand(PermAction.EditRecord, rec.CollectionId);
                     sourceRepo.EnsureRecordsMovable([r.Id!.Value]);
                     targetRepo.AddCalendarRecordForTransfer(rec);
                     targetRepo.CopyFieldValuesByName(sourceRepo, r.Id!.Value, r.CollectionId ?? 0,
@@ -1270,6 +1280,8 @@ public partial class CalendarControllerView : UserControl
         var dlg = new ConfirmDialog($"Вы дублируете {byRecord.Count} {RecordsPlural(byRecord.Count)}. Подтвердить?",
                                     confirmText: "Дублировать");
         if (await dlg.ShowDialog<bool>(win) != true) return;
+        if (!PermissionNotice.CheckRecords(this, PermAction.DuplicateRecord,
+                targets.Select(r => (RepoOf(r), r.CollectionId)))) return;
 
         // Немного записей — по одной (DuplicateRecord), каждая своим подключением в фоне: копия
         // записи с тысячей свойств — тысяча значений, и UI-поток ее не ждет. Много — bulk-SQL в фоне
@@ -1284,7 +1296,7 @@ public partial class CalendarControllerView : UserControl
                 byRecord.Count == 1 ? "Копия создана." : "Копии созданы.");
             foreach (var g in byRecord)
             {
-                var repo = RepoOf(g.First());
+                if (RepoOf(g.First()) is not { } repo) break;
                 DbRecord? made = null;
                 var srcId = g.Key.Id;
                 // Не записалось (база занята/пропала) — показываем тост и останавливаемся:
@@ -1321,8 +1333,7 @@ public partial class CalendarControllerView : UserControl
         // Предупреждаем, что удаление оборвет ВХОДЯЩИЕ связи на эти записи (внутрибазовые + межбазовые
         // из открытых баз) — как в таблице (ConstructorControllerView.DeleteRecordsWithConfirm).
         // Календарь агрегирует события ИЗ ВСЕХ смонтированных БД, поэтому проверяем по каждой базе
-        // отдельно; репозиторий берем прямым поиском по _dbs (не RepoOf: он подставляет DefaultRepo и
-        // проверил бы чужую базу). Одна запись дает по событию на каждое поле-дату → id дедуплицируем.
+        // отдельно. Одна запись дает по событию на каждое поле-дату → id дедуплицируем.
         var byDb = targets.GroupBy(r => r.DbId).ToDictionary(g => g.Key,
             g => (IReadOnlyCollection<int>)g.Select(r => r.Id!.Value).Distinct().ToList());
         var check = await RelationDeleteImpact.CheckRecordsAsync(byDb
@@ -1333,6 +1344,8 @@ public partial class CalendarControllerView : UserControl
 
         var dlg = new ConfirmDialog($"Вы удаляете {targets.Count} {RecordsPlural(targets.Count)}.{linkWarn} Подтвердить?");
         if (await dlg.ShowDialog<bool>(win) != true) return;
+        if (!PermissionNotice.CheckRecords(this, PermAction.DeleteRecord,
+                targets.Select(r => (RepoOf(r), r.CollectionId)))) return;
 
         // Немного записей — прежний мгновенный путь (каждую в ее БД). Много — bulk-SQL в фоне
         // на изолированных подключениях с окном прогресса (как удаление коллекции в сайдбаре):
@@ -1345,7 +1358,7 @@ public partial class CalendarControllerView : UserControl
             deleted = [];
             foreach (var g in targets.GroupBy(r => r.DbId))
             {
-                var repo = RepoOf(g.First());
+                if (RepoOf(g.First()) is not { } repo) break;
                 // Не удалилось (база занята/пропала, нет прав, запрет) — тост и стоп; вид перечитается ниже.
                 if (!TryWrite(repo, () => repo.DeleteCalendarRecords(byDb[g.Key]))) break;
                 deleted.AddRange(g);
@@ -1377,7 +1390,7 @@ public partial class CalendarControllerView : UserControl
             long done = 0;
             foreach (var g in targets.GroupBy(r => r.DbId))
             {
-                var repo = RepoOf(g.First());
+                var repo = RepoOf(g.First()) ?? throw new PermissionDeniedException(PermAction.ViewCollection);
                 var ids  = g.Select(r => r.Id!.Value).ToList();
                 var baseDone = done;
                 repo.DeleteRecordsIsolated(ids, new IntProgress(v => report(baseDone + v)));
@@ -1405,7 +1418,7 @@ public partial class CalendarControllerView : UserControl
             long done = 0;
             foreach (var (events, srcIds, colId) in groups)
             {
-                var repo = RepoOf(events[0]);
+                var repo = RepoOf(events[0]) ?? throw new PermissionDeniedException(PermAction.ViewCollection);
                 var baseDone = done;
                 var map = repo.DuplicateRecordsMappedIsolated(
                     colId, srcIds, new IntProgress(v => report(baseDone + v)));

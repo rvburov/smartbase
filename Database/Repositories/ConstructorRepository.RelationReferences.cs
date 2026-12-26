@@ -138,11 +138,22 @@ public partial class ConstructorRepository
 
     // Перенос коллекции или ветки в другую базу удаляет оригинал: ссылки извне на ее записи
     // обрываются, и связь с запретом удаления держит перенос так же, как удаление.
-    private static void EnsureMoveAllowed(string sourceDbPath, Func<ConstructorRepository, IReadOnlyCollection<int>> collections)
+    private void EnsureMoveAllowed(string sourceDbPath, Func<ConstructorRepository, IReadOnlyCollection<int>> collections,
+                                   bool group = false)
     {
         using var context = new AppDbContext(sourceDbPath);
-        var source = new ConstructorRepository(context);
-        source.EnsureDeleteAllowedForCollections(collections(source), move: true);
+        var source = TransferRepository(context);
+        if (group) source.Demand(PermAction.DeleteCollection);
+        var ids = collections(source);
+        foreach (var id in ids) source.Demand(PermAction.DeleteCollection, id);
+        source.EnsureDeleteAllowedForCollections(ids, move: true);
+    }
+
+    private ConstructorRepository TransferRepository(AppDbContext context)
+    {
+        var rights = Permissions is null ? null : new PermissionService(context);
+        rights?.Reload(notify: false);
+        return new ConstructorRepository(context) { Permissions = rights, ReferenceViewer = rights };
     }
 
     private static void ThrowIfRestricted(IReadOnlyList<RelationReference> references, bool move, int records)

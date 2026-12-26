@@ -12,13 +12,14 @@ public partial class ConstructorRepository
 
     // После отправки драйверу место занимает сама операция, даже если окно уже закрыто.
     private async Task<T> RunRelationJobAsync<T>(AutoConnections connections,
-        Func<ConstructorRepository, T> work, CancellationToken ct)
+        Func<ConstructorRepository, T> work, CancellationToken ct,
+        Func<AppDbContext, ConstructorRepository>? createSource = null)
     {
         if (!await _relationSlots.WaitAsync(TimeSpan.FromSeconds(8), ct).ConfigureAwait(false))
             throw new TimeoutException("Не удалось дождаться подключения к базе связей.");
         try
         {
-            return await Task.Run(() => WithAutoConnections(connections, work), ct).ConfigureAwait(false);
+            return await Task.Run(() => WithAutoConnections(connections, work, createSource), ct).ConfigureAwait(false);
         }
         finally { _relationSlots.Release(); }
     }

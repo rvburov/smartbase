@@ -44,6 +44,7 @@ public partial class ProfileView
     private const string UsersKeyId       = "id";
     private const string UsersKeyRole     = "role";
     private const string UsersKeyApproved = "approved";
+    private const string UsersKeySource   = "source";
     private const string UsersKeyCreated  = "created";
     private const string UsersKeySeen     = "seen";
     private const string UsersKeyRemove   = "remove";
@@ -294,9 +295,17 @@ public partial class ProfileView
         var scope = CurrentScope.Collection;
         if (_usersSnapshot is not { } table) return;
 
+        // Считаем только живые коллекции этой базы. Отдельный набор остается
+        // исключением даже при полном совпадении галочек с общими настройками.
+        var live = table.Collections.Select(c => c.Id).OfType<int>().ToHashSet();
+        var exceptions = table.Masks.Keys
+            .Where(k => k.Collection is int id && live.Contains(id))
+            .ToLookup(k => k.User, k => k.Collection);
         foreach (var user in table.Users)
             _allUserRows.Add(new AdminUserRow(user, table.Mask(user.Id, scope), scope is null)
             {
+                ExceptionCount  = scope is null ? exceptions[user.Id].Count()
+                    : table.Masks.ContainsKey((user.Id, scope)) ? 1 : 0,
                 RightChanged    = OnUserRightChanged,
                 ApprovalChanged = OnUserApprovalChanged,
                 RoleChanged     = OnUserRoleChanged,
@@ -333,6 +342,7 @@ public partial class ProfileView
     {
         UsersKeyName     => row.Title,
         UsersKeyId       => row.UserKey,
+        UsersKeySource   => row.RightsSource,
         UsersKeyRole     => row.Role,
         UsersKeyApproved => row.Access ?? "",
         UsersKeyCreated  => row.CreatedAtText,
@@ -351,6 +361,7 @@ public partial class ProfileView
     {
         UsersKeyName     => row.DisplayName,
         UsersKeyId       => row.UserKey,
+        UsersKeySource   => row.RightsSource,
         UsersKeyRole     => row.Role,
         UsersKeyApproved => row.Access ?? AdminUserRow.AccessPending,
         UsersKeyCreated  => LocalDay(row.CreatedAt),
@@ -528,6 +539,12 @@ public partial class ProfileView
                         options: _ => [AdminUserRow.AccessGranted, AdminUserRow.AccessRevoked],
                         placeholder: AdminUserRow.AccessPending,
                         tone: r => r.IsPending ? CellTone.Red : CellTone.Primary),
+            UsersColumn(UsersKeySource, "Источник прав", "IconSliders", 180,
+                        tip: BuildUsersTip("Источник прав",
+                                           "Для всей базы показано число коллекций с отдельными правами. " +
+                                           "Выберите коллекцию в списке «Права», чтобы увидеть, у кого " +
+                                           "свой набор галочек. Изменения общих прав к нему не применяются."),
+                        tone: r => r.ExceptionCount > 0 && r.RightsEnabled ? CellTone.Primary : CellTone.Secondary),
         };
 
         foreach (var (action, group, iconKey) in UsersActionColumns)
@@ -726,6 +743,12 @@ public sealed class AdminUserRow
 
     /// <summary>Действующая маска прав в выбранной области.</summary>
     public int Mask { get; set; }
+
+    public int ExceptionCount { get; init; }
+    public string RightsSource => _isAdmin ? "Все права"
+        : !_isApproved ? "Нет доступа"
+        : ExceptionCount == 0 ? "Права базы"
+        : _scopeIsDatabase ? $"Исключений {ExceptionCount}" : "Права коллекции";
 
     /// <summary>
     /// Галка действия. Ключ — бит <see cref="PermAction"/>.

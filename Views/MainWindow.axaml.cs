@@ -1515,14 +1515,25 @@ public partial class MainWindow : Window
     // повод перерисоваться, а задачи держат список исполнителей быстрого добавления.
     private void OnDbUsersChanged(int dbId)
     {
-        if (_workspace.Get(dbId) is null) return;
+        if (_workspace.Get(dbId) is not { } db) return;
         QueueRelationIntegrityChecks(force: true);
 
         // Право просмотра коллекции рисуется замком в сайдбаре конструктора: выдали или
         // отобрали — дерево этой базы должно перестроиться без перезапуска.
         ConstructorSidebar.Refresh(dbId);
 
-        if (_activeModule == "tasks") _tasksView?.Refresh();
+        CalendarSidebar.Refresh(dbId);
+        TasksSidebar.Refresh(dbId);
+        _calendarView?.ForgetCalendarDates();
+        _calendarView?.SetActiveIds(CalendarSidebar.GetActiveIds());
+        _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true);
+        DataSearch.RefreshSources();
+        ConstructorModule.CheckAccess(db.Constructor);
+        if (_recordPanelLogicalOpen && RecordPanel.Shown is { } panel && ReferenceEquals(panel.Repo, db.Constructor))
+        {
+            if (!panel.Repo.CanView(panel.CollectionId)) CloseRecordPanel();
+            else RecordPanel.RefreshPermissions();
+        }
         // Права любой базы решают, какие ссылки на запись видны: закрытая коллекция-источник
         // пропадает из блока ссылок без перезапуска.
         if (_recordPanelLogicalOpen && RecordPanel.Shows(_workspace.Get(dbId)?.Constructor)) RecordPanel.ReloadFromDb();

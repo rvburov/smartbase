@@ -163,7 +163,7 @@ public partial class ConstructorRepository
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).GetTaskCollectionStats(activeIds);
+            return SectionReader(ctx).GetTaskCollectionStats(activeIds);
         });
 
     // ── Условия вида ─────────────────────────────────────────────────────────
@@ -294,6 +294,7 @@ public partial class ConstructorRepository
     /// </summary>
     public TaskViewSize CountTaskView(int collectionId, TaskCollectionStats stats, TaskView view)
     {
+        if (!CanView(collectionId)) return default;
         // Вид без сужения: числа уже посчитаны общим счетом коллекций, спрашивать нечего.
         if (view.IsAll)
             return new TaskViewSize(stats.Total, CountDated(collectionId, stats), stats.Done);
@@ -324,6 +325,7 @@ public partial class ConstructorRepository
             var sum = 0;
             foreach (var (colId, s) in stats)
             {
+                if (!CanView(colId)) continue;
                 if (sum >= cap) break;                       // дальше считать незачем — уже «999+»
                 var left = cap - sum;
                 sum += CountStream(colId, s, view, dated: true, cap: left, cache).Total;
@@ -342,7 +344,7 @@ public partial class ConstructorRepository
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).CountTaskViews(stats, views, cap);
+            return SectionReader(ctx).CountTaskViews(stats, views, cap);
         });
 
     // Сколько записей коллекции имеют срок — граница потоков для вида «Все задачи».
@@ -563,7 +565,7 @@ public partial class ConstructorRepository
     public List<int> GetTaskPageIds(int collectionId, TaskCollectionStats stats, TaskView view,
                                     bool dated, int skip, int take)
     {
-        if (take <= 0) return [];
+        if (take <= 0 || !CanView(collectionId)) return [];
         var parts = (!dated ? SparsePageParts(collectionId, stats, view) : null)
                     ?? ViewParts(collectionId, stats, view, dated, page: true);
         if (!parts.Ok) return [];
@@ -780,7 +782,7 @@ public partial class ConstructorRepository
 
     private List<TaskRecord> ReadTaskCards(int collectionId, IReadOnlyList<int> recordIds, int? executor)
     {
-        if (recordIds.Count == 0) return [];
+        if (recordIds.Count == 0 || !CanView(collectionId)) return [];
 
         // SQLite иначе выбирает (CollectionId, Position) и проверяет IN на КАЖДОЙ
         // записи коллекции. Страница уже знает свои Id, читаем прямо по INTEGER PRIMARY KEY.
@@ -847,7 +849,7 @@ public partial class ConstructorRepository
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            var repo = new ConstructorRepository(ctx);
+            var repo = SectionReader(ctx);
             var ids  = repo.GetTaskPageIds(collectionId, stats, view, dated, skip, take);
             return repo.GetTaskRecordsByIds(collectionId, ids);
         });
@@ -859,7 +861,7 @@ public partial class ConstructorRepository
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            var repo   = new ConstructorRepository(ctx);
+            var repo   = SectionReader(ctx);
             var result = new Dictionary<int, TaskViewSize>(stats.Count);
             foreach (var (colId, s) in stats) result[colId] = repo.CountTaskView(colId, s, view);
             return result;

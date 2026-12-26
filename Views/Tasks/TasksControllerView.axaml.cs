@@ -144,6 +144,7 @@ public partial class TasksControllerView : UserControl
         // раньше `_ = QuickAdd(req)` превращал любую не пойманную внутри ошибку в unobserved
         // task exception, который финализатор добивал уже без всякого контекста.
         TaskList.TaskActivated     += (_, t)   => Fire(OpenEditDialog(t));
+        TaskList.CanAddTask = CanAddTask;
         TaskList.QuickAddRequested += (_, req) => Fire(QuickAdd(req));
         TaskList.TasksDeleteRequested    += (_, ts) => Fire(DeleteTasksWithConfirm(ts));
         TaskList.TasksDuplicateRequested += (_, ts) => Fire(DuplicateTasksWithConfirm(ts));
@@ -427,8 +428,13 @@ public partial class TasksControllerView : UserControl
         bool Read(int id) => changed is null || changed.Contains(id);
         var perDb = await Task.WhenAll(databases.Where(d => Read(d.DbId)).Select(async d =>
             (d.DbId, Data: await SectionRead.RunAsync(d.Repo, d.Name, () =>
-                SectionRead.Isolated(d.Repo, repo => new TaskMetadata(repo.GetAllCollections(),
-                    repo.GetTaskStages(d.Active), repo.GetUserOptions(), repo.GetTaskCollectionStats(d.Active)))))));
+                SectionRead.Isolated(d.Repo, repo =>
+                {
+                    var all = repo.GetAllCollections();
+                    return new TaskMetadata(all.Where(c => c.Id is int id && repo.CanView(id)).ToList(),
+                        repo.GetTaskStages(d.Active), repo.GetUserOptions(), repo.GetTaskCollectionStats(d.Active),
+                        EmptyDatabase: all.Count == 0);
+                })))));
         if (gen != _gen) throw new OperationCanceledException();
         var metadata = perDb.Where(d => d.Data is not null).ToDictionary(d => d.DbId, d => d.Data!);
         foreach (var (id, previous) in _metadata)
@@ -470,7 +476,7 @@ public partial class TasksControllerView : UserControl
     }
 
     private sealed record TaskMetadata(List<DbCollection> Collections, List<string> Stages, List<string> Users,
-        Dictionary<int, ConstructorRepository.TaskCollectionStats> Stats);
+        Dictionary<int, ConstructorRepository.TaskCollectionStats> Stats, bool EmptyDatabase);
     private Dictionary<int, TaskMetadata> _metadata = [];
 
     // Карточки не читались: виду они были не нужны. Понадобятся — перезагрузимся (см. ApplyToList).
@@ -486,18 +492,24 @@ public partial class TasksControllerView : UserControl
         // Position), чтобы группы списка шли как строки дерева; цвет идет на индикатор.
         var collections = new Dictionary<(int DbId, int ColId), (int Order, string Color, string Name)>();
         var options     = new List<QuickCollectionOption>();
-        foreach (var (dbId, dbName, _) in _dbs)
-            foreach (var c in _metadata.GetValueOrDefault(dbId)?.Collections ?? [])
-                if (c.Id is int cid)
+        foreach (var (dbId, dbName, repo) in _dbs)
+        {
+            if (!_metadata.TryGetValue(dbId, out var data)) continue;
+            void AddTarget(int? id, string label)
+            {
+                if (PermissionNotice.CanSaveIn(repo, null, repo, id))
+                    options.Add(new QuickCollectionOption(dbId, id, _dbs.Count > 1 ? $"{label} · {dbName}" : label));
+            }
+
+            // Группы списка доступны для чтения независимо от права добавлять в них задачи.
+            foreach (var c in data.Collections)
+                if (c.Id is int cid && repo.CanView(cid))
                 {
                     collections[(dbId, cid)] = (collections.Count, c.Color ?? EventColors.Default, c.Name);
-                    // В выборе цели — ВСЕ коллекции допущенных баз, а не только отмеченные:
-                    // галочки решают, что показано в списке, а создавать можно и в скрытой.
-                    // Имя базы в подписи — только при нескольких (иначе шум), как в группах.
-                    var label = TitleText.FirstLine(c.Name);
-                    options.Add(new QuickCollectionOption(dbId, cid,
-                        _dbs.Count > 1 ? $"{label} · {dbName}" : label));
+                    AddTarget(cid, TitleText.FirstLine(c.Name));
                 }
+            if (data.EmptyDatabase) AddTarget(null, "Без названия");
+        }
         _collections = collections;
 
         // Стадии для группы фильтра: пункты поля «Статус» отмеченных коллекций всех баз, без
@@ -752,6 +764,30 @@ public partial class TasksControllerView : UserControl
         return (_dbs.FirstOrDefault(d => _metadata.ContainsKey(d.DbId)).DbId, null);
     }
 
+    private bool CanAddTask(QuickCollectionOption? target)
+    {
+        if (target is null)
+        {
+            TaskList.ShowError("Выберите коллекцию, в которой можно создать задачу.");
+            return false;
+        }
+        var colId = target.ColId;
+        if (RepoFor(target.DbId) is not { } repo) return false;
+        if (colId is null && repo.Permissions?.Can(PermAction.CreateCollection) == false)
+        {
+            PermissionNotice.Show(this, PermAction.CreateCollection);
+            return false;
+        }
+        if (colId is int id && !repo.CanView(id))
+        {
+            PermissionNotice.Show(this, PermAction.ViewCollection);
+            return false;
+        }
+        if (repo.Permissions?.Can(PermAction.CreateRecord, colId) != false) return true;
+        PermissionNotice.Show(this, PermAction.CreateRecord);
+        return false;
+    }
+
     private async Task QuickAdd(QuickAddRequest req)
     {
         if (_dbs.Count == 0 || string.IsNullOrWhiteSpace(req.Title)) return;
@@ -852,6 +888,8 @@ public partial class TasksControllerView : UserControl
 
         var dlg = new ConfirmDialog($"Вы удаляете {targets.Count} {TasksPlural(targets.Count)}.{linkWarn} Подтвердить?");
         if (await dlg.ShowDialog<bool>(win) != true) return;
+        if (!PermissionNotice.CheckRecords(this, PermAction.DeleteRecord,
+                targets.Select(t => (RepoFor(t.DbId), t.ColId)))) return;
 
         TaskList.HideError();
 
@@ -890,6 +928,8 @@ public partial class TasksControllerView : UserControl
         var dlg = new ConfirmDialog($"Вы дублируете {targets.Count} {TasksPlural(targets.Count)}. Подтвердить?",
                                     confirmText: "Дублировать");
         if (await dlg.ShowDialog<bool>(win) != true) return;
+        if (!PermissionNotice.CheckRecords(this, PermAction.DuplicateRecord,
+                targets.Select(t => (RepoFor(t.DbId), t.ColId)))) return;
 
         TaskList.HideError();
 
@@ -947,11 +987,12 @@ public partial class TasksControllerView : UserControl
     {
         if (VisualRoot is not Window win || _dbs.Count == 0) return;
 
+        if (RepoFor(t.DbId) is not { } repo || t.CollectionId is not int source || !repo.CanView(source)) return;
         var dlg = new TaskDialog(_dbs, t.DbId, editTask: t);
         var res = await dlg.ShowDialog<TaskDialogResult?>(win);
         if (res is null) return;
 
-        var repo = RepoFor(t.DbId) ?? _dbs[0].Repo;
+        if (!ReferenceEquals(repo, RepoFor(t.DbId)) || !repo.CanView(source)) return;
 
         // Входящие связи на задачу: удаление их убивает, смена коллекции пересоздает задачу с новым Id
         // (см. UpdateCalendarRecord) — ребра на старый Id умирают. Раньше и то и другое проходило молча,
@@ -979,6 +1020,7 @@ public partial class TasksControllerView : UserControl
                     moving: cid != t.CollectionId, adoptExec: false)) return;
         }
 
+        if (!ReferenceEquals(repo, RepoFor(t.DbId)) || !repo.CanView(source)) return;
         try
         {
             if (res.Deleted)

@@ -57,6 +57,8 @@ public partial class NavbarPage : UserControl
     /// <summary>True — имя сейчас редактируется (родитель не перетирает его при ReloadFromDb).</summary>
     public bool IsTitleEditing => TitleBox.IsVisible;
 
+    internal void SetReadOnly(bool readOnly) => TitleBox.IsReadOnly = readOnly;
+
     /// <summary>Установить имя без события TitleChanged. Пустая строка → плейсхолдер «Без названия».</summary>
     public void SetTitle(string title)
     {

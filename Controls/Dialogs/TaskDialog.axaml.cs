@@ -15,6 +15,8 @@ public partial class TaskDialog : Window
 {
     private readonly TaskRecord? _editTask;
     private readonly List<(string Name, int? Id, string Color)> _collections = [];
+    private List<DbCollection> _allCollections = [];
+    private bool _updatingTargets;
     // Смонтированные БД и выбранная цель. Смена БД доступна только при создании:
     // перенос записи между БД из окна задач в v1 не поддерживается.
     private readonly List<(int DbId, string Name, ConstructorRepository Repo)> _databases = [];
@@ -56,6 +58,7 @@ public partial class TaskDialog : Window
                 LoadCollections(CurrentRepo);
                 LoadUserOptions();
                 LoadStatuses(StatusCombo.SelectedItem as string);
+                RefreshAccess();
             };
         }
 
@@ -64,7 +67,12 @@ public partial class TaskDialog : Window
         LoadStatuses(null);
 
         // Стадии — пункты поля «Статус» выбранной коллекции: у другой коллекции они свои.
-        CollectionCombo.SelectionChanged += (_, _) => LoadStatuses(StatusCombo.SelectedItem as string);
+        CollectionCombo.SelectionChanged += (_, _) =>
+        {
+            if (_updatingTargets) return;
+            LoadStatuses(StatusCombo.SelectedItem as string);
+            RefreshAccess();
+        };
 
         StartDateField.Date = DateTime.Today;
         EndDateField.Date   = DateTime.Today;
@@ -115,6 +123,38 @@ public partial class TaskDialog : Window
         Closing     += (_, _) => ClosePopups();
 
         UpdateDateVisibility();
+        RefreshAccess();
+        PermissionNotice.Watch(this, _databases.Select(d => d.Repo), () =>
+        {
+            if (_editTask?.CollectionId is int original && !CurrentRepo.CanView(original))
+            {
+                Close(null);
+                return;
+            }
+            if (UpdateTargets(changed: true)) LoadStatuses(StatusCombo.SelectedItem as string);
+            RefreshAccess();
+        });
+    }
+
+    private void RefreshAccess()
+    {
+        var id = _editTask?.CollectionId;
+        if (id is int source && !CurrentRepo.CanView(source)) { if (IsVisible) Close(null); return; }
+        var allowed = id is null || CurrentRepo.Permissions?.Can(PermAction.EditRecord, id) != false;
+        DeleteBtn.IsEnabled = CurrentRepo.Permissions?.Can(PermAction.DeleteRecord, id) != false;
+        var idx = CollectionCombo.SelectedIndex;
+        SaveBtn.IsEnabled = allowed && idx >= 0 && idx < _collections.Count &&
+            PermissionNotice.CanSaveIn(CurrentRepo, id, CurrentRepo, _collections[idx].Id);
+        if (id is null) allowed = SaveBtn.IsEnabled;
+        if (!SaveBtn.IsEnabled)
+            ShowError(id.HasValue && !allowed ? "Запись доступна только для чтения."
+                : "В выбранной коллекции нельзя создать запись. Проверьте права или выберите другую коллекцию.");
+        else HideError();
+        TitleBox.IsReadOnly = DescBox.IsReadOnly = !allowed;
+        ExecutorCombo.IsEnabled = AssignerCombo.IsEnabled = StatusCombo.IsEnabled = allowed;
+        NoDateCheck.IsEnabled = StartSection.IsEnabled = EndSection.IsEnabled = allowed;
+        AllDayCheck.IsEnabled = allowed && NoDateCheck.IsChecked != true;
+        CollectionCombo.IsEnabled = id is null || allowed && DeleteBtn.IsEnabled && NoDateCheck.IsChecked != true;
     }
 
     // Репозиторий выбранной БД.
@@ -131,16 +171,19 @@ public partial class TaskDialog : Window
     // «Без названия» (id=null): при сохранении репозиторий создаст эту коллекцию автоматически.
     private void LoadCollections(ConstructorRepository repo)
     {
-        _collections.Clear();
-        var cols = repo.GetAllCollections();
-        if (cols.Count == 0)
-            _collections.Add(("Без названия", null, "#007AFF"));
-        foreach (var c in cols)
-            _collections.Add((c.Name, c.Id, c.Color ?? "#8E8E93"));
+        _allCollections = repo.GetAllCollections();
+        UpdateTargets(changed: false);
+    }
 
-        // Пункт списка — одна строка (TitleText), выбор идет по индексу.
-        CollectionCombo.ItemsSource   = _collections.Select(c => TitleText.FirstLine(c.Name)).ToList();
-        CollectionCombo.SelectedIndex = 0;
+    private bool UpdateTargets(bool changed)
+    {
+        _updatingTargets = true;
+        try
+        {
+            return PermissionNotice.UpdateTargets(CollectionCombo, _collections, _allCollections,
+                CurrentRepo, _editTask?.CollectionId, CurrentRepo, changed);
+        }
+        finally { _updatingTargets = false; }
     }
 
     // Опции исполнителя/назначившего — допущенные пользователи выбранной БД, по умолчанию
@@ -250,7 +293,7 @@ public partial class TaskDialog : Window
         }
 
         var lockCollection = _editTask is not null && noDate;
-        CollectionCombo.IsEnabled    = !lockCollection;
+        CollectionCombo.IsEnabled    = !lockCollection && (_editTask is null || DeleteBtn.IsEnabled);
         CollectionLockHint.IsVisible = lockCollection;
         if (lockCollection) SelectTaskCollection();
     }
@@ -267,6 +310,7 @@ public partial class TaskDialog : Window
 
     private void TrySave()
     {
+        if (!SaveBtn.IsEnabled) return;
         HideError();
 
         // Пустое название сохраняется как «Без названия» — как в любом другом поле правки названия.

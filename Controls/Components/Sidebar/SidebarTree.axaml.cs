@@ -345,8 +345,8 @@ public partial class SidebarTree : UserControl
         db.Collections.Where(c => c.Id.HasValue && Shows(db, c));
 
     private bool Shows(MountedDb db, DbCollection c) =>
-        db.InSection is null ||
-        c.Id is int id && (db.InSection.Contains(id) || _menuPinned is { } p && p == (db.DbId, id));
+        c.Id is int id && (_mode == SidebarMode.Constructor || db.Repo.CanView(id)) &&
+        (db.InSection is null || db.InSection.Contains(id) || _menuPinned is { } p && p == (db.DbId, id));
 
     public void SelectCollection(int dbId, int collectionId)
     {
@@ -1191,7 +1191,7 @@ public partial class SidebarTree : UserControl
         var node = _selectedNodes.FirstOrDefault(n => n.Id.HasValue && !n.IsDatabase);
         if (node is null) return false;
 
-        var can = RepoOf(node)?.Permissions?.Can(PermAction.DuplicateCollection) ?? true;
+        var can = RepoOf(node)?.Permissions?.Can(PermAction.DuplicateCollection, node.IsGroup ? null : node.Id) ?? true;
         PermissionNotice.Run(this, can, PermAction.DuplicateCollection,
             () => DuplicateSelectionOrNode(node));
         return true;

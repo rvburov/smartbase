@@ -82,6 +82,7 @@ public partial class ConstructorRepository
                     ConfigJson:   rdr.IsDBNull(6) ? null : rdr.GetString(6)));
         }
         finally { if (opened) conn.Close(); }
+        result.RemoveAll(f => !CanView(f.CollectionId));
         return result;
     }
 
@@ -171,7 +172,7 @@ public partial class ConstructorRepository
         db.DbFields.AsNoTracking()
           .Where(f => f.FieldType == "user" && f.IsTaskExec)
           .Select(f => f.CollectionId)
-          .Distinct()
+          .Distinct().AsEnumerable().Where(CanView)
           .ToHashSet();
 
     // ── Стадии ────────────────────────────────────────────────────────────────
@@ -464,6 +465,8 @@ public partial class ConstructorRepository
     /// </summary>
     public List<TaskRecord> GetTaskRecords(ISet<int>? activeIds = null, int limit = 1000)
     {
+        if (Permissions is { IsAdmin: false })
+            activeIds = activeIds is null ? GetTaskCollectionIds() : activeIds.Where(CanView).ToHashSet();
         var result = new List<TaskRecord>();
         if (activeIds is { Count: 0 }) return result;
 
@@ -558,7 +561,7 @@ public partial class ConstructorRepository
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).GetTaskRecords(activeIds, limit);
+            return SectionReader(ctx).GetTaskRecords(activeIds, limit);
         });
 
     /// <summary>
@@ -655,7 +658,7 @@ public partial class ConstructorRepository
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).CountTasksByCollection(activeIds);
+            return SectionReader(ctx).CountTasksByCollection(activeIds);
         });
 
     // ── CRUD задач ───────────────────────────────────────────────────────────
@@ -682,6 +685,8 @@ public partial class ConstructorRepository
         using var scope = BeginWrite();
 
         var collectionId = collection ?? GetOrCreateDefaultCollection();
+        Demand(PermAction.ViewCollection, collectionId);
+        Demand(PermAction.CreateRecord, collectionId);
         var execFieldId  = EnsureTaskCollection(collectionId);
 
         int recordId;
@@ -708,10 +713,10 @@ public partial class ConstructorRepository
             recordId = rec.Id!.Value;
         }
 
-        SetFieldValue(recordId, execFieldId, executor);
+        SetFieldValueCore(recordId, execFieldId, executor, initial: true);
         var roles = TaskRoleFields(collectionId);
-        if (roles.AssignerId is int aid) SetFieldValue(recordId, aid, assigner);
-        if (roles.StatusId   is int sid) SetFieldValue(recordId, sid, status);
+        if (roles.AssignerId is int aid) SetFieldValueCore(recordId, aid, assigner, initial: true);
+        if (roles.StatusId   is int sid) SetFieldValueCore(recordId, sid, status, initial: true);
 
         scope.Commit();
 

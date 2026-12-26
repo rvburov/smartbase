@@ -164,8 +164,7 @@ public partial class DataSearchPanel : UserControl
             Scaling.ScaleChanged += OnScaleChanged;
             AppTheme.Changed     += QueueRender;
             UpdateBoxSize();
-            ReadCatalog();
-            Render(resetActive: true);
+            RefreshSources();
         }
         Dispatcher.UIThread.Post(() =>
         {
@@ -214,6 +213,17 @@ public partial class DataSearchPanel : UserControl
             || ReferenceEquals(visual, Query) || Query.IsVisualAncestorOf(visual));
 
     // ── Данные ───────────────────────────────────────────────────────────────
+
+    // При повторном открытии и смене прав старые результаты и подсказки
+    // нужно убрать сразу, еще до завершения чтения нового каталога.
+    internal void RefreshSources()
+    {
+        if (!IsOpen) return;
+        _catalog = null;
+        QueueRecords(now: true);
+        ReadCatalog();
+        Render(resetActive: true);
+    }
 
     private void ReadCatalog()
     {

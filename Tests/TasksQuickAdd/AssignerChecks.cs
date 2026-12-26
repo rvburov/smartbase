@@ -103,6 +103,24 @@ internal static class AssignerChecks
             Expect(first.Context.DbRecords.Count() == 4 && second.Context.DbRecords.Count() == 1,
                 "каждое добавление создало ровно одну запись");
 
+            // Отзыв у выбранной цели во время ввода не должен отправить текст в другую базу.
+            title.Text = "Черновик";
+            var me = second.Context.DbUsers.Single(u => u.Id == second.Permissions.CurrentUserId);
+            second.Permissions.SetMask(me.Id, secondCollection, (int)(PermAction.All & ~PermAction.CreateRecord));
+            me.IsAdmin = false;
+            second.Context.SaveChanges();
+            second.Permissions.Reload();
+            Call(controller, "UpdateChrome");
+            Expect(collection.Items.Count == 1 && collection.SelectedIndex < 0,
+                "запрещенная цель исчезла, другая база не подставлена в черновик");
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Expect(title.Text == "Черновик" && first.Context.DbRecords.Count() == 4 && second.Context.DbRecords.Count() == 1,
+                "черновик без выбранной цели остается в форме");
+            collection.SelectedIndex = 0;
+            Submit("После выбора");
+            Expect(first.Context.DbRecords.Count() == 5 && second.Context.DbRecords.Count() == 1,
+                "явный выбор доступной коллекции разрешает добавление");
+
             void Submit(string value)
             {
                 list.FindControl<DateField>("QuickDateField")!.Date = null;

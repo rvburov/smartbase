@@ -132,8 +132,8 @@ public partial class ConstructorRepository
             db.SaveChanges();
             var fieldMap = portable.Fields.Select((f, i) => (f.Id, New: fields[i].Id)).ToDictionary(f => f.Id, f => f.New);
             map.AddCollection(portable.SourceCollectionId, collection.Id, fieldMap);
-            SetSystemFieldName(collection.Id, TitleKey, portable.TitleHeader, "Название");
-            SaveColumnOrder(collection.Id, [TitleKey, .. fields.Select(f => f.Id.ToString())]);
+            SetSystemFieldNameCore(collection.Id, TitleKey, portable.TitleHeader, "Название");
+            WriteColumnOrderCore(collection.Id, [TitleKey, .. fields.Select(f => f.Id.ToString())]);
             long sequence = 0;
             WriteRowsBatched(collection.Id, fields.Select(f => f.Id).ToList(), schema, rows, ct, progress, batchSize,
                 (batch, ids) =>

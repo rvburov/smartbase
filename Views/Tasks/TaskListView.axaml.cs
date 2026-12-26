@@ -35,6 +35,7 @@ public partial class TaskListView : UserControl
 {
     public event EventHandler<TaskRecord>?      TaskActivated;
     public event EventHandler<QuickAddRequest>? QuickAddRequested;
+    internal Func<QuickCollectionOption?, bool>? CanAddTask { get; set; }
     /// <summary>Сменилась коллекция-цель быстрого добавления: у нее может быть своя база,
     /// а значит и свой список пользователей для «Исполнителя».</summary>
     public event EventHandler<QuickCollectionOption>? QuickTargetChanged;
@@ -400,7 +401,7 @@ public partial class TaskListView : UserControl
     /// <summary>
     /// Коллекции строки быстрого добавления. Выбор пользователя сохраняется между
     /// обновлениями (список пересобирается на каждую загрузку), пока выбранная коллекция
-    /// жива; исчезла — возвращаемся к <paramref name="fallback"/>, цели по умолчанию.
+    /// жива. Если цель исчезла во время ввода, пользователь сам выбирает другую.
     /// </summary>
     public void SetCollectionOptions(IReadOnlyList<QuickCollectionOption> options,
                                      QuickCollectionOption? fallback)
@@ -413,10 +414,13 @@ public partial class TaskListView : UserControl
         var idx = keep is not null
             ? options.ToList().FindIndex(o => o.DbId == keep.DbId && o.ColId == keep.ColId)
             : -1;
-        if (idx < 0 && fallback is not null)
-            idx = options.ToList().FindIndex(o => o.DbId == fallback.DbId && o.ColId == fallback.ColId);
-
-        QuickCollection.SelectedIndex = idx >= 0 ? idx : (options.Count > 0 ? 0 : -1);
+        if (idx < 0 && options.Count > 0 && string.IsNullOrWhiteSpace(QuickTitle.Text))
+        {
+            if (fallback is not null)
+                idx = options.ToList().FindIndex(o => o.DbId == fallback.DbId && o.ColId == fallback.ColId);
+            if (idx < 0) idx = 0;
+        }
+        QuickCollection.SelectedIndex = idx;
         _suppressTargetChange = false;
     }
 
@@ -510,7 +514,7 @@ public partial class TaskListView : UserControl
         if (!QuickAddBtn.IsEnabled) return;
         HideError();
         var title = QuickTitle.Text?.Trim() ?? "";
-        if (title.Length == 0) return;
+        if (title.Length == 0 || CanAddTask?.Invoke(SelectedCollection) == false) return;
 
         // Дата не выбрана — задача «без даты». Время пустое/нечитаемое — весь день.
         DateValue? due = null;

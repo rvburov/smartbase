@@ -76,6 +76,11 @@ public partial class MainWindow
             Notify("База найденного больше не подключена.");
             return;
         }
+        if (!db.Permissions.AccessGranted || item.CollectionId is > 0 && !db.Constructor.CanView(item.CollectionId))
+        {
+            Notify("Доступ к найденным данным закрыт.");
+            return;
+        }
         if (item.Kind == SearchKind.Record)
         {
             var section = reveal.Section

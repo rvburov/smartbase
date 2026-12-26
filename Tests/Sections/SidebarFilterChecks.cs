@@ -27,6 +27,7 @@ internal static class SidebarFilterChecks
         var settings = new MemorySettings();
         AppSettings.AttachStore(settings);
         CurrentUser.AttachStore(settings);
+        AppTheme.Init();
         FontScale.Init();
         ConstructorSettings.Init();
         CalendarSettings.Init();
@@ -348,6 +349,101 @@ internal static class SidebarFilterChecks
                     && table.MovableColumnsInOrder().Any(c => c.Name == "Дата"),
                     "запоздалые заголовки не затерли столбцы другой базы");
                 table.Clear();
+            }
+
+            // Одну запись открываем как событие, задачу и страницу конструктора.
+            var repo = eligible.Constructor;
+            var ev = repo.AddCalendarRecord(new CalendarRecord
+            {
+                CollectionId = collection, Title = "План", Description = "Проверить",
+                StartDt = DateTime.Today.AddHours(9), EndDt = DateTime.Today.AddHours(10),
+            });
+            var task = repo.GetTaskRecordsByIds(collection, [ev.Id!.Value]).Single();
+            var me = eligible.Context.DbUsers.Single(u => u.UserKey == CurrentUser.Key);
+            eligible.Permissions.SetMask(me.Id, collection, (int)(PermAction.All & ~PermAction.EditRecord));
+            me.IsAdmin = false;
+            eligible.Context.SaveChanges();
+            eligible.Permissions.Reload();
+            var choices = new[] { (eligible.DbId, eligible.Name, repo) };
+            var calendarDialog = new RecordDialog(choices, eligible.DbId, editRecord: ev);
+            var taskDialog = new TaskDialog(choices, eligible.DbId, editTask: task);
+            foreach (var card in new Window[] { calendarDialog, taskDialog })
+            {
+                card.Show();
+                Pump();
+                Expect(card.FindControl<TextBox>("TitleBox")!.IsReadOnly &&
+                       card.FindControl<TextBox>("DescBox")!.IsReadOnly &&
+                       !card.FindControl<Button>("SaveBtn")!.IsEnabled &&
+                       card.FindControl<Button>("DeleteBtn")!.IsEnabled,
+                    $"{card.GetType().Name} закрывает правку и сохраняет отдельное право удаления");
+            }
+            var page = new RecordPageView();
+            window.Content = page;
+            Pump();
+            page.Show(repo, ev.Id.Value, collection);
+            Expect(page.FindControl<NavbarPage>("HeaderBar")!.FindControl<TextBox>("TitleBox")!.IsReadOnly &&
+                   page.FindControl<TextBox>("MarkdownEditor")!.IsReadOnly,
+                "название и описание той же записи в конструкторе доступны только для чтения");
+            me.IsAdmin = true;
+            eligible.Context.SaveChanges();
+            eligible.Permissions.Reload();
+            Pump();
+            Expect(!calendarDialog.FindControl<TextBox>("DescBox")!.IsReadOnly &&
+                   !taskDialog.FindControl<TextBox>("DescBox")!.IsReadOnly,
+                "возврат права открывает правку в обоих окнах");
+            eligible.Permissions.SetMask(me.Id, collection, (int)(PermAction.All & ~PermAction.CreateRecord));
+            me.IsAdmin = false;
+            eligible.Context.SaveChanges();
+            eligible.Permissions.Reload();
+            Pump();
+            Expect(calendarDialog.FindControl<Button>("SaveBtn")!.IsEnabled &&
+                   taskDialog.FindControl<Button>("SaveBtn")!.IsEnabled,
+                "запрет создания не мешает сохранить существующую запись");
+            var drafts = new Window[] { new RecordDialog(choices, eligible.DbId), new TaskDialog(choices, eligible.DbId) };
+            foreach (var card in drafts)
+            {
+                card.Show();
+                Pump();
+                Expect(!card.FindControl<Button>("SaveBtn")!.IsEnabled &&
+                       card.FindControl<ComboBox>("CollectionCombo")!.SelectedIndex < 0,
+                    $"{card.GetType().Name} не предлагает запрещенную цель для новой записи");
+            }
+            me.IsAdmin = true;
+            eligible.Context.SaveChanges();
+            eligible.Permissions.Reload();
+            Pump();
+            foreach (var card in drafts)
+            {
+                Expect(card.FindControl<ComboBox>("CollectionCombo")!.SelectedIndex == 0 &&
+                       card.FindControl<Button>("SaveBtn")!.IsEnabled,
+                    $"{card.GetType().Name} возвращает доступную цель без повторного открытия");
+                card.FindControl<TextBox>("TitleBox")!.Text = "Черновик";
+            }
+            eligible.Permissions.SetMask(me.Id, collection, (int)(PermAction.All & ~PermAction.ViewCollection));
+            me.IsAdmin = false;
+            eligible.Context.SaveChanges();
+            eligible.Permissions.Reload();
+            Pump();
+            Expect(!calendarDialog.IsVisible && !taskDialog.IsVisible, "отзыв просмотра закрывает оба окна");
+            foreach (var card in drafts)
+            {
+                Expect(card.FindControl<ComboBox>("CollectionCombo")!.Items.Count == 0 &&
+                       !card.FindControl<Button>("SaveBtn")!.IsEnabled &&
+                       card.FindControl<TextBox>("TitleBox")!.Text == "Черновик",
+                    $"{card.GetType().Name} удаляет закрытую цель и сохраняет введенный текст");
+                card.Close();
+            }
+            page.Clear();
+            sidebar = new SidebarTree();
+            window.Content = sidebar;
+            Pump();
+            foreach (var mode in new[] { SidebarMode.Calendar, SidebarMode.Tasks })
+            {
+                SetFilter(mode, false);
+                sidebar.InitializeWorkspace([eligible], mode, []);
+                WaitForTree();
+                Expect(!sidebar.GetActiveIds().Values.Any(ids => ids.Contains(collection)),
+                    $"{mode} не запрашивает закрытую коллекцию даже без фильтра");
             }
 
             List<SidebarNode> Roots() => ((IEnumerable)Get(sidebar, "_roots")).Cast<SidebarNode>().ToList();

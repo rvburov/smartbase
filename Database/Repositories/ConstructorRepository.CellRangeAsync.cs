@@ -12,7 +12,7 @@ namespace SmartBase.Database.Repositories;
 /// путем, что фоновая подгрузка страниц таблицы (<see cref="LoadPageAsync"/>) и применение
 /// привязки (<see cref="ApplyRowsIsolated"/>).
 ///
-/// Права ручной записи спрашиваются ЗДЕСЬ, на публичной точке входа. Отложенная
+/// При записи сверяем права заново на подключении писателя. Отложенная
 /// автоподстановка получает исходные права отдельно и повторно проверяет их перед записью.
 ///
 /// После записи общий контекст не знает, что поменялось: отслеживаемые им значения и записи
@@ -73,15 +73,16 @@ public sealed partial class ConstructorRepository
     // У вставки, связей и отмены свои транзакции. Сохраняем одно подключение
     // с проверенным номером и для досоздания, и для удаления пустых строк.
     internal Task<T> GridBatchWorkAsync<T>(Func<ConstructorRepository, T> work) =>
-        RelationWorkAsync(repo =>
+        RunRelationJobAsync(CaptureAutoConnections(new DbField()), repo =>
         {
             if (UsesSharedCellQueue)
             {
                 repo.AutoContext.ExpectedBaseId = GridWriteBaseId();
                 repo.AutoContext.Database.OpenConnection();
             }
+            CheckStructureAccess(repo.AutoContext, repo.Permissions, write: true);
             return work(repo);
-        });
+        }, CancellationToken.None, CreateStructureRepository);
 
     /// <summary><see cref="SetCellsBulk"/> на отдельном подключении — для больших пакетов.</summary>
     public async Task<CellBulkResult> SetCellsBulkIsolatedAsync(int collectionId, IReadOnlyList<CellWrite> cells,
@@ -98,8 +99,9 @@ public sealed partial class ConstructorRepository
             ctx.ApplyBulkPerformancePragmas();
             ctx.DeferCheckpoint();
             if (ctx.ExpectedBaseId > 0) ctx.Database.OpenConnection();
-            return new ConstructorRepository(ctx) { FileAutoPermissions = AutoFilePermissions }
-                .SetCellsBulk(collectionId, cells, titles, operation);
+            var writer = CreateStructureRepository(ctx);
+            CheckStructureAccess(ctx, writer.Permissions, write: true);
+            return writer.SetCellsBulk(collectionId, cells, titles, operation);
         });
 
         // Итог без списка изменений (больше предела отмены) не говорит, какие ячейки тронуты, —

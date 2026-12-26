@@ -43,9 +43,9 @@ public partial class ConstructorRepository(AppDbContext db)
     /// <summary>
     /// Права текущего пользователя в этой базе (ставит DatabaseManager). Публичные мутаторы
     /// первой строкой зовут <see cref="Demand"/> — страховку к скрытым кнопкам UI: запрещенное
-    /// действие кидает PermissionDeniedException. Внутренние изолированные клоны репозитория
-    /// (фоновые подключения массовых операций) прав не несут — их работа уже разрешена
-    /// проверкой публичной точки входа. UI читает это же свойство для видимости кнопок
+    /// действие кидает PermissionDeniedException. При фоновом чтении разделов передаем
+    /// снимок прав, при записи на отдельном подключении перечитываем права.
+    /// UI читает это же свойство для видимости кнопок
     /// (Permissions.Can); null — репозиторий без менеджера (тесты, генераторы) без ограничений.
     /// </summary>
     public PermissionService? Permissions { get; init; }
@@ -55,8 +55,23 @@ public partial class ConstructorRepository(AppDbContext db)
     internal PermissionService? FileAutoPermissions { get; init; }
     private PermissionService? AutoFilePermissions => FileAutoPermissions ?? Permissions;
 
-    private void Demand(PermAction action, int? collectionId = null) =>
+    private void Demand(PermAction action, int? collectionId = null)
+    {
         Permissions?.Demand(action, collectionId);
+        // Старая карточка или выделение могли остаться на экране после отзыва просмотра.
+        // Создание без чтения существующих строк имеет собственное право. Интерактивные
+        // входы дополнительно проверяют видимость выбранной коллекции.
+        if (collectionId.HasValue && action is not (PermAction.ViewCollection or PermAction.CreateRecord))
+            Permissions?.Demand(PermAction.ViewCollection, collectionId);
+    }
+
+    internal bool CanView(int collectionId) => Permissions?.Can(PermAction.ViewCollection, collectionId) ?? true;
+
+    internal List<DbCollection> VisibleCollections() =>
+        GetAllCollections().Where(c => c.Id is int id && CanView(id)).ToList();
+
+    // Фоновый читатель использует свое подключение и тот же снимок прав, что и окно.
+    private ConstructorRepository SectionReader(AppDbContext context) => new(context) { Permissions = Permissions };
 
     // Владелец-коллекция записи/поля — для проверки прав с per-collection переопределением.
     private int? CollectionOfRecord(int recordId) =>
@@ -554,6 +569,12 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.EditCollection);
         var entity = db.DbGroups.Find(group.Id);
         if (entity is null) return;
+        if (entity.ParentId != group.ParentId)
+        {
+            Demand(PermAction.DeleteCollection);
+            Demand(PermAction.CreateCollection);
+            foreach (var id in CollectionIdsInGroup(entity.Id)) Demand(PermAction.DeleteCollection, id);
+        }
         // Перестановки (drag/сортировка) журнал не засоряют — только переименование/перенос.
         if (entity.Name != group.Name || entity.ParentId != group.ParentId)
             Log("update", "group", group.Name,
@@ -583,6 +604,7 @@ public partial class ConstructorRepository(AppDbContext db)
     public int DuplicateGroupCore(int groupId, IProgress<int>? progress = null, int? batchSize = null)
     {
         Demand(PermAction.DuplicateCollection);
+        foreach (var id in CollectionIdsInGroup(groupId)) Demand(PermAction.DuplicateCollection, id);
         var src = db.DbGroups.Find(groupId);
         if (src is null) throw new InvalidOperationException($"Group {groupId} not found");
         using var relationCopy = BeginRelationCopy();
@@ -682,7 +704,9 @@ public partial class ConstructorRepository(AppDbContext db)
     public void DeleteGroup(int groupId)
     {
         Demand(PermAction.DeleteCollection);
-        EnsureDeleteAllowedForCollections(CollectionIdsInGroup(groupId));
+        var collections = CollectionIdsInGroup(groupId);
+        foreach (var id in collections) Demand(PermAction.DeleteCollection, id);
+        EnsureDeleteAllowedForCollections(collections);
         using var tx = BeginWrite();
         // Одна строка журнала на ветку (рекурсия по подгруппам — внутри core).
         var name = db.DbGroups.Where(g => g.Id == groupId).Select(g => g.Name).FirstOrDefault();
@@ -802,7 +826,12 @@ public partial class ConstructorRepository(AppDbContext db)
         var groupIds = SubtreeGroupIds(groupId);
         var colIds   = db.DbCollections.Where(c => c.GroupId != null && groupIds.Contains(c.GroupId.Value))
                          .Select(c => c.Id).ToList();
-        if (enforceRestrict) EnsureDeleteAllowedForCollections(colIds, collectionsTogether);
+        if (enforceRestrict)
+        {
+            Demand(PermAction.DeleteCollection);
+            foreach (var id in colIds) Demand(PermAction.DeleteCollection, id);
+            EnsureDeleteAllowedForCollections(colIds, collectionsTogether);
+        }
         var total    = colIds.Count == 0 ? 0L : db.DbRecords.LongCount(r => colIds.Contains(r.CollectionId));
 
         long basis = 0;
@@ -906,6 +935,8 @@ public partial class ConstructorRepository(AppDbContext db)
         IProgress<long>? rowsWritten = null, int batchSize = 20_000)
     {
         Demand(PermAction.CreateCollection);
+        if (schema.FieldNames.Count > 0) Demand(PermAction.CreateField);
+        if (schema.RowCount > 0) Demand(PermAction.CreateRecord);
         collectionName = UniqueCollectionName(collectionName, groupId);
         if (schema.PortableSchema is not null)
             return ImportPortableStreamedCollection(collectionName, groupId, schema, rows, ct, rowsWritten, batchSize);
@@ -936,13 +967,13 @@ public partial class ConstructorRepository(AppDbContext db)
             fieldIds = fields.Select(f => f.Id).ToList();
 
             // Подпись колонки «Название» из заголовка (пусто/дефолт → имя по умолчанию).
-            SetSystemFieldName(col.Id, TitleKey, schema.TitleHeader, "Название");
+            SetSystemFieldNameCore(col.Id, TitleKey, schema.TitleHeader, "Название");
 
             // Порядок колонок: «Название», затем свойства. Поля «Описание» у импорта нет —
             // оно заводится только календарным/задачным путем (EnsureDescriptionField).
             var order = new List<string> { TitleKey };
             order.AddRange(fieldIds.Select(id => id.ToString()));
-            SaveColumnOrder(col.Id, order);
+            WriteColumnOrderCore(col.Id, order);
 
             tx.Commit();
         }
@@ -1044,6 +1075,7 @@ public partial class ConstructorRepository(AppDbContext db)
             while (batch.Count < batchSize && (more = e.MoveNext()))
                 batch.Add(e.Current);
             if (batch.Count == 0) break;
+            Demand(PermAction.CreateRecord, collectionId);
 
             using var tx = db.Database.CurrentTransaction is null ? db.Database.BeginTransaction() : null;
             var dbTx = db.Database.CurrentTransaction!.GetDbTransaction();
@@ -1244,6 +1276,11 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.EditCollection, col.Id);
         var entity = db.DbCollections.Find(col.Id);
         if (entity is null) return;
+        if (entity.GroupId != col.GroupId)
+        {
+            Demand(PermAction.DeleteCollection, entity.Id);
+            Demand(PermAction.CreateCollection);
+        }
         // Перестановки (Position) журнал не засоряют — только смысловые изменения.
         if (entity.Name != col.Name || entity.GroupId != col.GroupId ||
             entity.Icon != col.Icon || entity.Color   != col.Color)
@@ -2116,9 +2153,8 @@ public partial class ConstructorRepository(AppDbContext db)
     //
     // Экспорт — чистое чтение: все методы работают на ОТДЕЛЬНЫХ подключениях (вызовы
     // идут с фонового потока оркестрации, общий Context трогать нельзя — правило
-    // однопоточности), WAL допускает такое чтение рядом с любыми операциями. Demand не
-    // зовется: изолированные клоны прав не несут (см. Permissions), проверку
-    // ViewCollection делает оркестрация по кешу прав до начала чтения.
+    // однопоточности), WAL допускает такое чтение рядом с любыми операциями.
+    // Проверяем просмотр и перед чтением очередной страницы на случай отзыва прав.
 
     /// <summary>
     /// Колонки экспорта в порядке таблицы: сохраненный column_order, иначе дефолт как у
@@ -2129,6 +2165,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// </summary>
     public List<ExportColumn> GetExportColumns(int collectionId, bool includeHidden)
     {
+        Demand(PermAction.ViewCollection, collectionId);
         var fields = GetFields(collectionId).Where(f => f.FieldType != "markdown").ToList();
         var names  = GetSystemFieldNames(collectionId);
         var order  = GetColumnOrder(collectionId);
@@ -2164,13 +2201,14 @@ public partial class ConstructorRepository(AppDbContext db)
     {
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
-        return new ConstructorRepository(ctx).GetExportColumns(collectionId, includeHidden);
+        return SectionReader(ctx).GetExportColumns(collectionId, includeHidden);
     }
 
     /// <summary>Синхронный COUNT на ОТДЕЛЬНОМ подключении (оркестрация уже в Task.Run) —
     /// точный total для процентов фазы записи.</summary>
     public int CountRecordsIsolated(int collectionId, bool excludeHidden = false)
     {
+        Demand(PermAction.ViewCollection, collectionId);
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
         return new ConstructorRepository(ctx).CountRecords(collectionId, excludeHidden);
@@ -2189,6 +2227,7 @@ public partial class ConstructorRepository(AppDbContext db)
         IReadOnlyList<ExportColumn> columns, bool excludeHidden, CancellationToken ct,
         IProgress<long>? rowsRead = null, int pageSize = 2000, bool portableRelations = false)
     {
+        Demand(PermAction.ViewCollection, collectionId);
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyBulkPerformancePragmas();
         var repo = new ConstructorRepository(ctx) { Permissions = Permissions };
@@ -2204,6 +2243,7 @@ public partial class ConstructorRepository(AppDbContext db)
         while (true)
         {
             ct.ThrowIfCancellationRequested();
+            Demand(PermAction.ViewCollection, collectionId);
             var page = repo.GetRecordsPageAfter(collectionId, afterPos, afterId, pageSize, excludeHidden);
             if (page.Count == 0) yield break;
 
@@ -2581,7 +2621,9 @@ public partial class ConstructorRepository(AppDbContext db)
         // Перенос = изъятие из источника + создание в целевой: проверяем права ОБЕИХ баз.
         source.Demand(PermAction.DeleteCollection);
         target.Demand(PermAction.CreateCollection);
-        source.EnsureDeleteAllowedForCollections(source.CollectionIdsInGroup(groupId), move: true);
+        var collections = source.CollectionIdsInGroup(groupId);
+        foreach (var id in collections) source.Demand(PermAction.DeleteCollection, id);
+        source.EnsureDeleteAllowedForCollections(collections, move: true);
         var snap = source.ExportGroup(groupId);
         snap.Group.Name = newName;
         var moved = target.ImportGroup(snap, targetParentId);
@@ -2627,8 +2669,7 @@ public partial class ConstructorRepository(AppDbContext db)
                                       IProgress<int>? progress = null, int? batchSize = null,
                                       int sourceDbId = 0, int targetDbId = 0)
     {
-        // this — ЦЕЛЕВАЯ база: проверяем право создавать в ней. Право удаления в источнике
-        // проверяет UI по репозиторию источника (его PermissionService здесь недоступен).
+        // Право изъятия из источника сверяет EnsureMoveAllowed до начала копирования.
         Demand(PermAction.CreateCollection);
 
         // Запрет удаления связанными записями проверяется до копирования.
@@ -2687,10 +2728,10 @@ public partial class ConstructorRepository(AppDbContext db)
                                  IProgress<int>? progress = null, int? batchSize = null,
                                  int sourceDbId = 0, int targetDbId = 0)
     {
-        // this — ЦЕЛЕВАЯ база (см. MoveCollectionIsolated: источник проверяет UI).
+        // Проверяем и группу, и коллекции всего поддерева.
         Demand(PermAction.CreateCollection);
 
-        EnsureMoveAllowed(sourceDbPath, repo => repo.CollectionIdsInGroup(srcGroupId));
+        EnsureMoveAllowed(sourceDbPath, repo => repo.CollectionIdsInGroup(srcGroupId), group: true);
 
         // Пара с PostgreSQL (или PG→PG): generic-путь вместо ATTACH (см. CrossMove).
         if (db.IsPostgres || PgConnectionInfo.IsPostgresConnectionString(sourceDbPath))
@@ -3812,6 +3853,8 @@ public partial class ConstructorRepository(AppDbContext db)
 
     public void ReorderFields(List<int> orderedIds)
     {
+        foreach (var id in db.DbFields.Where(x => orderedIds.Contains(x.Id)).Select(x => x.CollectionId).Distinct().ToList())
+            Demand(PermAction.EditField, id);
         for (var i = 0; i < orderedIds.Count; i++)
         {
             var entity = db.DbFields.Find(orderedIds[i]);
@@ -4485,6 +4528,8 @@ public partial class ConstructorRepository(AppDbContext db)
 
     public void ReorderRecords(List<int> orderedIds)
     {
+        foreach (var id in db.DbRecords.Where(x => orderedIds.Contains(x.Id)).Select(x => x.CollectionId).Distinct().ToList())
+            Demand(PermAction.EditRecord, id);
         for (var i = 0; i < orderedIds.Count; i++)
         {
             var entity = db.DbRecords.Find(orderedIds[i]);
@@ -4651,6 +4696,8 @@ public partial class ConstructorRepository(AppDbContext db)
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
+        repo.Demand(PermAction.ViewCollection, record.CollectionId);
+        repo.Demand(PermAction.CreateRecord, record.CollectionId);
         if (afterRecordId is { } aid) return repo.AddRecordAfter(record, aid);
         record.Position = repo.AllocatePositions(record.CollectionId, null, 1).At(0);
         return repo.AddRecord(record);
@@ -5128,26 +5175,28 @@ public partial class ConstructorRepository(AppDbContext db)
     {
         if (recordIds.Count == 0) return [];
         var distinctIds = recordIds.Distinct().ToList();
-        // this — ЦЕЛЕВАЯ база: создание записей в целевой коллекции. Право удаления в
-        // источнике проверяет UI по репозиторию источника (перенос в одной базе покрыт:
-        // this и есть источник — проверяем и удаление).
+        // Обе базы проверяем до первой копии. Свежие права цели нужны также для
+        // создания отсутствующих свойств внутри MoveRecordsCore.
         Demand(PermAction.CreateRecord, targetCollectionId);
         if (string.Equals(sourceDbPath, DbPath, StringComparison.OrdinalIgnoreCase))
             Demand(PermAction.DeleteRecord, sourceCollectionId);
 
         using var targetCtx = new AppDbContext(DbPath);
         targetCtx.ApplyPerformancePragmas();
-        var targetRepo = new ConstructorRepository(targetCtx) { ReferenceViewer = Permissions };
+        var targetRepo = TransferRepository(targetCtx);
+        targetRepo.Demand(PermAction.ViewCollection, targetCollectionId);
+        targetRepo.Demand(PermAction.CreateRecord, targetCollectionId);
 
         var sameDb = string.Equals(sourceDbPath, DbPath, StringComparison.OrdinalIgnoreCase);
-        AppDbContext? sourceCtx = null;
-        if (!sameDb) { sourceCtx = new AppDbContext(sourceDbPath); sourceCtx.ApplyPerformancePragmas(); }
-        var sourceRepo = sameDb ? targetRepo : new ConstructorRepository(sourceCtx!);
+        using var sourceCtx = sameDb ? null : new AppDbContext(sourceDbPath);
+        sourceCtx?.ApplyPerformancePragmas();
+        var sourceRepo = sourceCtx is null ? targetRepo : TransferRepository(sourceCtx);
+        sourceRepo.Demand(PermAction.DeleteRecord, sourceCollectionId);
 
         // Перенос — копия и удаление оригинала: связь с запретом удаления держит и перенос, в том
         // числе ссылки между переносимыми записями (копии их не сохраняют). Проверка — до копии.
-        try { return targetRepo.MoveRecordsCore(sourceRepo, sourceCollectionId, distinctIds, targetCollectionId, createMissingFields, sourceDbId, targetDbId, progress); }
-        finally { sourceCtx?.Dispose(); }
+        return targetRepo.MoveRecordsCore(sourceRepo, sourceCollectionId, distinctIds, targetCollectionId,
+            createMissingFields, sourceDbId, targetDbId, progress);
     }
 
     /// <summary>
@@ -6490,7 +6539,9 @@ public partial class ConstructorRepository(AppDbContext db)
         return ExecuteAtomicWrite(() => SetFieldValueCore(recordId, fieldId, value));
     }
 
-    private IReadOnlyList<(int FieldId, string Value)> SetFieldValueCore(int recordId, int fieldId, string value)
+    // initial разрешен только для собственной новой записи внутри транзакции создания.
+    private IReadOnlyList<(int FieldId, string Value)> SetFieldValueCore(int recordId, int fieldId, string value,
+                                                                         bool initial = false)
     {
         LockRecordsForWrite([recordId]);
         if (db.IsPostgres)
@@ -6519,7 +6570,7 @@ public partial class ConstructorRepository(AppDbContext db)
             return [];
         }
         int? collectionId = record.CollectionId;
-        Demand(PermAction.EditRecord, collectionId);
+        Demand(initial ? PermAction.CreateRecord : PermAction.EditRecord, collectionId);
         if (field.CollectionId != record.CollectionId)
             throw new InvalidOperationException("Свойство не принадлежит коллекции записи.");
         if (field.FieldType == "date_period")
@@ -6740,6 +6791,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
     public void SaveUiSettings(int collectionId, bool colResize, bool rowResize, string viewMode)
     {
+        Demand(PermAction.EditCollection, collectionId);
         var s = db.UiCollectionSettings.Find(collectionId);
         if (s is null)
         {
@@ -6830,6 +6882,13 @@ public partial class ConstructorRepository(AppDbContext db)
     // остальные аспекты (видимость/уровень, подпись) не трогаем.
     private void WriteColumnOrder(int collectionId, IReadOnlyList<string> orderedKeys)
     {
+        Demand(PermAction.EditField, collectionId);
+        WriteColumnOrderCore(collectionId, orderedKeys);
+    }
+
+    // Импорт задает подпись и порядок внутри транзакции создания новой коллекции.
+    private void WriteColumnOrderCore(int collectionId, IReadOnlyList<string> orderedKeys)
+    {
         var rows  = db.ColumnMeta.Where(m => m.CollectionId == collectionId).ToList();
         var byKey = rows.ToDictionary(m => m.Key);
         var keep  = orderedKeys.ToHashSet();
@@ -6913,6 +6972,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// Пишем только реально изменившиеся значения: вызывается на каждое отпускание мыши.</summary>
     public void SaveColumnWidths(int collectionId, IReadOnlyDictionary<string, double> widths)
     {
+        Demand(PermAction.EditCollection, collectionId);
         var rows = db.ColumnMeta.Where(m => m.CollectionId == collectionId).ToList();
         var seen = new HashSet<string>();
         var dirty = false;
@@ -6969,6 +7029,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
     public void SaveColWidths(int collectionId, Dictionary<int, int> widths)
     {
+        Demand(PermAction.EditCollection, collectionId);
         db.UiColWidths.RemoveRange(db.UiColWidths.Where(w => w.CollectionId == collectionId));
         db.UiColWidths.AddRange(widths.Select(kv => new UiColWidthEntity
         {
@@ -6990,6 +7051,7 @@ public partial class ConstructorRepository(AppDbContext db)
     // аспекты (порядок, подпись) не трогаем; строки-сироты без аспектов удаляются.
     public void SaveColumnDisplay(int collectionId, IEnumerable<(string Key, bool Visible, int Level)> entries)
     {
+        Demand(PermAction.EditField, collectionId);
         var rows  = db.ColumnMeta.Where(m => m.CollectionId == collectionId).ToList();
         var byKey = rows.ToDictionary(m => m.Key);
         foreach (var m in rows) { m.Visible = null; m.Level = null; }
@@ -7079,7 +7141,7 @@ public partial class ConstructorRepository(AppDbContext db)
     {
         var cards = view == CollectionViewLayout.Cards;
         if (!cards && view != CollectionViewLayout.List) throw new ArgumentException($"Неизвестный вид «{view}».", nameof(view));
-        Permissions?.Demand(PermAction.ViewCollection, collectionId);
+        Demand(PermAction.EditCollection, collectionId);
         if (!db.DbCollections.Any(c => c.Id == collectionId))
             throw new DbUpdateConcurrencyException("Коллекция удалена.");
         var rows  = db.ColumnMeta.Where(m => m.CollectionId == collectionId).ToList();
@@ -7120,6 +7182,7 @@ public partial class ConstructorRepository(AppDbContext db)
     // ни одного заданного аспекта (тот же контракт, что RemoveColumnMetaIfEmpty у колонок).
     public void SaveRecordDisplay(int collectionId, IEnumerable<(int RecordId, bool Visible, int Level)> entries)
     {
+        Demand(PermAction.EditRecord, collectionId);
         var byRecord = db.RecordDisplay.Where(d => d.CollectionId == collectionId)
                                        .ToDictionary(d => d.RecordId);
         var touched  = new HashSet<int>();
@@ -7690,6 +7753,7 @@ public partial class ConstructorRepository(AppDbContext db)
     // а не загрузкой всех записей в EF — иначе на коллекциях в сотни тысяч строк зависание.
     public void SaveRecordOrder(int collectionId, IReadOnlyList<int> orderedRecordIds)
     {
+        Demand(PermAction.EditRecord, collectionId);
         if (orderedRecordIds.Count == 0) return;
 
         var conn   = db.Database.GetDbConnection();
@@ -7744,17 +7808,24 @@ public partial class ConstructorRepository(AppDbContext db)
           .Where(h => h.CollectionId == collectionId)
           .ToDictionary(h => h.RecordId, h => h.Height);
 
-    internal void SaveRowHeight(int collectionId, int recordId, int height) =>
+    internal void SaveRowHeight(int collectionId, int recordId, int height)
+    {
+        Demand(PermAction.EditCollection, collectionId);
         db.Database.ExecuteSqlInterpolated($@"INSERT INTO ui_row_heights (CollectionId, RecordId, Height)
             SELECT {collectionId}, {recordId}, {height}
             WHERE EXISTS (SELECT 1 FROM db_records WHERE CollectionId = {collectionId} AND Id = {recordId})
             ON CONFLICT(CollectionId, RecordId) DO UPDATE SET Height = excluded.Height");
+    }
 
-    internal void ClearRowHeights(int collectionId) =>
+    internal void ClearRowHeights(int collectionId)
+    {
+        Demand(PermAction.EditCollection, collectionId);
         db.UiRowHeights.Where(h => h.CollectionId == collectionId).ExecuteDelete();
+    }
 
     public void SaveRowHeights(int collectionId, Dictionary<int, int> heights)
     {
+        Demand(PermAction.EditCollection, collectionId);
         db.UiRowHeights.RemoveRange(db.UiRowHeights.Where(h => h.CollectionId == collectionId));
         db.UiRowHeights.AddRange(heights.Select(kv => new UiRowHeightEntity
         {
@@ -7773,6 +7844,8 @@ public partial class ConstructorRepository(AppDbContext db)
     {
         Demand(PermAction.CreateRecord, r.CollectionId);
         var colId = r.CollectionId ?? GetOrCreateDefaultCollection();
+        Demand(PermAction.ViewCollection, colId);
+        Demand(PermAction.CreateRecord, colId);
         var dateFieldId = ResolveCalendarDateField(colId, r.FieldId);
         var descFieldId = EnsureDescriptionField(colId);
 
@@ -7798,7 +7871,7 @@ public partial class ConstructorRepository(AppDbContext db)
         SetCalendarDateValue(rec.Id, dateFieldId, r);
         // Календарь — один из двух путей, которые заводят поле «Описание» (второй — задачи):
         // поле появляется у коллекции при КАЖДОМ создании записи отсюда, даже если текст пуст.
-        SetFieldValue(rec.Id, descFieldId, r.Description ?? "");
+        SetFieldValueCore(rec.Id, descFieldId, r.Description ?? "", initial: true);
 
         r.Id           = rec.Id;
         r.CollectionId = colId;
@@ -7851,6 +7924,9 @@ public partial class ConstructorRepository(AppDbContext db)
 
         if (oldColId != newColId)
         {
+            Demand(PermAction.DeleteRecord, oldColId);
+            Demand(PermAction.CreateRecord, newColId);
+            Demand(PermAction.ViewCollection, newColId);
             // Смена коллекции = перенос: создаем новую запись в целевой коллекции (правленый
             // header + выбранное поле-дата + индекс), затем грамотно переносим остальные значения
             // свойств (по имени, с приведением типов) — иначе они терялись. Недостающие в цели
@@ -7998,7 +8074,7 @@ public partial class ConstructorRepository(AppDbContext db)
     {
         using var ctx = new AppDbContext(db.DbPath);
         ctx.ApplyPerformancePragmas();
-        return new ConstructorRepository(ctx).GetCalendarRecordsByRange(start, end, activeIds);
+        return SectionReader(ctx).GetCalendarRecordsByRange(start, end, activeIds);
     }
 
     // ── Пагинация «Расписания» (ленивая подгрузка списка одного дня) ─────────────
@@ -8026,12 +8102,13 @@ public partial class ConstructorRepository(AppDbContext db)
         if (activeIds is null)
         {
             // Без фильтра коллекций; если полностью скрытых нет — хватает residual по полям.
-            if (fullyHidden.Count == 0) return fields.HiddenClause(prefix);
+            if (fullyHidden.Count == 0 && Permissions is null or { IsAdmin: true }) return fields.HiddenClause(prefix);
             cols = fields.Collections!.Where(id => !fullyHidden.Contains(id)).ToList();
         }
         else
             cols = activeIds.Where(id => !fullyHidden.Contains(id)).ToList();
 
+        cols.RemoveAll(id => !CanView(id));
         // Пустой набор (все галки сняты / все скрыто) — НИ ОДНОЙ, а не «без фильтра».
         if (cols.Count == 0) return " AND 1=0";
 
@@ -8076,10 +8153,10 @@ public partial class ConstructorRepository(AppDbContext db)
             HiddenDateFields.Count == 0 ? "" : $" AND {prefix}FieldId NOT IN ({string.Join(",", HiddenDateFields.Keys)})";
 
         // Коллекции чтения: активные (null — все) без целиком скрытых.
-        public List<int> Readable(ISet<int>? activeIds)
+        public List<int> Readable(ISet<int>? activeIds, Func<int, bool> canView)
         {
             var fullyHidden = FullyHidden;
-            return (activeIds ?? (IEnumerable<int>)Collections!).Where(id => !fullyHidden.Contains(id)).ToList();
+            return (activeIds ?? (IEnumerable<int>)Collections!).Where(id => !fullyHidden.Contains(id) && canView(id)).ToList();
         }
 
         // Описание для карточек ОДНОЙ коллекции: ее поля с ролью «Описание» известны заранее, и
@@ -8162,7 +8239,7 @@ public partial class ConstructorRepository(AppDbContext db)
         // Те же коллекции и скрытые поля, что у фильтра видимости: коллекции с целиком скрытыми
         // датами пропускаются, частично скрытые поля отсекает условие по FieldId.
         var fields = ReadCalendarFields(withCollections: activeIds is null);
-        var colIds = fields.Readable(activeIds);
+        var colIds = fields.Readable(activeIds, CanView);
         var hidden = fields.HiddenClause();
 
         var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -8376,7 +8453,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).GetCalendarDayCountsByRange(start, end, activeIds);
+            return SectionReader(ctx).GetCalendarDayCountsByRange(start, end, activeIds);
         });
 
     /// <summary>
@@ -8390,7 +8467,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            var repo = new ConstructorRepository(ctx);
+            var repo = SectionReader(ctx);
 
             var s = DateTime.SpecifyKind(dayStart, DateTimeKind.Unspecified).ToString("o");
             var e = DateTime.SpecifyKind(dayEnd,   DateTimeKind.Unspecified).ToString("o");
@@ -8433,7 +8510,7 @@ public partial class ConstructorRepository(AppDbContext db)
             var s = DateTime.SpecifyKind(start, DateTimeKind.Unspecified).ToString("o");
             var e = DateTime.SpecifyKind(end,   DateTimeKind.Unspecified).ToString("o");
             // Фильтр — на ИЗОЛИРОВАННОМ контексте (мы в фоне, общий db трогать нельзя).
-            var col = new ConstructorRepository(ctx).VisibilityFilter(activeIds, "ci.");
+            var col = SectionReader(ctx).VisibilityFilter(activeIds, "ci.");
 
             // Регистровые варианты подстроки; спецсимволы LIKE экранируем.
             static string Esc(string q) =>
@@ -8668,7 +8745,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).GetCalendarDayEventsByOffset(dayStart, dayEnd, activeIds, skip, take);
+            return SectionReader(ctx).GetCalendarDayEventsByOffset(dayStart, dayEnd, activeIds, skip, take);
         });
 
     /// <summary>Фоновая (изолированное подключение) keyset-страница фазы дня — для гладкой
@@ -8680,7 +8757,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).GetCalendarDayEventsPage(
+            return SectionReader(ctx).GetCalendarDayEventsPage(
                 dayStart, dayEnd, activeIds, allDay, afterStartIso, afterRecordId, afterFieldId, limit);
         });
 
@@ -8690,7 +8767,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx).CountCalendarDayEvents(dayStart, dayEnd, activeIds);
+            return SectionReader(ctx).CountCalendarDayEvents(dayStart, dayEnd, activeIds);
         });
 
     /// <summary>Ранг события внутри дня — число событий строго ДО него в порядке «Расписания»
@@ -8703,7 +8780,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            var repo = new ConstructorRepository(ctx);
+            var repo = SectionReader(ctx);
             var before = allDay ? 0 : repo.CountCalendarDayPhase(dayStart, dayEnd, activeIds, 1);
             return before + repo.CountCalendarDayPhaseBefore(
                 dayStart, dayEnd, activeIds, allDay ? 1 : 0, start, recordId, fieldId);
@@ -8847,7 +8924,7 @@ public partial class ConstructorRepository(AppDbContext db)
             // null — все коллекции, пустой набор — ни одной. Полностью скрытые коллекции
             // пропускаются, отдельные скрытые даты отсекает residual-фильтр чтения.
             var fields = ReadCalendarFields(withCollections: activeIds is null);
-            var colIds = fields.Readable(activeIds);
+            var colIds = fields.Readable(activeIds, CanView);
             var hidden = fields.HiddenClause("ci.");
             var desc = fields.Description;
 
@@ -8991,7 +9068,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx)
+            return SectionReader(ctx)
                 .GetCalendarRecordsByRangeCapped(rangeStart, rangeEnd, activeIds, perDayCap, allDayCap, multiDayPerDay,
                                                  allDayPerDay);
         });
@@ -9010,7 +9087,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime rangeStart, DateTime rangeEnd, ISet<int>? activeIds, int perCollectionCap)
     {
         var fields = ReadCalendarFields(withCollections: activeIds is null);
-        var colIds = fields.Readable(activeIds);
+        var colIds = fields.Readable(activeIds, CanView);
         var hidden = fields.HiddenClause("ci.");
         var desc   = fields.Description;
 
@@ -9053,7 +9130,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx)
+            return SectionReader(ctx)
                 .GetCalendarSpanningRecords(rangeStart, rangeEnd, activeIds, perCollectionCap);
         });
 
@@ -9065,7 +9142,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx)
+            return SectionReader(ctx)
                 .GetDiagramRecordsCapped(rangeStart, rangeEnd, activeIds, perCollectionCap);
         });
 
@@ -9077,7 +9154,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var ctx = new AppDbContext(db.DbPath);
             ctx.ApplyPerformancePragmas();
-            return new ConstructorRepository(ctx)
+            return SectionReader(ctx)
                 .GetDiagramStats(rangeStart, rangeEnd, activeIds);
         });
 
@@ -9096,7 +9173,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime rangeStart, DateTime rangeEnd, ISet<int>? activeIds, int perCollectionCap)
     {
         var fields = ReadCalendarFields(withCollections: activeIds is null);
-        var colIds = fields.Readable(activeIds);
+        var colIds = fields.Readable(activeIds, CanView);
         var hidden = fields.HiddenClause("ci.");
         var desc   = fields.Description;
 
@@ -9168,7 +9245,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime rangeStart, DateTime rangeEnd, ISet<int>? activeIds)
     {
         var fields = ReadCalendarFields(withCollections: activeIds is null);
-        var colIds = fields.Readable(activeIds);
+        var colIds = fields.Readable(activeIds, CanView);
         var hidden = fields.HiddenClause();
 
         string Iso(DateTime dt) => DateTime.SpecifyKind(dt, DateTimeKind.Unspecified).ToString("o");
@@ -9511,7 +9588,7 @@ public partial class ConstructorRepository(AppDbContext db)
         // Создание — только с правом на коллекции. Спрашиваем именно здесь и только в ветке
         // создания: вызывающие (AddTaskRecord/AddCalendarRecord с collection = null) проверили
         // лишь CreateRecord, и без этой строки «Без названия» заводилась в обход прав. Когда
-        // коллекция уже есть, права на нее не нужны — там достаточно CreateRecord.
+        // коллекция уже есть, вызывающий проверяет просмотр и создание записи в ней.
         Demand(PermAction.CreateCollection);
 
         var maxPos = db.DbCollections.Select(c => (int?)c.Position).Max() ?? 0;
@@ -9590,7 +9667,8 @@ public partial class ConstructorRepository(AppDbContext db)
     /// подсказку, где этот тумблер искать (см. пустое состояние CalendarControllerView).
     /// </summary>
     public bool HasAnyCalendarDateField() =>
-        db.DbFields.Any(f => f.FieldType == "date" && f.IsCalStart);
+        Permissions is { IsAdmin: false } ? GetCalendarCollectionIds().Count > 0
+            : db.DbFields.Any(f => f.FieldType == "date" && f.IsCalStart);
 
     /// <summary>
     /// Коллекции, у которых включено хотя бы одно поле-дата, — те, что участвуют в календаре.
@@ -9601,7 +9679,7 @@ public partial class ConstructorRepository(AppDbContext db)
         db.DbFields.AsNoTracking()
           .Where(f => f.FieldType == "date" && f.IsCalStart)
           .Select(f => f.CollectionId)
-          .Distinct()
+          .Distinct().AsEnumerable().Where(CanView)
           .ToHashSet();
 
     /// <summary>

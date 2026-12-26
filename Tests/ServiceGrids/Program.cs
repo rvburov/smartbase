@@ -325,8 +325,8 @@ void BehaveUsers(Window w, Control view, Control grid, Geo geo)
     Expect(petr >= 0, $"строка «{Fixtures.Users[1]}» есть в таблице (индекс {petr})");
     if (petr >= 0)
     {
-        // Колонка «Изменение коллекции» — вторая колонка прав: имя, ключ, роль, доступ, просмотр, изменение.
-        const int col = 5;
+        // Колонка «Изменение коллекции» — вторая колонка прав: имя, ключ, роль, доступ, источник, просмотр, изменение.
+        const int col = 6;
         var pt   = geo.RowCenter(petr, geo.Left(col) + geo.Widths[col] / 2);
         var mask = fx.MaskOf(Fixtures.Users[1]);
         Click(w, pt);
@@ -339,6 +339,23 @@ void BehaveUsers(Window w, Control view, Control grid, Geo geo)
             ItemAt(grid, petr) is AdminUserRow row && row.Mask == mask, TimeSpan.FromSeconds(10));
         var off = fx.MaskOf(Fixtures.Users[1]);
         Expect(off == mask, $"второй клик снимает право: маска {on} → {off}");
+
+        var scopes = view.FindControl<ComboBox>("ScopeCombo")!;
+        scopes.SelectedItem = scopes.Items.OfType<ComboBoxItem>()
+            .Single(item => item.Tag is AdminScope { Collection: int id } && id == fx.CollectionId);
+        Pump();
+        Expect(ItemAt(grid, petr) is AdminUserRow { RightsSource: "Права базы" },
+            "в новой коллекции пользователь наследует права базы");
+        Click(w, pt);
+        var local = WaitUntil(() => grid.IsEnabled && RowCount(grid) > petr &&
+            ItemAt(grid, petr) is AdminUserRow { RightsSource: "Права коллекции" } r &&
+            r.Mask == (mask | (int)PermAction.EditCollection), TimeSpan.FromSeconds(10));
+        Expect(local && fx.MaskOf(Fixtures.Users[1]) == mask,
+            "отдельное право меняет только выбранную коллекцию");
+        scopes.SelectedIndex = 0;
+        Pump();
+        Expect(ItemAt(grid, petr) is AdminUserRow { ExceptionCount: 1 } general && general.Mask == mask,
+            "на уровне базы показано число исключений пользователя");
         w.MouseMove(geo.Park); Pump();
     }
 
