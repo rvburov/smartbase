@@ -37,7 +37,7 @@ internal static class RelationLoadChecks
     private sealed record Seeded(int Orders, int OrderCode, int Relation, Side LocalClients, Side RemoteClients,
                                  List<int> OrderIds, int ClientsLinkId);
     // Куда коллега пишет строку журнала: путь SQLite или строка подключения PostgreSQL.
-    private sealed record Target(string Address, bool Postgres, string Collection);
+    internal sealed record Target(string Address, bool Postgres, string Collection);
 
     public static int Run(string layout, bool postgres)
     {
@@ -358,7 +358,7 @@ internal static class RelationLoadChecks
         return new(collection, key, relation.Id.Value, local, remote, orderIds, clients.RelationBaseId);
     }
 
-    private static void InsertLinks(string address, bool postgres, int field, IReadOnlyList<int> from,
+    internal static void InsertLinks(string address, bool postgres, int field, IReadOnlyList<int> from,
                                     Func<int, int> to, int targetDb)
     {
         using DbConnection connection = postgres
@@ -393,7 +393,7 @@ internal static class RelationLoadChecks
     }
 
     // Чужая правка — строка журнала с другим UserKey, мимо EF и шины своих изменений.
-    private static void Colleague(Target target)
+    internal static void Colleague(Target target)
     {
         if (!target.Postgres)
         {
