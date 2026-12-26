@@ -79,6 +79,7 @@ if (only == "views") return CollectionViewChecks.Run(stallMs, opsMs, trace,
 
 if (only == "sidebarfilter") return SidebarFilterChecks.Run();
 if (only == "dbload") return DatabaseLoadChecks.Run(args.Contains("--test-pg"));
+if (only == "dbrelations") return RelationLoadChecks.Run(Arg("--layout") ?? "cross", args.Contains("--test-pg"));
 if (only == "mainwindow") return RemovedLibraryMainWindowChecks.Run();
 if (only is "theme" or "timings") return ThemeSwitchChecks.Run(timingsOnly: only == "timings");
 if (only == "titlebar") return TitleBarChecks.Run();

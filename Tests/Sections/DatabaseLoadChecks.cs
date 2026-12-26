@@ -391,7 +391,7 @@ internal static class DatabaseLoadChecks
     }
 
     // Только диагностика самого стенда. На остальных ОС доступны замеры процесса выше.
-    private static Dictionary<string, long> CpuByThread()
+    internal static Dictionary<string, long> CpuByThread()
     {
         var times = new Dictionary<string, long>();
         if (!OperatingSystem.IsLinux()) return times;
@@ -411,7 +411,7 @@ internal static class DatabaseLoadChecks
         return times;
     }
 
-    private static void Seed(DatabaseManager db)
+    internal static void Seed(DatabaseManager db)
     {
         if (db.Constructor.GetAllCollections().Count > 0) return;
         for (var i = 0; i < 4; i++)
@@ -419,20 +419,23 @@ internal static class DatabaseLoadChecks
     }
 
     // Чужая правка — строка журнала с другим UserKey, мимо EF и шины своих изменений.
-    private static void RemoteWrite(string path, string targetType)
+    internal static void RemoteWrite(string path, string targetType, string collection = "Коллекция 0")
     {
         using var conn = new Microsoft.Data.Sqlite.SqliteConnection(
             new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         conn.Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "PRAGMA busy_timeout=5000; INSERT INTO \"change_log\" (\"Ts\", \"UserKey\", \"UserName\", \"Action\", \"TargetType\", \"TargetName\", \"CollectionName\") " +
-                          "VALUES ($ts, 'bench-remote-user', 'Коллега', 'update', $type, 'Запись', 'Коллекция 0');";
+                          "VALUES ($ts, 'bench-remote-user', 'Коллега', 'update', $type, 'Запись', $collection);";
         cmd.Parameters.AddWithValue("$ts", DateTime.UtcNow.ToString("o"));
         cmd.Parameters.AddWithValue("$type", targetType);
+        cmd.Parameters.AddWithValue("$collection", collection);
         cmd.ExecuteNonQuery();
     }
 
-    private sealed class CommandCounter : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
+    // Команды и открытия подключений EF по базам: SQLite — имя файла, PostgreSQL — «pg:» и имя
+    // базы (адрес сервера у всех баз одного сервера общий).
+    internal sealed class CommandCounter : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
     {
         private readonly List<IDisposable> _listeners = [];
         public int Total, Ui, Opens;
@@ -448,16 +451,17 @@ internal static class DatabaseLoadChecks
             if (value.Key == RelationalEventId.ConnectionOpening.Name)
             {
                 Interlocked.Increment(ref Opens);
-                if (value.Value is ConnectionEventData c) Note(c.Connection.DataSource, open: true);
+                if (value.Value is ConnectionEventData c) Note(c.Connection, open: true);
                 return;
             }
             Interlocked.Increment(ref Total);
             if (Dispatcher.UIThread.CheckAccess()) Interlocked.Increment(ref Ui);
-            if (value.Value is CommandEventData e) Note(e.Command.Connection?.DataSource, open: false);
+            if (value.Value is CommandEventData e) Note(e.Command.Connection, open: false);
         }
-        private void Note(string? source, bool open)
+        private void Note(System.Data.Common.DbConnection? connection, bool open)
         {
-            var key = string.IsNullOrEmpty(source) ? "?" : Path.GetFileName(source);
+            var key = connection is Npgsql.NpgsqlConnection pg ? "pg:" + pg.Database
+                : string.IsNullOrEmpty(connection?.DataSource) ? "?" : Path.GetFileName(connection.DataSource);
             lock (ByDb)
             {
                 var (commands, opens) = ByDb.GetValueOrDefault(key);
