@@ -43,11 +43,16 @@ public sealed class RegisteredSqliteTests : IDisposable
         using (File.OpenHandle(_path, FileMode.CreateNew, FileAccess.Write)) { }
         if (existingSchema)
         {
-            using var unrelated = new AppDbContext(_path);
-            unrelated.Database.ExecuteSqlRaw("CREATE TABLE application_data (item TEXT)");
+            using (var unrelated = new AppDbContext(_path))
+                unrelated.Database.ExecuteSqlRaw("CREATE TABLE application_data (item TEXT)");
+            // Подключение теста осталось бы в пуле, и Windows не дала бы прочитать файл ниже.
+            AppDbContext.ResetPool(_path);
         }
         var before = File.ReadAllBytes(_path);
         Assert.Null(ws.Mount(entry));
+        // Отказ не держит файл: на Windows его иначе нельзя прочитать с запретом записи,
+        // удалить или переименовать; на Linux оставленный дескриптор виден в /proc.
+        Assert.Equal(0, FileSystemQuirks.OpenDescriptors(_path));
         Assert.Equal(before, File.ReadAllBytes(_path));
     }
 

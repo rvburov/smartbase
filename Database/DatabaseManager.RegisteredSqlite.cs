@@ -56,6 +56,10 @@ public sealed partial class DatabaseManager
         catch
         {
             db.Dispose();
+            // Отказ не оставляет файл открытым. Иначе подключение к пустому или чужому файлу
+            // осталось бы в пуле, и Windows не дала бы удалить или переименовать файл до выхода
+            // из программы.
+            AppDbContext.ResetPool(path);
             throw;
         }
     }
