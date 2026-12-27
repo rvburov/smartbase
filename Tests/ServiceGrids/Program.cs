@@ -7,7 +7,9 @@
 // кадр принимается за эталон. Так эталонами стали кадры таблиц на DataGrid, снятые до перевода на
 // рисованную сетку, а после перевода тот же стенд сверяет с ними рисованные.
 // Затем (масштаб 1) — поведение: стрелка вниз двигает выделение и панель деталей, кнопка заголовка
-// открывает окно фильтра, прокрутка к концу подгружает страницы, галочка права меняет маску.
+// открывает окно фильтра, прокрутка к концу подгружает страницы, галочка права меняет маску,
+// «Вернуть права базы» спрашивает подтверждение и убирает права коллекции (кадр «collection» —
+// область коллекции с доступной кнопкой).
 // Таблица ищется по имени, ее устройство стенд не знает: строки, колонки и смещение читаются
 // отражением (ItemsSource/Columns у DataGrid, RowCount/ItemAt/ColumnWidths/OffsetX у ServiceGrid).
 // Платформа — Avalonia.Headless с настоящим шрифтом (Skia).
@@ -26,6 +28,7 @@ using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SmartBase.Controls.Behaviors;
+using SmartBase.Controls.Dialogs;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
@@ -325,9 +328,11 @@ void BehaveUsers(Window w, Control view, Control grid, Geo geo)
     Expect(petr >= 0, $"строка «{Fixtures.Users[1]}» есть в таблице (индекс {petr})");
     if (petr >= 0)
     {
-        // Колонка «Изменение коллекции» — вторая колонка прав: имя, ключ, роль, доступ, источник, просмотр, изменение.
-        const int col = 6;
+        // Колонка «Изменение коллекции» — вторая колонка прав: имя, ключ, роль, доступ, источник,
+        // «Вернуть права базы», просмотр, изменение.
+        const int col = 7, reset = 5;
         var pt   = geo.RowCenter(petr, geo.Left(col) + geo.Widths[col] / 2);
+        var back = geo.RowCenter(petr, geo.Left(reset) + geo.Widths[reset] / 2);
         var mask = fx.MaskOf(Fixtures.Users[1]);
         Click(w, pt);
         WaitUntil(() => grid.IsEnabled && RowCount(grid) > petr &&
@@ -352,10 +357,61 @@ void BehaveUsers(Window w, Control view, Control grid, Geo geo)
             r.Mask == (mask | (int)PermAction.EditCollection), TimeSpan.FromSeconds(10));
         Expect(local && fx.MaskOf(Fixtures.Users[1]) == mask,
             "отдельное право меняет только выбранную коллекцию");
+        // Кадр области коллекции: у пользователя со своими правами кнопка «Вернуть права базы»
+        // доступна, у остальных бледная.
+        Scene(w, grid, "users", 1, geo, "collection", () => { });
         scopes.SelectedIndex = 0;
         Pump();
         Expect(ItemAt(grid, petr) is AdminUserRow { ExceptionCount: 1 } general && general.Mask == mask,
             "на уровне базы показано число исключений пользователя");
+
+        // «Вернуть права базы»: на уровне базы кнопка недоступна, в коллекции спрашивает
+        // подтверждение со списком изменений; отмена ничего не меняет, подтверждение убирает
+        // отдельные права коллекции.
+        Click(w, back);
+        Expect(!WaitUntil(() => w.OwnedWindows.OfType<ConfirmDialog>().Any(), TimeSpan.FromMilliseconds(300)),
+            "на уровне базы кнопка «Вернуть права базы» недоступна");
+        CloseDialogs(w, confirm: false);
+        scopes.SelectedItem = scopes.Items.OfType<ComboBoxItem>()
+            .Single(item => item.Tag is AdminScope { Collection: int id } && id == fx.CollectionId);
+        Pump();
+        Click(w, back);
+        var ask = WaitDialog(w);
+        Expect(ask?.FindControl<TextBlock>("MessageLabel")?.Text?.Contains(
+                "• Изменение коллекции: разрешено → запрещено") == true,
+            "подтверждение называет галочку, которая изменится");
+        CloseDialogs(w, confirm: false);
+        Expect(ItemAt(grid, petr) is AdminUserRow { RightsSource: "Права коллекции" } &&
+               fx.CollectionMaskOf(Fixtures.Users[1]) == (mask | (int)PermAction.EditCollection),
+            "отмена оставляет права коллекции");
+        // Сосед поправил галочку, пока подтверждение было открыто: сброс отклоняется, человек
+        // видит причину, в коллекции остается галочка соседа.
+        var notices = new List<string>();
+        SmartBase.Utils.DbErrors.Notify = notices.Add;
+        Click(w, back);
+        var stale = WaitDialog(w);
+        var neighbour = mask | (int)(PermAction.EditCollection | PermAction.DeleteRecord);
+        fx.SetCollectionMask(Fixtures.Users[1], neighbour);
+        CloseDialogs(w, confirm: true);
+        var kept = WaitUntil(() => notices.Count > 0 && grid.IsEnabled && RowCount(grid) > petr &&
+            ItemAt(grid, petr) is AdminUserRow { RightsSource: "Права коллекции" } r && r.Mask == neighbour,
+            TimeSpan.FromSeconds(10));
+        SmartBase.Utils.DbErrors.Notify = null;
+        Expect(stale is not null && kept && notices[0].StartsWith("Права уже изменились", StringComparison.Ordinal) &&
+               fx.CollectionMaskOf(Fixtures.Users[1]) == neighbour,
+            $"права изменились во время подтверждения: сброс отклонен ({(notices.Count > 0 ? notices[0] : "без сообщения")})");
+        Click(w, back);
+        var sure = WaitDialog(w);
+        CloseDialogs(w, confirm: true);
+        var returned = WaitUntil(() => grid.IsEnabled && RowCount(grid) > petr &&
+            ItemAt(grid, petr) is AdminUserRow { RightsSource: "Права базы" } r && r.Mask == mask,
+            TimeSpan.FromSeconds(10));
+        Expect(sure is not null && returned && fx.CollectionMaskOf(Fixtures.Users[1]) is null,
+            "подтверждение возвращает права базы: отдельной маски коллекции больше нет");
+        scopes.SelectedIndex = 0;
+        Pump();
+        Expect(ItemAt(grid, petr) is AdminUserRow { ExceptionCount: 0, RightsSource: "Права базы" },
+            "после возврата исключений у пользователя нет");
         w.MouseMove(geo.Park); Pump();
     }
 
@@ -365,6 +421,21 @@ void BehaveUsers(Window w, Control view, Control grid, Geo geo)
     Expect(opened, "кнопка заголовка открывает окно фильтра");
     TransientPopups.CloseAll();
     Pump();
+}
+
+// Окно подтверждения, открытое таблицей пользователей; null — не появилось.
+static ConfirmDialog? WaitDialog(Window w)
+{
+    WaitUntil(() => w.OwnedWindows.OfType<ConfirmDialog>().Any(), TimeSpan.FromSeconds(5));
+    return w.OwnedWindows.OfType<ConfirmDialog>().FirstOrDefault();
+}
+
+// Нажать «Вернуть» или «Отмена» во всех открытых подтверждениях и дождаться закрытия.
+static void CloseDialogs(Window w, bool confirm)
+{
+    foreach (var dialog in w.OwnedWindows.OfType<ConfirmDialog>().ToList())
+        dialog.FindControl<Button>(confirm ? "ConfirmBtn" : "CancelBtn")?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    WaitUntil(() => !w.OwnedWindows.OfType<ConfirmDialog>().Any(), TimeSpan.FromSeconds(5));
 }
 
 // Полный текст поля выбранной строки.

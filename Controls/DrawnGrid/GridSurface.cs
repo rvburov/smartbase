@@ -1312,7 +1312,7 @@ public sealed class GridSurface : Control, IEditorSurface
                 return;
 
             case "button":
-                DrawButton(ctx, def, inner, fg ?? _s.Primary);
+                DrawButton(ctx, def, inner, enabled ? fg ?? _s.Primary : _s.Half(fg ?? _s.Primary));
                 return;
 
             case "relation":
@@ -1504,7 +1504,8 @@ public sealed class GridSurface : Control, IEditorSurface
         SurfaceStyle.DrawFilledGlyph(ctx, geometry, target, fill);
 
     // Ячейка-кнопка: Button.icon 28×28 по центру ячейки с иконкой 16 в обводку IconStrokeSmall; фон
-    // прозрачный и при наведении, курсор-рука над квадратом кнопки.
+    // прозрачный и при наведении, курсор-рука над квадратом кнопки. Недоступная кнопка — та же
+    // иконка с прозрачностью 0,5, как недоступная галочка; курсор над ней обычный.
     private const double ButtonSize = 28;
 
     /// <summary>Квадрат кнопки ячейки-кнопки (координаты поверхности).</summary>

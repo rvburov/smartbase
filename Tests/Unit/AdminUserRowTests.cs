@@ -107,6 +107,51 @@ public sealed class AdminUserRowTests
         Assert.False(PermActionLabels.DatabaseOnly(PermAction.EditRecord));
     }
 
+    /// <summary>
+    /// «Вернуть права базы» убирает сохраненный набор галочек коллекции. Кнопка доступна только
+    /// там, где такой набор есть: в выбранной коллекции и у пользователя, чьи права правятся.
+    /// </summary>
+    [Fact]
+    public void Base_rights_can_be_returned_only_where_collection_rights_are_saved()
+    {
+        AdminUserRow Row(DbUserEntity user, bool database, int count) =>
+            new(user, (int)PermAction.ViewCollection, database) { ExceptionCount = count };
+
+        Assert.True(Row(User("ivanov@pc2"), database: false, count: 1).ResetEnabled);
+        Assert.False(Row(User("ivanov@pc2"), database: false, count: 0).ResetEnabled);   // наследует базу
+        Assert.False(Row(User("ivanov@pc2"), database: true, count: 2).ResetEnabled);    // область — вся база
+        Assert.False(Row(User(SmartBase.Utils.CurrentUser.Key), database: false, count: 1).ResetEnabled);
+        Assert.False(Row(User("ivanov@pc2", admin: true), database: false, count: 1).ResetEnabled);
+        Assert.False(Row(User("ivanov@pc2", approved: false), database: false, count: 1).ResetEnabled);
+    }
+
+    /// <summary>
+    /// Подтверждение сброса перечисляет галочки, которые изменятся, в порядке колонок и с
+    /// прежним состоянием. Права уровня базы в коллекции не действуют, поэтому их расхождение
+    /// не показывается. Если галочки совпадают, окно говорит, что ни одна не изменится.
+    /// </summary>
+    [Fact]
+    public void Reset_question_lists_changed_checkboxes_with_previous_state()
+    {
+        const int collection = (int)(PermAction.ViewCollection | PermAction.EditCollection |
+                                     PermAction.CreateCollection | PermAction.DeleteRecord);
+        const int database   = (int)(PermAction.ViewCollection | PermAction.EditRecord |
+                                     PermAction.DeleteRecord | PermAction.IntegrationsSetup);
+        var row = new AdminUserRow(User("ivanov@pc2"), collection, false) { ExceptionCount = 1 };
+
+        var text = row.ResetQuestion("Заказы", database);
+
+        Assert.StartsWith("Вернуть пользователю «Иванов Иван» права базы в коллекции «Заказы»?", text);
+        var lines = text.Split('\n').Where(l => l.TrimStart().StartsWith('•')).Select(l => l.Trim()).ToList();
+        Assert.Equal(["• Изменение коллекции: разрешено → запрещено",
+                      "• Изменение записи: запрещено → разрешено"], lines);
+        Assert.DoesNotContain("ни одна не изменится", text);
+
+        var same = row.ResetQuestion("Заказы", collection & ~(int)PermAction.CreateCollection);
+        Assert.Contains("ни одна не изменится", same);
+        Assert.DoesNotContain("•", same);
+    }
+
     [Fact]
     public void Checkbox_reflects_mask_and_routes_change_to_panel()
     {

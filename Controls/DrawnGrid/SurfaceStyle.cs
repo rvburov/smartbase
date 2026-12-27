@@ -105,6 +105,7 @@ internal sealed class SurfaceStyle
 
     private readonly Dictionary<string, Geometry?> _typeIcons = new();
     private readonly Dictionary<IBrush, Pen>       _iconPens  = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IBrush, IBrush>    _halfBrushes = new(ReferenceEqualityComparer.Instance);
     private Func<string, object?> _res = _ => null;
 
     /// <summary>Запасные значения — пока поверхность не в дереве и ресурсы темы недоступны.</summary>
@@ -233,6 +234,20 @@ internal sealed class SurfaceStyle
                                      CellVAlign valign, double pad, double scale, bool label = false,
                                      IBrush? fg = null, string fgId = "") =>
         FileLinksLayout.Create(this, storage, autoFolder, area, align, valign, pad, scale, label, fg, fgId);
+
+    /// <summary>
+    /// Та же кисть с прозрачностью 0,5 — иконка недоступной ячейки-кнопки. Так выглядит и
+    /// недоступная галочка (CheckBox:disabled — Opacity 0,5): строка читается одним языком.
+    /// </summary>
+    public IBrush Half(IBrush brush)
+    {
+        if (!_halfBrushes.TryGetValue(brush, out var half))
+        {
+            half = brush is ISolidColorBrush solid ? new SolidColorBrush(solid.Color, solid.Opacity * 0.5) : brush;
+            _halfBrushes[brush] = half;
+        }
+        return half;
+    }
 
     /// <summary>Перо иконки: обводка IconStrokeSmall со скругленными концами и углами (как Path в
     /// Viewbox реестра иконок).</summary>

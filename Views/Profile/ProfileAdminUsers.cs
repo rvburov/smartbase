@@ -45,6 +45,7 @@ public partial class ProfileView
     private const string UsersKeyRole     = "role";
     private const string UsersKeyApproved = "approved";
     private const string UsersKeySource   = "source";
+    private const string UsersKeyReset    = "reset";
     private const string UsersKeyCreated  = "created";
     private const string UsersKeySeen     = "seen";
     private const string UsersKeyRemove   = "remove";
@@ -408,7 +409,9 @@ public partial class ProfileView
 
     private void OnUsersButtonClicked(object? sender, ServiceCellEventArgs e)
     {
-        if (e.Source is AdminUserRow row && e.Def.Key == UsersKeyRemove) OnUserRemove(row);
+        if (e.Source is not AdminUserRow row) return;
+        if (e.Def.Key == UsersKeyRemove)     OnUserRemove(row);
+        else if (e.Def.Key == UsersKeyReset) OnUserResetRights(row);
     }
 
     // Правки пишутся сразу; после них строки перечитываются — роль и допуск меняют
@@ -442,6 +445,24 @@ public partial class ProfileView
         if (confirmed && _allUserRows.Contains(row)) await RunAdminActionAsync(db, p => p.RemoveUser(row.Id));
     }
 
+    // «Вернуть права базы»: отдельная маска коллекции удаляется. Подтверждение перечисляет
+    // галочки, которые изменятся, по снимку таблицы. Служба сверяет обе маски снимка с базой и
+    // отказывает, если права успели изменить, пока окно было открыто. Поэтому сброс идет и
+    // тогда, когда за это время таблицу перечитали: проверку выполняет служба, а не строка.
+    private async void OnUserResetRights(AdminUserRow row)
+    {
+        if (_adminDb is not { } db || _usersSnapshot is not { } table || !row.ResetEnabled
+            || CurrentScope.Collection is not int collection
+            || TopLevel.GetTopLevel(this) is not Window owner) return;
+        var name = table.Collections.FirstOrDefault(c => c.Id == collection)?.Name ?? "";
+        var baseMask = table.Mask(row.Id, null);
+        var collectionMask = row.Mask;
+        var confirmed = await new ConfirmDialog(row.ResetQuestion(name, baseMask), confirmText: "Вернуть")
+            .ShowDialog<bool>(owner);
+        if (confirmed)
+            await RunAdminActionAsync(db, p => p.ResetCollectionRights(row.Id, collection, collectionMask, baseMask));
+    }
+
     private readonly HashSet<DatabaseManager> _adminWrites = [];
     private bool IsAdminTarget(DatabaseManager db) => _categoryKey == "admin" &&
         _adminDb == db && _workspace?.Get(db.DbId) == db;
@@ -463,6 +484,14 @@ public partial class ProfileView
             result.Apply(true);
             if (!result.Value) { OnDatabasesChanged(); DbErrors.Notify?.Invoke("Права администратора отозваны."); }
             return result.Value;
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException error)
+        {
+            // Служба отказала по свежим данным: транзакция откатилась, изменение точно не
+            // записано. Это не сбой базы, и «нет подтверждения» было бы неправдой.
+            Serilog.Log.Warning(error, "Права изменились до записи: {Path:l}", DbErrors.Display(db.Path));
+            DbErrors.Notify?.Invoke("Права уже изменились, изменение не сохранено. Проверьте таблицу и повторите.");
+            return false;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -545,6 +574,16 @@ public partial class ProfileView
                                            "Выберите коллекцию в списке «Права», чтобы увидеть, у кого " +
                                            "свой набор галочек. Изменения общих прав к нему не применяются."),
                         tone: r => r.ExceptionCount > 0 && r.RightsEnabled ? CellTone.Primary : CellTone.Secondary),
+            // Рядом с источником: «Права коллекции» в соседней ячейке и есть то, что кнопка
+            // уберет. Колонка видна всегда, чтобы галочки не сдвигались при смене области; на
+            // уровне базы кнопки недоступны, как «Создание коллекции» у отдельной коллекции.
+            UsersColumn(UsersKeyReset, "Вернуть права базы", "IconRotateCcw", 190,
+                        tip: BuildUsersTip("Вернуть права базы",
+                                           "Удалить отдельные галочки пользователя в коллекции, чтобы в ней " +
+                                           "снова действовали права базы и их изменения. Кнопка доступна, " +
+                                           "когда в списке «Права» выбрана коллекция, а у пользователя " +
+                                           "в ней «Права коллекции». Перед сбросом видно, какие галочки изменятся."),
+                        kind: "button", filterable: false, enabled: r => r.ResetEnabled, iconKey: "IconRotateCcw"),
         };
 
         foreach (var (action, group, iconKey) in UsersActionColumns)
@@ -747,8 +786,34 @@ public sealed class AdminUserRow
     public int ExceptionCount { get; init; }
     public string RightsSource => _isAdmin ? "Все права"
         : !_isApproved ? "Нет доступа"
-        : ExceptionCount == 0 ? "Права базы"
-        : _scopeIsDatabase ? $"Исключений {ExceptionCount}" : "Права коллекции";
+        : ExceptionCount == 0 ? PermissionService.SourceDatabase
+        : _scopeIsDatabase ? $"Исключений {ExceptionCount}" : PermissionService.SourceCollection;
+
+    // Действия, которые настраиваются у коллекции, в порядке колонок таблицы: права уровня
+    // базы и зарезервированные биты к коллекции не относятся.
+    private static readonly PermAction[] CollectionActions = Enum.GetValues<PermAction>()
+        .Where(a => a is not (PermAction.None or PermAction.All) && !PermActionLabels.DatabaseOnly(a))
+        .ToArray();
+
+    /// <summary>
+    /// Вопрос перед «Вернуть права базы»: какие галочки изменятся, если отдельные права
+    /// коллекции (<see cref="Mask"/>) заменить правами базы. Даже при полном совпадении
+    /// галочек сброс меняет поведение: дальше коллекция следует за правами базы.
+    /// </summary>
+    public string ResetQuestion(string collectionName, int baseMask)
+    {
+        var text = new System.Text.StringBuilder(
+            $"Вернуть пользователю «{DisplayName}» права базы в коллекции «{collectionName}»?\n\n" +
+            "Отдельные галочки коллекции будут удалены, и дальше в ней будут действовать права базы.");
+        static string State(int mask, PermAction a) => (mask & (int)a) != 0 ? "разрешено" : "запрещено";
+        var changed = CollectionActions.Where(a => ((Mask ^ baseMask) & (int)a) != 0).ToList();
+        if (changed.Count == 0)
+            return text.Append(" Сейчас галочки совпадают с правами базы, поэтому ни одна не изменится.").ToString();
+        text.Append("\n\nИзменятся галочки:");
+        foreach (var a in changed)
+            text.Append($"\n    • {PermActionLabels.Title(a)}: {State(Mask, a)} → {State(baseMask, a)}");
+        return text.ToString();
+    }
 
     /// <summary>
     /// Галка действия. Ключ — бит <see cref="PermAction"/>.
@@ -826,6 +891,10 @@ public sealed class AdminUserRow
     /// <summary>Права уровня базы («Создавать коллекции») — только
     /// при выбранной области «вся база».</summary>
     public bool DatabaseOnlyEnabled => RightsEnabled && _scopeIsDatabase;
+
+    /// <summary>«Вернуть права базы» — в выбранной коллекции, где у пользователя сохранен
+    /// свой набор галочек. На уровне базы возвращать нечего.</summary>
+    public bool ResetEnabled => RightsEnabled && !_scopeIsDatabase && ExceptionCount > 0;
 
     private static string FormatTs(string iso) =>
         DateTime.TryParse(iso, null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt)

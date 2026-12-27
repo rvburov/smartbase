@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Entities;
@@ -34,6 +35,111 @@ public sealed class PermissionServiceTests
         Assert.Equal((int)(PermAction.CreateRecord | PermAction.EditRecord), changed.Value.Mask(user.Id, cid));
         Assert.Equal((int)PermAction.CreateRecord, changed.Value.Mask(user.Id, null));
         Assert.Equal(changed.Value.Mask(user.Id, cid), db.Permissions.GetMask(user.Id, cid));
+    }
+
+    // ── «Вернуть права базы» ──────────────────────────────────────────────────
+
+    private const int View = (int)PermAction.ViewCollection;
+    private const int All  = (int)PermAction.All;
+
+    // Сосед с отдельными правами в коллекции: в базе только просмотр, в коллекции все.
+    private static (int User, int Collection) WithCollectionRights(TempDatabase db)
+    {
+        var cid = SampleData.AddCollection(db.Constructor, "Заказы").Id!.Value;
+        var id = JoinUser(db.Path, "ivanov@pc2", "Иванов Иван", approved: true);
+        db.Permissions.SetMask(id, null, View);
+        db.Permissions.SetMask(id, cid, All);
+        return (id, cid);
+    }
+
+    private static int? CollectionMask(TempDatabase db, int user, int collection)
+    {
+        using var check = new AppDbContext(db.Path);
+        return check.DbPermissions.Where(p => p.UserId == user && p.CollectionId == collection)
+                    .Select(p => (int?)p.ActionsMask).SingleOrDefault();
+    }
+
+    private static List<ChangeLogEntity> ResetEntries(TempDatabase db)
+    {
+        using var check = new AppDbContext(db.Path);
+        return check.ChangeLog.Where(e => e.Action == "user.rights" && e.Detail != null).ToList();
+    }
+
+    [Fact]
+    public async Task Returning_base_rights_removes_collection_mask_and_follows_base_later()
+    {
+        using var db = new TempDatabase();
+        var (id, cid) = WithCollectionRights(db);
+
+        var reset = await db.Permissions.RunIsolatedAsync(db.LinkId, p =>
+        {
+            p.ResetCollectionRights(id, cid, All, View);
+            return p.ReadUserTable();
+        }, write: true);
+
+        Assert.True(reset.Apply(true));
+        Assert.Null(CollectionMask(db, id, cid));
+        Assert.Equal(View, reset.Value.Mask(id, cid));
+        // Дальше коллекция следует за базой: новая галочка базы действует и в ней.
+        db.Permissions.SetMask(id, null, View | (int)PermAction.EditRecord);
+        Assert.Equal(View | (int)PermAction.EditRecord, db.Permissions.GetMask(id, cid));
+
+        // Строка журнала будит поллер соседа и говорит, где и что вернули.
+        var entry = Assert.Single(ResetEntries(db));
+        Assert.Equal("user", entry.TargetType);
+        Assert.Equal("Иванов Иван", entry.TargetName);
+        Assert.Equal(CurrentUser.Key, entry.UserKey);
+        Assert.Equal("Иванов Иван (Заказы: «Права коллекции» → «Права базы»)", entry.Detail);
+    }
+
+    /// <summary>
+    /// Сброс подтверждали по снимку панели. Если за это время права изменились (сосед поправил
+    /// галочку коллекции или базы), строки уже нет или права этого человека не правятся
+    /// (свои, администратора, без допуска), служба отказывает, и сохраненные права остаются.
+    /// </summary>
+    [Fact]
+    public async Task Returning_base_rights_refuses_stale_snapshot_and_locked_rows()
+    {
+        using var db = new TempDatabase();
+        var (id, cid) = WithCollectionRights(db);
+        var me = db.Permissions.CurrentUserId;
+        var admin = JoinUser(db.Path, "petrov@pc3", "Петров Петр", approved: true);
+        db.Permissions.SetAdmin(admin, true);
+        var pending = JoinUser(db.Path, "sidorov@pc4", "Сидоров Сидор");
+        var plain = JoinUser(db.Path, "orlov@pc5", "Орлов Олег", approved: true);
+        foreach (var user in new[] { me, admin, pending })
+            db.Permissions.SetMask(user, cid, View);
+
+        Task Refused(int user, int collection, int expectedCollection, int expectedBase) =>
+            Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => db.Permissions.RunIsolatedAsync(db.LinkId, p =>
+            {
+                p.ResetCollectionRights(user, collection, expectedCollection, expectedBase);
+                return true;
+            }, write: true));
+
+        await Refused(id, cid, All & ~(int)PermAction.EditRecord, View);   // галочку коллекции поправили
+        await Refused(id, cid, All, View | (int)PermAction.EditRecord);    // галочку базы поправили
+        await Refused(id, cid + 1000, All, View);                          // коллекции нет
+        await Refused(plain, cid, All, All);                               // своих прав в коллекции нет
+        await Refused(me, cid, View, All);                                 // свои права не сбрасывают
+        await Refused(admin, cid, View, All);                              // администратору можно все
+        await Refused(pending, cid, View, All);                            // без допуска правок нет
+
+        Assert.Equal(All, CollectionMask(db, id, cid));
+        foreach (var user in new[] { me, admin, pending })
+            Assert.Equal(View, CollectionMask(db, user, cid));
+        Assert.Empty(ResetEntries(db));
+    }
+
+    [Fact]
+    public void Non_admin_cannot_return_base_rights()
+    {
+        using var db = new TempDatabase();
+        var (id, cid) = WithCollectionRights(db);
+        Demote(db, admin: false, approved: true);
+
+        Assert.Throws<InvalidOperationException>(() => db.Permissions.ResetCollectionRights(id, cid, All, View));
+        Assert.Equal(All, CollectionMask(db, id, cid));
     }
 
     [Fact]

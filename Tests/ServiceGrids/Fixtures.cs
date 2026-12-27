@@ -171,6 +171,24 @@ sealed class Fixtures : IDisposable
         db.Permissions.SetMask(maria.Id, null, (int)(PermAction.ViewCollection | PermAction.EditCollection | PermAction.CreateField | PermAction.DeleteRecord));
     }
 
+    /// <summary>Отдельная маска пользователя в коллекции стенда; null — действуют права базы.</summary>
+    public int? CollectionMaskOf(string displayName)
+    {
+        var user = Db.Context.DbUsers.AsNoTracking().First(u => u.DisplayName == displayName);
+        return Db.Context.DbPermissions.AsNoTracking()
+                 .Where(p => p.UserId == user.Id && p.CollectionId == CollectionId)
+                 .Select(p => (int?)p.ActionsMask).SingleOrDefault();
+    }
+
+    /// <summary>Сосед правит маску коллекции мимо панели — своим подключением к файлу базы.</summary>
+    public void SetCollectionMask(string displayName, int mask)
+    {
+        using var other = new AppDbContext(Db.Path);
+        var user = other.DbUsers.First(u => u.DisplayName == displayName);
+        other.DbPermissions.Single(p => p.UserId == user.Id && p.CollectionId == CollectionId).ActionsMask = mask;
+        other.SaveChanges();
+    }
+
     /// <summary>Маска прав пользователя — для проверки клика по галочке.</summary>
     public int MaskOf(string displayName)
     {

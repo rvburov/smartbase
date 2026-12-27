@@ -1,4 +1,6 @@
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Entities;
 using SmartBase.Utils;
@@ -64,5 +66,55 @@ public sealed class PgAccessTests
         }
         Assert.Equal("", db.Permissions.Unlock("секрет"));
         Assert.True(db.Permissions.AccessGranted);
+    }
+
+    /// <summary>
+    /// «Вернуть права базы» на сервере: запись идет сериализуемой транзакцией, устаревший снимок
+    /// отклоняется, а после сброса коллекция берет маску базы.
+    /// </summary>
+    [SkippableFact]
+    public async Task Collection_rights_return_to_base_rights_on_postgres()
+    {
+        Skip.IfNot(PgTestServer.IsAvailable, "Стенд PostgreSQL sb-pg (порт 5455) не поднят");
+        var cs = PgTestServer.ConnectionString(PgTestServer.Database2);
+        ResetSchema(cs);
+
+        using var db = DatabaseManager.Open(103, "pg-права", cs, provider: "postgres");
+        var cid = SampleData.AddCollection(db.Constructor, "Заказы").Id!.Value;
+        int id;
+        using (var other = new AppDbContext(cs))
+        {
+            var user = new DbUserEntity
+            {
+                UserKey     = "ivanov@pc2",
+                DisplayName = "Иванов Иван",
+                IsApproved  = true,
+                CreatedAt   = DateTime.UtcNow.ToString("o"),
+            };
+            other.DbUsers.Add(user);
+            other.SaveChanges();
+            id = user.Id;
+        }
+        const int view = (int)PermAction.ViewCollection, all = (int)PermAction.All;
+        db.Permissions.SetMask(id, null, view);
+        db.Permissions.SetMask(id, cid, all);
+        var baseId = db.Constructor.MountedBaseId;
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => db.Permissions.RunIsolatedAsync(baseId, p =>
+        {
+            p.ResetCollectionRights(id, cid, all & ~(int)PermAction.EditRecord, view);
+            return true;
+        }, write: true));
+        var reset = await db.Permissions.RunIsolatedAsync(baseId, p =>
+        {
+            p.ResetCollectionRights(id, cid, all, view);
+            return p.ReadUserTable();
+        }, write: true);
+
+        Assert.True(reset.Apply(true));
+        Assert.Equal(view, reset.Value.Mask(id, cid));
+        using var check = new AppDbContext(cs);
+        Assert.False(check.DbPermissions.Any(p => p.UserId == id && p.CollectionId == cid));
+        Assert.Single(check.ChangeLog.Where(e => e.Action == "user.rights" && e.Detail != null).ToList());
     }
 }

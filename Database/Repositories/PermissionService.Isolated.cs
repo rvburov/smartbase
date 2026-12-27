@@ -101,6 +101,35 @@ public sealed partial class PermissionService
         SetMask(id, collection, allowed ? mask | (int)action : mask & ~(int)action);
     }
 
+    /// <summary>
+    /// Вернуть пользователю права базы в коллекции: его отдельная маска коллекции удаляется,
+    /// и там снова действует маска базы, вместе с ее будущими изменениями. Администратор
+    /// подтверждал сброс по снимку панели и видел, какие галочки изменятся. Поэтому обе маски
+    /// из снимка сверяются с базой: если любую из них успели изменить, пока было открыто
+    /// подтверждение, сброс отклоняется, а показанный список изменений уже не был бы верным.
+    /// </summary>
+    internal void ResetCollectionRights(int id, int collection, int expectedCollectionMask, int expectedBaseMask)
+    {
+        DemandAdmin();
+        var user = FreshUsers.FirstOrDefault(u => u.Id == id && u.UserKey != CurrentUser.Key && !u.IsAdmin && u.IsApproved);
+        var target = _db.DbCollections.AsNoTracking().FirstOrDefault(c => c.Id == collection);
+        var row = Tracked(_db.DbPermissions.FirstOrDefault(p => p.UserId == id && p.CollectionId == collection));
+        if (user is null || target is null || row is null || _db.Entry(row).State == EntityState.Detached
+            || row.ActionsMask != expectedCollectionMask || GetMask(id, null) != expectedBaseMask)
+            throw new DbUpdateConcurrencyException("Права пользователя изменились.");
+        LogUser("user.rights", user.DisplayName,
+                ChangeDetail.Value(user.DisplayName, target.Name, SourceCollection, SourceDatabase));
+        _db.DbPermissions.Remove(row);
+        _db.SaveChanges();
+        Serilog.Log.Information("Права коллекции заменены правами базы: {User:l}, {Collection:l} ({Db:l})",
+                                user.DisplayName, target.Name, _db.DisplayPath);
+        Reload();
+    }
+
+    /// <summary>Подписи источника прав в коллекции: общие для панели администратора и журнала.</summary>
+    public const string SourceDatabase   = "Права базы";
+    public const string SourceCollection = "Права коллекции";
+
     internal int PurgeHistory(DateTime? cutoff)
     {
         DemandAdmin();
