@@ -32,7 +32,7 @@ public sealed class ShareRecoveryDraftTests : IDisposable
             repo.SetFieldValue(record, field, "подтверждено");
             var row = new TableRowVm(repo, record, 1, new() { [field] = "подтверждено" }, "до");
             row.SetSharedSchema(collection, new Dictionary<int, string> { [field] = "text" });
-            Directory.Move(Folder, Away);
+            FileSystemQuirks.MoveFolder(Folder, Away);
             row[field.ToString()] = "ввод";
             await Drain(repo);
             var stale = Assert.Single(Pending());
@@ -53,8 +53,8 @@ public sealed class ShareRecoveryDraftTests : IDisposable
             Assert.False(SharedCellEdits.Retry(other.Constructor, note));
             Assert.Equal(2, Pending().Length);
         }
-        Directory.Move(Folder, Path.Combine(_root, "другая"));
-        Directory.Move(Away, Folder);
+        FileSystemQuirks.MoveFolder(Folder, Path.Combine(_root, "другая"));
+        FileSystemQuirks.MoveFolder(Away, Folder);
         using (var db = DatabaseManager.OpenRegisteredSqlite(2, "вернулась", FilePath, number, null))
         {
             var repo = db.Constructor;
@@ -85,12 +85,12 @@ public sealed class ShareRecoveryDraftTests : IDisposable
         var id = field.Id!.Value;
         var rid = SampleData.AddRecord(repo, col, "запись").Id!.Value;
         var editor = new PropertyRowVm(repo, rid, field, "");
-        Directory.Move(Folder, Away);
+        FileSystemQuirks.MoveFolder(Folder, Away);
         editor.Value = "567";
         editor.Persist();
         await Drain(repo);
         var pending = Assert.Single(Pending());
-        Directory.Move(Away, Folder);
+        FileSystemQuirks.MoveFolder(Away, Folder);
         if (mode == "schema")
             db.Context.Database.ExecuteSqlInterpolated($"UPDATE db_fields SET FieldType='number' WHERE Id={id}");
         if (mode == "rights")
@@ -129,11 +129,11 @@ public sealed class ShareRecoveryDraftTests : IDisposable
         var pause = SharedCellEdits.RetryPause;
         try
         {
-            Directory.Move(Folder, Away);
+            FileSystemQuirks.MoveFolder(Folder, Away);
             row[field.ToString()] = "первая";
             await Drain(repo);
             Assert.Equal("первая", Assert.Single(Pending()).Value);
-            Directory.Move(Away, Folder);
+            FileSystemQuirks.MoveFolder(Away, Folder);
 
             // Сразу после отказа набор продолжает черновик и базу не трогает.
             row[field.ToString()] = "вторая";

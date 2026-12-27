@@ -44,7 +44,7 @@ public sealed class BackupServiceTests
 
         // Переносится вся папка, включая app.db со старым абсолютным путем основной базы.
         SqliteGate.ClearAllPools();
-        Directory.Move(legacyDir, currentDir);
+        FileSystemQuirks.MoveFolder(legacyDir, currentDir);
 
         using (var registry = DatabaseRegistry.Open(currentPath, Path.Combine(currentDir, "app.db")))
         {

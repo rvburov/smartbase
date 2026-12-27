@@ -50,9 +50,9 @@ public sealed class ShareRecoveryStorageTests : IDisposable
         Assert.Throws<IOException>(() => db.Context.Database.ExecuteSqlRaw("CREATE TABLE unexpected (id INTEGER)"));
         Assert.Equal(0, new FileInfo(FilePath).Length);
         Assert.Equal(ConnectionState.Closed, connection.State);
-        Directory.Move(Share, Path.Combine(_root, "empty"));
+        FileSystemQuirks.MoveFolder(Share, Path.Combine(_root, "empty"));
 
-        Directory.Move(Offline, Share);
+        FileSystemQuirks.MoveFolder(Offline, Share);
         Assert.Equal("сохранено", Title(db));
         Assert.Equal(1, db.Context.Database.ExecuteSqlRaw("UPDATE db_records SET Title = 'после возврата'"));
         AssertStored("после возврата");
@@ -150,7 +150,7 @@ public sealed class ShareRecoveryStorageTests : IDisposable
             Assert.Null(cleanupError);
             Assert.True(acknowledged);
         }
-        Directory.Move(Offline, Share);
+        FileSystemQuirks.MoveFolder(Offline, Share);
         AssertStored(acknowledged ? "в процессе" : "подтверждено");
         using var returned = DatabaseManager.OpenRegisteredSqlite(1, "общая", FilePath, number, null);
         Assert.Equal(1, returned.Context.Database.ExecuteSqlRaw("UPDATE db_records SET Title='снова доступно'"));
@@ -182,7 +182,7 @@ public sealed class ShareRecoveryStorageTests : IDisposable
                 var journal = File.ReadAllBytes(otherPath + "-journal");
                 Assert.NotEmpty(journal);
                 TakeOffline();
-                Directory.Move(other, Share);
+                FileSystemQuirks.MoveFolder(other, Share);
                 try
                 {
                     if (commit) txA.Commit();
@@ -192,8 +192,8 @@ public sealed class ShareRecoveryStorageTests : IDisposable
                 }
                 finally
                 {
-                    Directory.Move(Share, other);
-                    Directory.Move(Offline, Share);
+                    FileSystemQuirks.MoveFolder(Share, other);
+                    FileSystemQuirks.MoveFolder(Offline, Share);
                 }
                 txB.Commit();
             }
@@ -216,7 +216,7 @@ public sealed class ShareRecoveryStorageTests : IDisposable
                 Assert.NotEqual(db.Constructor.MountedBaseId, replacement.Constructor.MountedBaseId);
             var before = File.ReadAllBytes(otherPath);
             TakeOffline();
-            Directory.Move(other, Share);
+            FileSystemQuirks.MoveFolder(other, Share);
             var conn = db.Context.Database.GetDbConnection();
             var error = Assert.Throws<IOException>(() => conn.Open());
             Assert.True(DbHealthMonitor.IsUnavailableError(error));
@@ -225,8 +225,8 @@ public sealed class ShareRecoveryStorageTests : IDisposable
             Assert.Equal(ConnectionState.Closed, conn.State);
             Assert.Equal(before, File.ReadAllBytes(FilePath));
             AssertStored("чужая");
-            Directory.Move(Share, other);
-            Directory.Move(Offline, Share);
+            FileSystemQuirks.MoveFolder(Share, other);
+            FileSystemQuirks.MoveFolder(Offline, Share);
             Assert.Equal("исходная", Title(db));
             AssertStored("исходная");
         }
@@ -254,7 +254,7 @@ public sealed class ShareRecoveryStorageTests : IDisposable
         // На Windows стартовая фоновая уборка может еще держать файл.
         for (var i = 0; ; i++)
         {
-            try { Directory.Move(Share, Offline); return; }
+            try { FileSystemQuirks.MoveFolder(Share, Offline); return; }
             catch (IOException) when (OperatingSystem.IsWindows() && i < 100) { Thread.Sleep(50); }
         }
     }

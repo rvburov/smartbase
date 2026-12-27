@@ -43,7 +43,7 @@ public sealed class ShareRecoveryMonitorTests : IDisposable
         // На Windows при открытии базы может еще идти служебная очистка.
         for (var i = 0; ; i++)
         {
-            try { Directory.Move(Folder, absent); break; }
+            try { FileSystemQuirks.MoveFolder(Folder, absent); break; }
             catch (IOException) when (OperatingSystem.IsWindows() && i < 100) { await Task.Delay(50); }
         }
         // SQLite запрещает новую запись через дескриптор перемещенного файла.
@@ -57,12 +57,12 @@ public sealed class ShareRecoveryMonitorTests : IDisposable
 
         // Сеть вернулась раньше, чем очередь сообщений окна дошла до DatabaseLost.
         // Пропуск Enqueue для еще смонтированной базы не должен выключить повторы.
-        Directory.Move(absent, Folder);
+        FileSystemQuirks.MoveFolder(absent, Folder);
         await health.RetryDueAsync(DateTime.UtcNow.AddMinutes(2));
         Assert.Same(db, ws.Get(entry.Id));
         ws.Unmount(entry.Id);
         queue.MarkFailed(entry.Id, entry.Name, "нет сети");
-        Directory.Move(Folder, absent);
+        FileSystemQuirks.MoveFolder(Folder, absent);
         await health.RetryDueAsync(DateTime.UtcNow.AddMinutes(2));
         Assert.False(Directory.Exists(Folder));
         Assert.Contains("файл не найден", queue.StatusOf(entry.Id)?.Text);
@@ -78,8 +78,8 @@ public sealed class ShareRecoveryMonitorTests : IDisposable
         Assert.False(restored.Task.IsCompleted);
         Assert.Null(ws.Get(entry.Id));
         Assert.Equal(before, File.ReadAllBytes(Shared));
-        Directory.Move(Folder, Path.Combine(_root, "замена"));
-        Directory.Move(absent, Folder);
+        FileSystemQuirks.MoveFolder(Folder, Path.Combine(_root, "замена"));
+        FileSystemQuirks.MoveFolder(absent, Folder);
         await health.RetryDueAsync(DateTime.UtcNow.AddMinutes(2));
         var returned = Assert.IsType<DatabaseManager>(await restored.Task.WaitAsync(TimeSpan.FromSeconds(20)));
         Assert.Equal(number, returned.Constructor.MountedBaseId);
@@ -123,8 +123,8 @@ public sealed class ShareRecoveryMonitorTests : IDisposable
                 """;
             cmd.Parameters.AddWithValue("$id", rid);
             cmd.ExecuteNonQuery();
-            File.Copy(source, Shared);
-            File.Copy(source + "-journal", Shared + "-journal");
+            FileSystemQuirks.CopyLockedFile(source, Shared);
+            FileSystemQuirks.CopyLockedFile(source + "-journal", Shared + "-journal");
             cmd.CommandText = "ROLLBACK";
             cmd.ExecuteNonQuery();
         }

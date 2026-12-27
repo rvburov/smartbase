@@ -153,6 +153,27 @@ job `postgres` (фильтр `PgProviderTests|PgCreateDatabaseTests|PgBulkWriteT
   Пробы пути идут на своей нити (`DbHealthMonitor.StartProbe`), а короткий предел в тесте
   ставится только на ту часть, где проверяется сам предел (`MountResilienceTests`).
 
+Ловушки ниже нашлись 27.12.2026 в проверках перед выпуском 3.0.0. На Linux эти тесты проходили,
+а полный профиль до того не запускался с 09.11.2026:
+
+- **Windows не переносит папку с открытым файлом.** Сразу после `DatabaseManager.Open` база еще
+  несколько мгновений держит файл фоновыми чистками (`WaitMaintenance`). Тесты обрыва сетевой папки
+  переносят ее через `FileSystemQuirks.MoveFolder`: перенос повторяется, пока файл не освободится,
+  но не дольше 10 с. Тест, которому нужна живая папка с открытым файлом, на Windows пропускается.
+- **Пул SQLite держит файл.** `AppDbContext` локальной базы после `Dispose` оставляет подключение
+  в пуле. Тогда Windows не дает прочитать файл с запретом записи (`File.ReadAllBytes`), удалить
+  или переименовать его. Тест, сам открывавший файл, сбрасывает пул (`AppDbContext.ResetPool`).
+  Оставленный дескриптор виден и на Linux, через `FileSystemQuirks.OpenDescriptors`
+  (`/proc/self/fd`): так `RegisteredSqliteTests` проверяет, что отказ подключить файл его не держит.
+- **macOS: замки .NET и SQLite конфликтуют.** .NET отмечает файл, открытый для чтения, замком
+  flock, а на macOS он конфликтует с замками fcntl, которыми SQLite держит запись. Поэтому
+  `File.Copy` файла посреди записи падает с «being used by another process». Снимок такого файла
+  тест снимает через `FileSystemQuirks.CopyLockedFile` (open(2) без замка).
+- **Имя семейства шрифта читает система.** У встроенного PT Sans Narrow Bold FreeType и CoreText
+  отдают семейство «PT Sans Narrow», как в файле. DirectWrite на Windows убирает из имени ширину
+  и отдает «PT Sans» с шириной «сжатый». Узкое начертание тест сверяет по имени или по ширине
+  (`StampLayoutTests`).
+
 ## Связанные документы
 
 - [architecture/performance.md](../architecture/performance/overview.md) — keyset-пагинация, календарная проекция

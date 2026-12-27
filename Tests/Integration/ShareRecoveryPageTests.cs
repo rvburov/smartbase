@@ -44,7 +44,7 @@ public sealed class ShareRecoveryPageTests
             Assert.Equal("исходное значение", (await Page()).Values[rid][fid]);
             for (var i = 0; ; i++)
             {
-                try { Directory.Move(folder, offline); break; }
+                try { FileSystemQuirks.MoveFolder(folder, offline); break; }
                 catch (IOException) when (OperatingSystem.IsWindows() && i < 100) { await Task.Delay(50); }
             }
             var missing = await Record.ExceptionAsync(() => Page());
@@ -52,7 +52,7 @@ public sealed class ShareRecoveryPageTests
             Assert.True(DbHealthMonitor.IsUnavailableError(missing));
             Assert.False(Directory.Exists(folder));
 
-            Directory.Move(other, folder);
+            FileSystemQuirks.MoveFolder(other, folder);
             await Assert.ThrowsAsync<IOException>(() => Page());
             await Assert.ThrowsAsync<IOException>(() => source.LoadValuesAsync([rid], [fid]));
             await Assert.ThrowsAsync<IOException>(() => source.ReadCellRowsAsync(cid, Query, [fid], CancellationToken.None));
@@ -66,8 +66,8 @@ public sealed class ShareRecoveryPageTests
             await Assert.ThrowsAsync<IOException>(() => source.GridBatchWorkAsync(r => r.AddEmptyRecords(cid, 1)));
             Assert.Equal(before, File.ReadAllBytes(path));
 
-            Directory.Move(folder, other);
-            Directory.Move(offline, folder);
+            FileSystemQuirks.MoveFolder(folder, other);
+            FileSystemQuirks.MoveFolder(offline, folder);
             Assert.Equal("исходное значение", (await source.LoadValuesAsync([rid], [fid])).Values[rid][fid]);
             Assert.Equal(1, (await Write()).Changed);
             Assert.Equal("изменено", (await Page()).Values[rid][fid]);

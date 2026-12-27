@@ -364,7 +364,7 @@ public sealed class FileAutoSafetyTests
         Assert.Equal(f.PathFor("B"), Assert.Single(f.EditSource(f.One, "B")).Value);
 
         var offline = f.Folder + "-offline";
-        Directory.Move(f.Folder, offline);
+        FileSystemQuirks.MoveFolder(f.Folder, offline);
         try
         {
             // Каталог хранит пути снимка. При недоступной папке новый обход не смог бы
@@ -375,7 +375,7 @@ public sealed class FileAutoSafetyTests
         }
         finally
         {
-            Directory.Move(offline, f.Folder);
+            FileSystemQuirks.MoveFolder(offline, f.Folder);
         }
     }
 

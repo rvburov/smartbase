@@ -150,8 +150,13 @@ public sealed class StampLayoutTests
         Assert.Equal(40.5 * 4 * 25.4 / 72, block.Lines[0].Size, 3);
         Assert.Equal(block.Lines[1].Size * 1.35, block.Lines[0].Size, 3);
         Assert.Equal(string.Join(" ", ApprovedLines), string.Join(" ", block.Lines.Select(line => line.Text)));
-        Assert.Contains("Narrow", WatermarkFont.Typeface.FamilyName);
-        Assert.True(WatermarkFont.Typeface.FontWeight >= 600);
+        // Имя семейства читает система. FreeType и CoreText отдают «PT Sans Narrow», как в файле,
+        // а DirectWrite убирает из имени ширину: «PT Sans» с шириной «сжатый» (usWidthClass 3).
+        var face = WatermarkFont.Typeface;
+        Assert.StartsWith("PT Sans", face.FamilyName);
+        Assert.True(face.FamilyName.Contains("Narrow") || face.FontWidth == (int)SKFontStyleWidth.Condensed,
+                    $"не узкое начертание: {face.FamilyName}, ширина {face.FontWidth}");
+        Assert.True(face.FontWeight >= 600);
     }
 
     [Theory]

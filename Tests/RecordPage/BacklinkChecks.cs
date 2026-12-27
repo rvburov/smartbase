@@ -158,6 +158,9 @@ internal static class BacklinkChecks
             bottom.CaretIndex = bottom.Text?.Length ?? 0;
             var cardsBefore = list.Cards;
             Type(" вчера");
+            // Страница записи сохраняет набранное в фоне: ждем ответа базы. Карточки сверяются
+            // уже после него, так что пересоздание за это время тоже было бы видно.
+            Wait(() => NoteValue() == "Звонил вчера");
             Expect(ReferenceEquals(list.Cards, cardsBefore) && NoteValue() == "Звонил вчера",
                    "набор текста при показанных ссылках не пересоздает карточки");
             Click(toggle);
