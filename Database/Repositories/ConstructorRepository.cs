@@ -547,11 +547,12 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // ── Группы ────────────────────────────────────────────────────────────────
 
-    public List<DbGroup> GetAllGroups() =>
+    // Списки групп и коллекций не показывают то, что удаляется в фоне (ConstructorRepository.BackgroundDelete).
+    public List<DbGroup> GetAllGroups() => WithoutVanishing(
         db.DbGroups
           .OrderBy(g => g.Position)
           .Select(g => new DbGroup { Id = g.Id, Name = g.Name, ParentId = g.ParentId, Position = g.Position })
-          .ToList();
+          .ToList());
 
     public DbGroup AddGroup(DbGroup group)
     {
@@ -652,6 +653,7 @@ public partial class ConstructorRepository(AppDbContext db)
                 tx.Commit();
             }
             progress?.Report((int)basis);
+            RefreshStatsPg(basis);
             return newRootId;
         }
         catch (Exception ex)
@@ -821,6 +823,12 @@ public partial class ConstructorRepository(AppDbContext db)
     public void DeleteGroupData(int groupId, IProgress<int>? progress = null, int? batchSize = null,
                                 bool log = true, IReadOnlyCollection<int>? collectionsTogether = null,
                                 bool enforceRestrict = true)
+        => DeleteGroupData(groupId, progress, batchSize, log, collectionsTogether, enforceRestrict,
+                           gentle: false, beat: null);
+
+    private void DeleteGroupData(int groupId, IProgress<int>? progress, int? batchSize, bool log,
+                                 IReadOnlyCollection<int>? collectionsTogether, bool enforceRestrict,
+                                 bool gentle, PendingCopy? beat)
     {
         var groupName = db.DbGroups.Where(g => g.Id == groupId).Select(g => g.Name).FirstOrDefault();
         var groupIds = SubtreeGroupIds(groupId);
@@ -838,7 +846,7 @@ public partial class ConstructorRepository(AppDbContext db)
         foreach (var cid in colIds)
         {
             var rc = db.DbRecords.LongCount(r => r.CollectionId == cid);
-            DeleteCollectionRows(cid, basis, progress, batchSize);
+            DeleteCollectionRows(cid, basis, progress, batchSize, gentle, beat);
             basis += rc;
         }
 
@@ -861,7 +869,7 @@ public partial class ConstructorRepository(AppDbContext db)
             Id = c.Id, Name = c.Name, GroupId = c.GroupId, Position = c.Position, Icon = c.Icon, Color = c.Color,
         }).FirstOrDefault();
 
-    public List<DbCollection> GetAllCollections() =>
+    public List<DbCollection> GetAllCollections() => WithoutVanishing(
         db.DbCollections
           .OrderBy(c => c.Position)
           .Select(c => new DbCollection
@@ -869,7 +877,7 @@ public partial class ConstructorRepository(AppDbContext db)
               Id = c.Id, Name = c.Name, GroupId = c.GroupId,
               Position = c.Position, Icon = c.Icon, Color = c.Color,
           })
-          .ToList();
+          .ToList());
 
     public List<DbCollection> GetCollectionsByGroup(int? groupId)
     {
@@ -877,13 +885,13 @@ public partial class ConstructorRepository(AppDbContext db)
             ? db.DbCollections.Where(c => c.GroupId == null)
             : db.DbCollections.Where(c => c.GroupId == groupId);
 
-        return query.OrderBy(c => c.Position)
+        return WithoutVanishing(query.OrderBy(c => c.Position)
                     .Select(c => new DbCollection
                     {
                         Id = c.Id, Name = c.Name, GroupId = c.GroupId,
                         Position = c.Position, Icon = c.Icon, Color = c.Color,
                     })
-                    .ToList();
+                    .ToList());
     }
 
     // Существует ли коллекция с таким именем на том же уровне (в той же группе).
@@ -1113,7 +1121,8 @@ public partial class ConstructorRepository(AppDbContext db)
                     newIds.Add(Convert.ToInt64(insRec.ExecuteScalar()!));
                 }
 
-            using var net = useBatch ? new NetBatcher(conn, dbTx) : null;
+            var sink = useBatch && db.IsPostgres && PgValuesInOneCommand ? new PgValueSink(conn, dbTx) : null;
+            using var net = useBatch && sink is null ? new NetBatcher(conn, dbTx) : null;
             for (var i = 0; i < batch.Count; i++)
             {
                 var row = batch[i];
@@ -1126,6 +1135,7 @@ public partial class ConstructorRepository(AppDbContext db)
                     if (schema.PortableSchema?.Fields[f].FieldType is "relation" or "lookup" or "rollup" or "date_period") continue;
                     var value = f < row.FieldValues.Count ? row.FieldValues[f] : null;
                     if (string.IsNullOrEmpty(value)) continue;
+                    if (sink is not null) { sink.Add(checked((int)newIds[i]), fieldIds[f], value); continue; }
                     vFid.Value = fieldIds[f];
                     vVal.Value = value;
                     if (net is not null) net.Add(insVal);
@@ -1133,6 +1143,7 @@ public partial class ConstructorRepository(AppDbContext db)
                 }
             }
             net?.Flush();
+            sink?.Flush();
 
             onBatch?.Invoke(batch, newIds);
             if (schema.PortableSchema?.Fields.Any(f => f.FieldType == "date_period"
@@ -1238,7 +1249,8 @@ public partial class ConstructorRepository(AppDbContext db)
                     ids.Add(Convert.ToInt32(insRec.ExecuteScalar()!));
                 }
 
-            using var net = useBatch ? new NetBatcher(conn, dbTx) : null;
+            var sink = useBatch && db.IsPostgres && PgValuesInOneCommand ? new PgValueSink(conn, dbTx) : null;
+            using var net = useBatch && sink is null ? new NetBatcher(conn, dbTx) : null;
             for (var i = 0; i < batch.Count; i++)
             {
                 var values = batch[i].Values;
@@ -1250,6 +1262,7 @@ public partial class ConstructorRepository(AppDbContext db)
                     // десятки процентов строк таблицы значений, а читается пустое и так пустым.
                     var value = values[f];
                     if (string.IsNullOrEmpty(value)) continue;
+                    if (sink is not null) { sink.Add(ids[first + i], fieldIds[f], value); continue; }
                     vFid.Value = fieldIds[f];
                     vVal.Value = value;
                     if (net is not null) net.Add(insVal);
@@ -1257,6 +1270,7 @@ public partial class ConstructorRepository(AppDbContext db)
                 }
             }
             net?.Flush();
+            sink?.Flush();
 
             if (hasFixedPeriods) NoteDatePeriodCreation(ids.Skip(first));
             tx?.Commit();
@@ -1345,11 +1359,19 @@ public partial class ConstructorRepository(AppDbContext db)
     public void DeleteCollectionData(int collectionId, IProgress<int>? progress = null,
                                      int? batchSize = null, bool log = true,
                                      IReadOnlyCollection<int>? collectionsTogether = null, bool enforceRestrict = true)
+        => DeleteCollectionData(collectionId, progress, batchSize, log, collectionsTogether, enforceRestrict,
+                                gentle: false, beat: null);
+
+    // gentle — бережный темп (BatchPacer), beat — маркер, который отмечается в каждом пакете
+    // (удаление в фоне, ConstructorRepository.BackgroundDelete).
+    private void DeleteCollectionData(int collectionId, IProgress<int>? progress, int? batchSize, bool log,
+                                      IReadOnlyCollection<int>? collectionsTogether, bool enforceRestrict,
+                                      bool gentle, PendingCopy? beat)
     {
         if (enforceRestrict) EnsureDeleteAllowedForCollections([collectionId], collectionsTogether);
         var name     = CollectionNameOf(collectionId);
         var recCount = db.DbRecords.Count(r => r.CollectionId == collectionId);
-        DeleteCollectionRows(collectionId, 0, progress, batchSize);
+        DeleteCollectionRows(collectionId, 0, progress, batchSize, gentle, beat);
         NotifyRelationDataChanged(collectionId);
         if (log && name is not null) LogNow("delete", "collection", name, count: recCount);
         progress?.Report(recCount);   // финально 100% для этой коллекции
@@ -1367,10 +1389,11 @@ public partial class ConstructorRepository(AppDbContext db)
     // каждом пакете все оставшиеся записи коллекции — квадрат от ее размера (минуты на 10 млн), а
     // срез по Id без индекса коллекции (+CollectionId) просматривал бы записи всех коллекций в
     // окне id. На PG граница по Id остается (планировщик идет по первичному ключу).
-    private void DeleteCollectionRows(int collectionId, long progressBase, IProgress<int>? progress, int? batchSize)
+    private void DeleteCollectionRows(int collectionId, long progressBase, IProgress<int>? progress, int? batchSize,
+                                      bool gentle = false, PendingCopy? beat = null)
     {
         var  sqlite  = !db.IsPostgres;
-        var  pacer   = new BatchPacer(batchSize, sqlite && NetworkPath.IsNetwork(db.DbPath));
+        var  pacer   = new BatchPacer(batchSize, sqlite && NetworkPath.IsNetwork(db.DbPath), gentle);
         long deleted = 0;
         var  prevId  = 0;
         if (sqlite) db.Database.OpenConnection();   // временная таблица живет на подключении между пакетами
@@ -1420,11 +1443,13 @@ public partial class ConstructorRepository(AppDbContext db)
                     db.Database.ExecuteSqlRaw($"DELETE FROM db_record_links WHERE TargetDbId = 0 AND ToRecordId IN {ids}");
                     db.Database.ExecuteSqlRaw($"DELETE FROM db_records WHERE {slice}");
                     #pragma warning restore EF1002
+                    if (beat is not null) BeatPending(db, beat);
                     tx.Commit();
                 }
                 if (last) break;   // последний (неполный) пакет удален
                 pacer.Done(watch.Elapsed);
                 CheckpointIfWalLarge();
+                pacer.Rest(watch.Elapsed);
                 deleted += size;
                 progress?.Report((int)(progressBase + deleted));
             }
@@ -1906,6 +1931,55 @@ public partial class ConstructorRepository(AppDbContext db)
         }
     }
 
+    // С какого числа записей большая копия на PostgreSQL пересчитывает статистику (RefreshStatsPg).
+    // Не константа: тест поднимает порог, чтобы проверить защиту временной карты без пересчета —
+    // как у пользователя без прав владельца таблиц, которому сервер ANALYZE не дает.
+    internal static long AnalyzeAfterRecords = 10_000;
+
+    // Свежая статистика PostgreSQL до большой копии и после большой заливки (дубль, перенос сюда).
+    // Автоочистка пересчитает ее сама, но позже. А до тех пор планировщик видит прежние размеры
+    // таблиц. Худший случай — таблица, которую очистили и залили заново: очистка записала «0
+    // строк», и сервер считает пустой таблицу с миллионом значений. Пакет дубля тогда соединял
+    // каждое значение со всей временной картой записей и висел минутами (замер 27.12.2026,
+    // docs/developer/architecture/performance/collection-ops.md).
+    //
+    // ANALYZE читает выборку (до 30 тыс. строк на таблицу), а не всю таблицу: около секунды и на
+    // миллионе строк, и на сотнях миллионов. Только вне транзакции: внутри нее замок статистики
+    // держался бы до конца копии, и второй большой дубль соседа ждал бы первый. Без прав владельца
+    // таблицы сервер пропускает ее с предупреждением, не ошибкой; сбой статистики операцию не валит.
+    internal void RefreshStatsPg(long records)
+    {
+        if (!db.IsPostgres || records < AnalyzeAfterRecords || db.Database.CurrentTransaction is not null) return;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            db.Database.ExecuteSqlRaw("ANALYZE db_records, db_field_values, calendar_index, db_record_links");
+            Serilog.Log.Debug("Статистика PostgreSQL ({Records:N0} записей): {Ms:N0} мс",
+                              records, watch.Elapsed.TotalMilliseconds);
+        }
+        catch (DbException ex)
+        {
+            Serilog.Log.Warning(ex, "Статистика PostgreSQL не пересчитана в {Db:l}", db.DisplayPath);
+        }
+    }
+
+    // Индексы и статистика временной карты дубля на PG. Карта создается CREATE TABLE AS — без
+    // индексов и без статистики, а пакеты копии соединяют ее с таблицей значений. Если статистика
+    // таблиц устарела (таблицу очистили и залили заново, RefreshStatsPg не помог — нет прав
+    // владельца), планировщик считает таблицу значений пустой и берет вложенный цикл: каждое
+    // значение против полного прохода по карте, 10^11 сравнений на 100 тыс. записей, запрос висел
+    // минутами (замер 27.12.2026). Главное здесь — ANALYZE карты: зная ее размер, планировщик ведет
+    // цикл по карте и ищет значения по ключу (без него тест Duplicate_on_stale_statistics_does_not_stall
+    // не укладывается в 15 с на запрос). Индекс по old_id — второй слой: если план все же поставит
+    // карту внутрь цикла, поиск в ней идет по индексу, а не проходом.
+    private void PrepareDupMapsPg(bool fieldMap)
+    {
+        db.Database.ExecuteSqlRaw("CREATE INDEX ON _dup_rmap (old_id)");
+        db.Database.ExecuteSqlRaw("CREATE INDEX ON _dup_rmap (rn)");
+        db.Database.ExecuteSqlRaw("ANALYZE _dup_rmap");
+        if (fieldMap) db.Database.ExecuteSqlRaw("ANALYZE _dup_fmap");
+    }
+
     // PG-вариант дубля данных коллекции (см. CopyCollectionData — SQLite-путь). Арифметика
     // «firstNew + ранг − 1» на PG неприменима: identity-последовательность db_records общая
     // для всех клиентов, соседние id может занять чужая вставка. Вместо этого карта id строится
@@ -1922,6 +1996,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
         var fieldMap = BuildFieldMap(srcCollectionId, newCollectionId);
 
+        RefreshStatsPg(recCount);
         using var tx = db.Database.BeginTransaction();
 
         db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS _dup_fmap");
@@ -1942,6 +2017,7 @@ public partial class ConstructorRepository(AppDbContext db)
                    ROW_NUMBER() OVER (ORDER BY Position, Id) AS rn
             FROM db_records WHERE CollectionId = {srcCollectionId}");
         #pragma warning restore EF1002
+        PrepareDupMapsPg(fieldMap: true);
 
         if (recCount > 0)
         {
@@ -2069,20 +2145,35 @@ public partial class ConstructorRepository(AppDbContext db)
     /// транзакция, вытеснив страницы из кеша, запирает и чтение соседей. Замер (300 тыс. записей
     /// вразнобой, локально): цель 4 с — 45 с, 8 с — 35,5 с, одна транзакция — 34 с.
     /// Заданный явно размер (тесты, стенды) — постоянный.
+    ///
+    /// Бережный режим (<paramref name="gentle"/>) — для работы, которую человек не ждет (удаление в
+    /// фоне, ConstructorRepository.BackgroundDelete): цель пакета 1 с, а после пакета — пауза той
+    /// же длины. Процессор и запись в базу заняты вполовину, правка человека в той же базе ждет не
+    /// дольше одного пакета; сама работа идет примерно вдвое дольше.
     /// </summary>
-    private sealed class BatchPacer(int? fixedSize, bool shared)
+    private sealed class BatchPacer(int? fixedSize, bool shared, bool gentle = false)
     {
         private const int Start = 20_000, Min = 5_000, Max = 250_000;
 
-        private readonly TimeSpan _target = TimeSpan.FromSeconds(shared ? 4 : 8);
+        // Пауза бережного режима не длиннее этого: медленный пакет (сетевая база, сосед держит
+        // запись) не должен растягивать работу паузами сверх меры.
+        private static readonly TimeSpan MaxRest = TimeSpan.FromSeconds(2);
 
-        public int Size { get; private set; } = fixedSize ?? Start;
+        private readonly TimeSpan _target = TimeSpan.FromSeconds(gentle ? 1 : shared ? 4 : 8);
+
+        public int Size { get; private set; } = fixedSize ?? (gentle ? Min : Start);
 
         public void Done(TimeSpan elapsed)
         {
             if (fixedSize is not null) return;
             var ratio = _target.TotalMilliseconds / Math.Max(1, elapsed.TotalMilliseconds);
             Size = (int)Math.Clamp(Size * Math.Clamp(ratio, 0.5, 2.0), Min, Max);
+        }
+
+        /// <summary>Пауза бережного режима после пакета (вне транзакции).</summary>
+        public void Rest(TimeSpan elapsed)
+        {
+            if (gentle) Thread.Sleep(elapsed < MaxRest ? elapsed : MaxRest);
         }
     }
 
@@ -2128,6 +2219,7 @@ public partial class ConstructorRepository(AppDbContext db)
         var repo  = OpenStructureOperation(ctx);
         repo.Demand(PermAction.DuplicateCollection, srcCollectionId);
         var shell = repo.DuplicateCollectionCore(srcCollectionId, progress);
+        repo.RefreshStatsPg(shell.SourceRecordCount);
         repo.LogNow("duplicate", "collection", shell.Collection.Name, count: shell.SourceRecordCount);
         return shell.Collection.Id ?? 0;
     }
@@ -2667,7 +2759,8 @@ public partial class ConstructorRepository(AppDbContext db)
     /// </summary>
     public int MoveCollectionIsolated(string sourceDbPath, int srcCollectionId, int? targetGroupId,
                                       IProgress<int>? progress = null, int? batchSize = null,
-                                      int sourceDbId = 0, int targetDbId = 0)
+                                      int sourceDbId = 0, int targetDbId = 0,
+                                      Action<DeleteMark>? deferSourceDelete = null)
     {
         // Право изъятия из источника сверяет EnsureMoveAllowed до начала копирования.
         Demand(PermAction.CreateCollection);
@@ -2678,7 +2771,8 @@ public partial class ConstructorRepository(AppDbContext db)
         // Пара с PostgreSQL (или PG→PG): ATTACH существует только у SQLite — переносим
         // generic-путем на двух независимых подключениях (см. ConstructorRepository.CrossMove).
         if (db.IsPostgres || PgConnectionInfo.IsPostgresConnectionString(sourceDbPath))
-            return MoveCollectionGeneric(sourceDbPath, srcCollectionId, targetGroupId, progress, batchSize, sourceDbId, targetDbId);
+            return MoveCollectionGeneric(sourceDbPath, srcCollectionId, targetGroupId, progress, batchSize, sourceDbId, targetDbId,
+                                         deferSourceDelete);
 
         using var targetCtx = new AppDbContext(db.DbPath);
         targetCtx.ApplyBulkPerformancePragmas();
@@ -2712,7 +2806,8 @@ public partial class ConstructorRepository(AppDbContext db)
 
         // Прогресс покрывает ОБЕ фазы: копию (0..recCount) и удаление исходника (recCount..2·recCount).
         // Журнал: в источнике «удалил» пишет DeleteCollectionData, в целевой — «перенес» ниже.
-        DeleteMovedSource(target, sourceDbPath, srcCollectionId, group: false, state.NewId, progress, recCount, batchSize);
+        DeleteMovedSource(target, sourceDbPath, srcCollectionId, group: false, state.NewId, progress, recCount, batchSize,
+                          deferSourceDelete);
         LogMoved(target, "collection", target.CollectionNameOf(state.NewId) ?? "", recCount);
         return state.NewId;
     }
@@ -2726,7 +2821,8 @@ public partial class ConstructorRepository(AppDbContext db)
     /// </summary>
     public int MoveGroupIsolated(string sourceDbPath, int srcGroupId, int? targetParentId,
                                  IProgress<int>? progress = null, int? batchSize = null,
-                                 int sourceDbId = 0, int targetDbId = 0)
+                                 int sourceDbId = 0, int targetDbId = 0,
+                                 Action<DeleteMark>? deferSourceDelete = null)
     {
         // Проверяем и группу, и коллекции всего поддерева.
         Demand(PermAction.CreateCollection);
@@ -2735,7 +2831,8 @@ public partial class ConstructorRepository(AppDbContext db)
 
         // Пара с PostgreSQL (или PG→PG): generic-путь вместо ATTACH (см. CrossMove).
         if (db.IsPostgres || PgConnectionInfo.IsPostgresConnectionString(sourceDbPath))
-            return MoveGroupGeneric(sourceDbPath, srcGroupId, targetParentId, progress, batchSize, sourceDbId, targetDbId);
+            return MoveGroupGeneric(sourceDbPath, srcGroupId, targetParentId, progress, batchSize, sourceDbId, targetDbId,
+                                    deferSourceDelete);
 
         using var targetCtx = new AppDbContext(db.DbPath);
         targetCtx.ApplyBulkPerformancePragmas();
@@ -2756,7 +2853,8 @@ public partial class ConstructorRepository(AppDbContext db)
         if (state.NewId == 0) return 0;
 
         // Прогресс покрывает ОБЕ фазы: копию ветки (0..total) и удаление исходной ветки (total..2·total).
-        DeleteMovedSource(target, sourceDbPath, srcGroupId, group: true, state.NewId, progress, total, batchSize);
+        DeleteMovedSource(target, sourceDbPath, srcGroupId, group: true, state.NewId, progress, total, batchSize,
+                          deferSourceDelete);
         var movedName = targetCtx.DbGroups.Where(g => g.Id == state.NewId)
                                           .Select(g => g.Name).FirstOrDefault() ?? "";
         LogMoved(target, "group", movedName, total);
@@ -4957,6 +5055,7 @@ public partial class ConstructorRepository(AppDbContext db)
         List<int> newIds;
         var (refused, problems) = RefusedDuplicateTargets(collectionId, ids);
         Dictionary<int, SkippedLinks> skipped = [];
+        RefreshStatsPg(ids.Count);
         using (var tx = db.Database.BeginTransaction())
         {
             db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS _dup_recsel");
@@ -4997,6 +5096,7 @@ public partial class ConstructorRepository(AppDbContext db)
                       FROM db_records r JOIN _dup_recsel s ON s.src_id = r.Id
                       WHERE r.CollectionId = {collectionId}
                       ORDER BY rn) q");
+            PrepareDupMapsPg(fieldMap: false);
 
             // Номер копии — по рангу; id выдаются в том же порядке (выборка выше упорядочена), чтобы
             // копии с одинаковым номером (места у якоря нет) шли по рангу.
@@ -7508,6 +7608,46 @@ public partial class ConstructorRepository(AppDbContext db)
 
     /// <summary>Копилка команд без результата: шлет пакет, когда набирается
     /// <see cref="NetBatchCommands"/>, остаток — <see cref="Flush"/> (обязателен перед коммитом).</summary>
+    // Значения массовой заливки и импорта на PostgreSQL — одной командой на пачку: INSERT … SELECT
+    // FROM unnest трех массивов вместо команды на значение (NetBatcher). Ссылки на записи и свойства
+    // на PG проверяет триггер на целый запрос (миграция StatementForeignKeysPg): команда на значение
+    // платила бы проверку на каждое значение, на 0,04 мс дороже прежнего внешнего ключа (замер
+    // 27.12.2026, docs/developer/architecture/performance/collection-ops.md). internal и не const:
+    // бенчмарк collops --bulk сравнивает с прежним путем.
+    internal static bool PgValuesInOneCommand = true;
+
+    private sealed class PgValueSink(DbConnection conn, DbTransaction tx)
+    {
+        private const int FlushAt = 50_000;
+        private readonly List<int>    _records = [];
+        private readonly List<int>    _fields  = [];
+        private readonly List<string> _values  = [];
+
+        public void Add(int recordId, int fieldId, string value)
+        {
+            _records.Add(recordId);
+            _fields.Add(fieldId);
+            _values.Add(value);
+            if (_records.Count >= FlushAt) Flush();
+        }
+
+        public void Flush()
+        {
+            if (_records.Count == 0) return;
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "INSERT INTO db_field_values (RecordId, FieldId, Value) " +
+                              "SELECT * FROM unnest(@rids, @fids, @vals)";
+            AddParam(cmd, "@rids").Value = _records.ToArray();
+            AddParam(cmd, "@fids").Value = _fields.ToArray();
+            AddParam(cmd, "@vals").Value = _values.ToArray();
+            cmd.ExecuteNonQuery();
+            _records.Clear();
+            _fields.Clear();
+            _values.Clear();
+        }
+    }
+
     private sealed class NetBatcher(DbConnection conn, DbTransaction tx) : IDisposable
     {
         private DbBatch? _batch;

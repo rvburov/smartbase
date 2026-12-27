@@ -439,6 +439,21 @@ PK (`Id > курсор`) и чаще всего не находит ничего
   пересобирается.
 - **Целостность**: каскады на FK работают при `PRAGMA foreign_keys=ON` — включается
   на каждом подключении (`ApplyPerformancePragmas`); таблицы без FK чистятся явно.
+- **PostgreSQL: проверка ссылок целым запросом** (миграция `StatementForeignKeysPg`,
+  27.12.2026). Ссылки `db_field_values`, `calendar_index`, `db_record_links`
+  (`FromRecordId`, `FieldId`) и `cell_style` (`RecordId`) на `db_records` и `db_fields`
+  — не внешние ключи, а триггеры на целый запрос: проверка, что запись и свойство есть
+  (`sb_check_record_field`, `sb_check_link`, `sb_check_cell_style`: родители берутся
+  `FOR KEY SHARE`, как у внешнего ключа, ошибка с тем же кодом 23503), и каскад при
+  удалении записи или свойства (`sb_cascade_records`, `sb_cascade_fields`). Гарантии
+  прежние: строки без записи или свойства не появляются, удаление уносит их строки,
+  удаление ждет соседа, который пишет в ту же запись, и забирает его строку. Каскад
+  работает только в READ COMMITTED: в снимке (REPEATABLE READ, SERIALIZABLE) он не увидел
+  бы строку соседа, подтвержденную после снимка, — там удаление записей и свойств
+  отклоняется ошибкой 55000. Цена и замеры — в
+  [performance/collection-ops.md](../performance/collection-ops.md). В SQLite ссылки
+  остаются внешними ключами; в таблицах выше пометка «FK→… CASCADE» у этих колонок
+  на PostgreSQL означает ту же гарантию через триггеры.
 - **Горячие таблицы** (`db_field_values`, `calendar_index`) — `WITHOUT ROWID`,
   кластеризация по естественному PK `(RecordId, FieldId)`.
 - **Идентичность события календаря** — пара `(RecordId, FieldId)`: одна запись дает

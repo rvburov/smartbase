@@ -2387,6 +2387,11 @@ public partial class SidebarTree : UserControl
     // и перед окном прогресса большого объема поток ждал счетчики узлов по очереди.
     private static readonly TimeSpan ProgressDelay = TimeSpan.FromMilliseconds(400);
 
+    // Фоновая часть (удаление в фоне) сообщает о себе, только если идет заметно долго: узел уже
+    // пропал из списка, и пара сообщений «продолжается… завершено» на удалении пустой коллекции —
+    // лишний шум. О долгом удалении человеку важно знать: например, чтобы не закрыть программу.
+    private static readonly TimeSpan BackgroundNoticeDelay = TimeSpan.FromSeconds(2);
+
     // Объем, начиная с которого итог операции пишется в журнал (малые операции его не засоряют).
     private const long BulkLogRecords = 2000;
 
@@ -2450,8 +2455,13 @@ public partial class SidebarTree : UserControl
         }
     }
 
-    // Все обращения к этому набору выполняются на UI-потоке. Базы независимы.
+    // Все обращения к этим наборам выполняются на UI-потоке. Базы независимы.
+    // ActiveNodeWork — базы, где идет основная часть операции (то, чего человек ждет).
+    // BackgroundNodeWork — базы, где идет фоновая часть (удаление в фоне), со счетчиком: дубль и
+    // перенос в такой базе ждут ее конца, а следующее удаление — нет (удалять несколько коллекций
+    // подряд — обычное дело, два удаления в фоне спокойно делят запись пакетами).
     private static readonly HashSet<ConstructorRepository> ActiveNodeWork = [];
+    private static readonly Dictionary<ConstructorRepository, int> BackgroundNodeWork = [];
 
     private static async Task<(long Records, int Collections)[]> CountNodesAsync(
         IEnumerable<(ConstructorRepository Repo, bool IsGroup, int Id)> nodes)
@@ -2467,35 +2477,115 @@ public partial class SidebarTree : UserControl
         return counts;
     }
 
+    // then — удаление в фоне после основной части (ConstructorRepository.BackgroundDelete): узлы уже
+    // скрыты, человек не ждет. RunNodeWork возвращается сразу после основной части, а базы
+    // then.Holds (по умолчанию все) остаются занятыми для дубля и переноса, пока фон не кончится:
+    // они не делят запись с удалением той же базы. alongsideBackground — операции можно идти рядом
+    // с фоновой частью (удаление рядом с удалением). Фон запускается и после сбоя основной части:
+    // он доделывает то, что она успела передать (исходник первой перенесенной коллекции, когда
+    // перенос второй не удался).
     private async Task RunNodeWork(string title, NodeWorkProgress progress,
-        IEnumerable<ConstructorRepository> sources, Func<Task> work)
+        IEnumerable<ConstructorRepository> sources, Func<Task> work,
+        BackgroundPart? then = null, bool alongsideBackground = false)
     {
         var repos = sources.Distinct().ToArray();
-        if (repos.Any(ActiveNodeWork.Contains)) throw new StructureConflict("Предыдущая операция с базой еще не завершилась.");
+        if (repos.Any(ActiveNodeWork.Contains) || !alongsideBackground && repos.Any(BackgroundNodeWork.ContainsKey))
+            throw new StructureConflict("Предыдущая операция с базой еще не завершилась.");
         foreach (var repo in repos) ActiveNodeWork.Add(repo);
         try
         {
-            var owner = OwnerWindow;
-            var bg = work();
-            if (await Task.WhenAny(bg, Task.Delay(ProgressDelay)) == bg || owner is null || OwnerWindow != owner)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+            try { await ShowWhileRunning(title, progress, repos, work, then?.FrontIsFinal ?? true); }
+            catch (Exception ex) when (then is not null) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
+            if (then is not null)
             {
-                await bg;
-                return;
+                var background = then.Holds is { } holds ? repos.Where(holds.Contains).ToArray() : repos;
+                foreach (var repo in background)
+                    BackgroundNodeWork[repo] = BackgroundNodeWork.GetValueOrDefault(repo) + 1;
+                _ = RunInBackground(background, then);
             }
-            if (repos.Any(r => r.IsPostgres || r.UsesSharedCellQueue))
-            {
-                DbErrors.Notify?.Invoke($"{title} продолжается в фоне. Можно работать с другими базами.");
-                await bg;
-                if (OwnerWindow == owner) DbErrors.Notify?.Invoke($"{title} завершено.");
-                return;
-            }
-            var dlg = new ProgressDialog { Title = title };
-            progress.Attach(dlg);
-            var closed = dlg.ShowDialog(owner);
-            try { await bg; }
-            finally { dlg.Done(); await closed; }
+            failure?.Throw();
         }
         finally { foreach (var repo in repos) ActiveNodeWork.Remove(repo); }
+    }
+
+    // final — основная часть и есть вся операция для человека: о ее конце можно сказать
+    // «завершено». У удаления основная часть — только отметка, конец сообщает фоновая часть.
+    private async Task ShowWhileRunning(string title, NodeWorkProgress progress,
+        ConstructorRepository[] repos, Func<Task> work, bool final)
+    {
+        var owner = OwnerWindow;
+        var bg = work();
+        if (await Task.WhenAny(bg, Task.Delay(ProgressDelay)) == bg || owner is null || OwnerWindow != owner)
+        {
+            await bg;
+            return;
+        }
+        if (repos.Any(r => r.IsPostgres || r.UsesSharedCellQueue))
+        {
+            DbErrors.Notify?.Invoke($"{title} продолжается в фоне. Можно работать с другими базами.");
+            await bg;
+            if (final && OwnerWindow == owner) DbErrors.Notify?.Invoke($"{title} завершено.");
+            return;
+        }
+        var dlg = new ProgressDialog { Title = title };
+        progress.Attach(dlg);
+        var closed = dlg.ShowDialog(owner);
+        try { await bg; }
+        finally { dlg.Done(); await closed; }
+    }
+
+    /// <summary>Фоновая часть операции: работа, базы, которые она держит, тексты уведомлений
+    /// (если работа дольше BackgroundNoticeDelay) и закончена ли операция для человека вместе с основной
+    /// частью (<see cref="ShowWhileRunning"/>).</summary>
+    private sealed record BackgroundPart(Func<Task> Work, string Running, string Done,
+                                         IReadOnlyCollection<ConstructorRepository>? Holds = null,
+                                         bool FrontIsFinal = true);
+
+    // Удалить все отмеченное по очереди. Сбой одной цели не останавливает остальные: иначе они
+    // остались бы скрытыми до перезапуска (их маркеры числятся идущими у этого процесса). Первая
+    // ошибка — после всех. done — сколько записей удалено у цели.
+    private static async Task DeleteAllMarked(
+        IEnumerable<(ConstructorRepository Repo, ConstructorRepository.DeleteMark Mark, Action<int> Done)> marks)
+    {
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? first = null;
+        foreach (var (repo, mark, done) in marks.ToList())
+        {
+            var deleted = 0;
+            try { await Task.Run(() => repo.DeleteMarked(mark, new IntProgress(n => deleted = n))); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            { first ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
+            done(deleted);
+        }
+        first?.Throw();
+    }
+
+    private async Task RunInBackground(ConstructorRepository[] repos, BackgroundPart part)
+    {
+        try
+        {
+            var bg = part.Work();
+            if (await Task.WhenAny(bg, Task.Delay(BackgroundNoticeDelay)) != bg)
+            {
+                DbErrors.Notify?.Invoke(part.Running);
+                await bg;
+                DbErrors.Notify?.Invoke(part.Done);
+            }
+            else await bg;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Удаление прервано: цели остаются скрытыми, остаток доудалит уборка при следующем
+            // подключении базы (DeleteIncompleteException — свой текст в DbErrors).
+            ReportStructure(repos.FirstOrDefault(), ex);
+        }
+        finally
+        {
+            foreach (var repo in repos)
+                if (BackgroundNodeWork.GetValueOrDefault(repo) <= 1) BackgroundNodeWork.Remove(repo);
+                else BackgroundNodeWork[repo]--;
+        }
+        if (OwnerWindow is not null) ReloadAndNotify();
     }
 
     private async void DuplicateSelectionOrNode(SidebarNode node)
@@ -2626,9 +2716,15 @@ public partial class SidebarTree : UserControl
 
         var anyGroup = crossDb.Any(t => t.IsGroup);
 
+        // Исходник удаляется в фоне (ConstructorRepository.BackgroundDelete): перенос отмечает его —
+        // он сразу пропадает из списков — и отдает отметку сюда; удаление идет после всех копий,
+        // бережным темпом, и держит занятыми только исходные базы.
+        var marks = new System.Collections.Concurrent.ConcurrentQueue<(ConstructorRepository Repo, ConstructorRepository.DeleteMark Mark)>();
         int MoveOne(CrossMove t, IProgress<int>? p) => t.IsGroup
-            ? targetRepo.MoveGroupIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId)
-            : targetRepo.MoveCollectionIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId);
+            ? targetRepo.MoveGroupIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId,
+                                           deferSourceDelete: m => marks.Enqueue((t.SrcRepo, m)))
+            : targetRepo.MoveCollectionIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId,
+                                                deferSourceDelete: m => marks.Enqueue((t.SrcRepo, m)));
 
         (int DbId, int Id, bool IsGroup)? reveal = null;
         var progress = new NodeWorkProgress(PhaseText(title, crossDb.Count, 0, crossDb[0].IsGroup));
@@ -2642,30 +2738,28 @@ public partial class SidebarTree : UserControl
                 total = counts.Sum(c => c.Records);
                 progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, anyGroup));
 
-                // Прогресс покрывает И копию, И удаление исходника: на каждую цель 2× записей (копия —
-                // первая половина 0..Records, удаление исходной БД — вторая Records..2·Records). Иначе
-                // бар замирал на 100% на все время удаления (каскад записей/значений — минуты на больших).
-                var workTotal = 2 * total;
                 long basis = 0;
                 for (var i = 0; i < crossDb.Count; i++)
                 {
                     var t       = crossDb[i];
-                    var records = counts[i].Records;
                     var b       = basis;
                     var moving  = PhaseText(title, crossDb.Count, i, t.IsGroup);
-                    var deleting = crossDb.Count > 1
-                        ? $"Удаление из исходной базы… ({i + 1}/{crossDb.Count})"
-                        : "Удаление из исходной базы…";
-                    progress.Report(workTotal == 0 ? 0 : b / (double)workTotal, moving);
+                    progress.Report(total == 0 ? 0 : b / (double)total, moving);
                     IProgress<int> p = new IntProgress(done =>
-                        progress.Report(workTotal == 0 ? 1 : (b + done) / (double)workTotal,
-                                        done < records ? moving : deleting));
+                        progress.Report(total == 0 ? 1 : Math.Min(1, (b + done) / (double)total), moving));
                     if (!Current(t.SrcDbId, t.SrcRepo) || !Current(targetDbId, targetRepo)) return;
                     var nid = await Task.Run(() => MoveOne(t, p));
                     if (nid != 0) reveal = (targetDbId, nid, t.IsGroup);
-                    basis += 2 * records;
+                    basis += counts[i].Records;
                 }
-            });
+            }, new BackgroundPart(async () =>
+            {
+                await DeleteAllMarked(marks.Select(m => (m.Repo, m.Mark, (Action<int>)(_ => { }))));
+                if (total > BulkLogRecords)
+                    Log.Information("Перенос между базами: исходник удален в фоне, записей {Records:N0}, с начала переноса {Ms:N0} мс",
+                                    total, watch.Elapsed.TotalMilliseconds);
+            }, "Удаление из исходной базы продолжается в фоне.", "Удаление из исходной базы завершено.",
+               crossDb.Select(t => t.SrcRepo).ToHashSet()));
         }
         catch (Exception ex)
         {
@@ -2854,55 +2948,59 @@ public partial class SidebarTree : UserControl
         if (await confirm.ShowDialog<bool>(OwnerWindow) != true) return;
 
         // Цели: группа (удаляем ВСЮ ветку) или коллекция. Репозитории резолвим здесь, на UI-потоке
-        // (общий список не трогаем из Task.Run); счетчики (для группы — число коллекций и записей по
-        // всей ветке) и само удаление — в фоне на отдельных подключениях (Delete*Isolated). Проценты —
-        // по суммарному числу записей; в индикаторе при группах показываем и число коллекций.
+        // (общий список не трогаем из Task.Run). Удаление в два шага (ConstructorRepository.
+        // BackgroundDelete): сначала все цели отмечаются — доли секунды, после этого их не показывает
+        // ни это дерево, ни соседи по общей базе; затем данные удаляются в фоне бережным темпом, а
+        // человек продолжает работать. Отметить не вышло — уже отмеченные снова видны, ничего не удалено.
         if (!CurrentTargets()) return;
         if (targets.Count > 0)
         {
             var progress = new NodeWorkProgress(PhaseText("Удаление", targets.Count, 0, targets[0].IsGroup));
-            long total = 0;
-            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var marks    = new List<(ConstructorRepository Repo, ConstructorRepository.DeleteMark Mark)>();
+            long total   = 0;
+            var watch    = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 await RunNodeWork("Удаление", progress, targets.Select(t => t.Repo), async () =>
                 {
-                    var counts = await CountNodesAsync(targets.Select(t => (t.Repo, t.IsGroup, t.Id)));
-                    total = counts.Sum(c => c.Records);
-                    progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, groups.Count > 0));
-
-                    long basis = 0;
-                    for (var i = 0; i < targets.Count; i++)
+                    try
                     {
-                        var t    = targets[i];
-                        var b    = basis;
-                        var text = PhaseText("Удаление", targets.Count, i, t.IsGroup);
-                        progress.Report(total == 0 ? 0 : b / (double)total, text);
-                        IProgress<int> p = new IntProgress(done =>
-                            progress.Report(total == 0 ? 1 : (b + done) / (double)total, text));
-                        var alongside = together.GetValueOrDefault(t.Repo);
-                        if (!Current(t.DbId, t.Repo)) return;
-                        await Task.Run(() =>
+                        foreach (var t in targets)
                         {
-                            if (t.IsGroup) t.Repo.DeleteGroupIsolated(t.Id, p, alongside);
-                            else t.Repo.DeleteCollectionIsolated(t.Id, p, alongside);
-                        });
-                        basis += counts[i].Records;
+                            var alongside = together.GetValueOrDefault(t.Repo);
+                            if (!Current(t.DbId, t.Repo)) break;
+                            marks.Add((t.Repo, await Task.Run(() => t.IsGroup
+                                ? t.Repo.MarkGroupForDelete(t.Id, alongside)
+                                : t.Repo.MarkCollectionForDelete(t.Id, alongside))));
+                        }
                     }
-                });
+                    catch
+                    {
+                        foreach (var (repo, mark) in marks)
+                            try { await Task.Run(() => repo.UnmarkForDelete(mark)); }
+                            catch (Exception ex) when (ex is not OutOfMemoryException)
+                            { Log.Warning(ex, "Отметка удаления не снята — цель доудалит уборка при подключении"); }
+                        marks.Clear();
+                        throw;
+                    }
+                }, new BackgroundPart(async () =>
+                {
+                    await DeleteAllMarked(marks.Select(m => (m.Repo, m.Mark, (Action<int>)(n => total += n))));
+                    if (total > BulkLogRecords)
+                        Log.Information("Удаление в фоне: целей {Targets}, записей {Records:N0} за {Ms:N0} мс",
+                                        marks.Count, total, watch.Elapsed.TotalMilliseconds);
+                }, "Удаление продолжается в фоне.", "Удаление завершено.", FrontIsFinal: false),
+                alongsideBackground: true);
             }
             catch (Exception ex)
             {
-                // Ошибку фона проглатываем: узел либо удален, либо нет — UI не валим.
+                // Ошибку проглатываем: отметка либо стоит, либо снята — UI не валим.
                 // Известные ошибки БД (занята/пропала) дают тост, сигнал монитору и лог внутри
                 // Handle; непредвиденное (Handle вернет false) логируем здесь, иначе — тишина.
                 ReportStructure(targets[0].Repo, ex);
                 if (CurrentTargets()) ReloadAndNotify();
                 return;
             }
-            if (total > BulkLogRecords)
-                Log.Information("Удаление в фоне: целей {Targets}, записей {Records:N0} за {Ms:N0} мс",
-                                targets.Count, total, watch.Elapsed.TotalMilliseconds);
         }
 
         if (!CurrentTargets()) return;

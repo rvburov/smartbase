@@ -35,7 +35,8 @@ public partial class ConstructorRepository
     // имени и снятие маркера одной транзакцией → удаление из источника на отдельном подключении
     // (DeleteMovedSource: откат копии — только пока исходник не тронут).
     private int MoveCollectionGeneric(string sourceDbPath, int srcCollectionId, int? targetGroupId,
-                                      IProgress<int>? progress, int? batchSize, int sourceDbId, int targetDbId)
+                                      IProgress<int>? progress, int? batchSize, int sourceDbId, int targetDbId,
+                                      Action<DeleteMark>? deferSourceDelete)
     {
         using var targetCtx = new AppDbContext(DbPath);
         targetCtx.ApplyBulkPerformancePragmas();
@@ -72,7 +73,9 @@ public partial class ConstructorRepository
             throw;
         }
 
-        DeleteMovedSource(target, sourceDbPath, srcCollectionId, group: false, newColId, progress, recCount, batchSize);
+        target.RefreshStatsPg(recCount);
+        DeleteMovedSource(target, sourceDbPath, srcCollectionId, group: false, newColId, progress, recCount, batchSize,
+                          deferSourceDelete);
         LogMoved(target, "collection", target.CollectionNameOf(newColId) ?? "", recCount);
         return newColId;
     }
@@ -81,7 +84,8 @@ public partial class ConstructorRepository
     // (строк мало), коллекции — поколлекционно generic-копией с накоплением прогресса. Один
     // маркер на корневую группу покрывает всю ветку (уборка удалит ее целиком).
     private int MoveGroupGeneric(string sourceDbPath, int srcGroupId, int? targetParentId,
-                                 IProgress<int>? progress, int? batchSize, int sourceDbId, int targetDbId)
+                                 IProgress<int>? progress, int? batchSize, int sourceDbId, int targetDbId,
+                                 Action<DeleteMark>? deferSourceDelete)
     {
         using var targetCtx = new AppDbContext(DbPath);
         targetCtx.ApplyBulkPerformancePragmas();
@@ -145,7 +149,9 @@ public partial class ConstructorRepository
             throw;
         }
 
-        DeleteMovedSource(target, sourceDbPath, srcGroupId, group: true, newRootId, progress, total, batchSize);
+        target.RefreshStatsPg(total);
+        DeleteMovedSource(target, sourceDbPath, srcGroupId, group: true, newRootId, progress, total, batchSize,
+                          deferSourceDelete);
         var movedName = targetCtx.DbGroups.Where(g => g.Id == newRootId)
                                           .Select(g => g.Name).FirstOrDefault() ?? "";
         LogMoved(target, "group", movedName, total);
@@ -170,9 +176,14 @@ public partial class ConstructorRepository
     //    исходник начали удалять, значит потерять данные в обеих базах. Остаток доудалит уборка.
     // progressBase — сдвиг прогресса (удаление идет второй половиной полосы); batchSize — постоянный
     // размер пакета удаления (тесты, стенды), без него — по времени.
+    //
+    // defer — удаление исходника в фоне (ConstructorRepository.BackgroundDelete): здесь только
+    // проверка запрета и маркер, который сразу скрывает исходник из списков, а отметку получает
+    // вызывающий и удаляет ее DeleteMarked. Сбой до маркера откатывает копию, как выше; сбой
+    // фонового удаления копию не трогает — исходник скрыт, остаток доудалит уборка.
     private static void DeleteMovedSource(ConstructorRepository target, string sourceDbPath, int srcId,
                                           bool group, int copyId, IProgress<int>? progress, long progressBase,
-                                          int? batchSize)
+                                          int? batchSize, Action<DeleteMark>? defer = null)
     {
         using var srcCtx = new AppDbContext(sourceDbPath);
         srcCtx.ApplyBulkPerformancePragmas();
@@ -181,7 +192,14 @@ public partial class ConstructorRepository
         PendingCopy? mark = null;
         try
         {
+            if (defer is not null)
+                src.EnsureDeleteAllowedForCollections(group ? src.CollectionIdsInGroup(srcId) : [srcId], null);
             mark = src.BeginPendingInOwnTransaction(group ? PendingKind.MovedGroup : PendingKind.MovedCollection, srcId);
+            if (defer is not null)
+            {
+                defer(new DeleteMark(sourceDbPath, group, srcId, mark));
+                return;
+            }
             if (group) src.DeleteGroupData(srcId, new BaseProgress(progress, progressBase), batchSize);
             else       src.DeleteCollectionData(srcId, new BaseProgress(progress, progressBase), batchSize);
             DropPending(srcCtx, mark);

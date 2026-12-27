@@ -42,6 +42,16 @@ public static class DbErrors
     /// монитор оповещен), пробрасывать не нужно. false — чужое исключение.</summary>
     public static bool Handle(Exception ex, string? dbPath)
     {
+        if (ex is Database.Repositories.ConstructorRepository.DeleteIncompleteException)
+        {
+            // Удаление в фоне прервано (сеть, занятость, сбой): цель уже скрыта, остаток доудалит
+            // уборка при следующем подключении. Общий текст «изменение не сохранено» здесь неверен —
+            // проверяется раньше остальных классов; монитор доступности оповещается как обычно.
+            Log.Warning(ex, "Удаление в фоне прервано: {Path:l}", Display(dbPath));
+            if (dbPath is not null && DbHealthMonitor.IsUnavailableError(ex)) ReportFailure?.Invoke(dbPath, ex);
+            Post(ex.Message);
+            return true;
+        }
         if (ex is Core.Models.PermissionDeniedException)
         {
             // Действие запрещено правами: интерфейс обычно объясняет это еще до вызова

@@ -37,8 +37,11 @@ public partial class ConstructorRepository
         public const string MoveCollection      = "move.collection";
         public const string MoveGroup           = "move.group";
 
-        // Маркер ИСТОЧНИКА переноса: копия в приемнике готова, исходник удаляется. Уборка его
-        // доудаляет — иначе рядом с полной копией осталась бы часть исходных записей.
+        // Цель подтверждена к удалению и удаляется: исходник переноса после полной копии или
+        // удаление в фоне (ConstructorRepository.BackgroundDelete). Цель скрыта из списков, уборка
+        // доудаляет остаток — иначе рядом с полной копией осталась бы часть исходных записей.
+        // Новых видов «удаления» не заводить: уборка прежних версий незнакомый вид считает
+        // коллекцией (маркер группы N удалил бы коллекцию N).
         public const string MovedCollection     = "moved.collection";
         public const string MovedGroup          = "moved.group";
     }
@@ -190,9 +193,10 @@ public partial class ConstructorRepository
                          .ExecuteUpdate(s => s.SetProperty(m => m.Value, claim)) != 1)
                 continue;   // владелец отметился или маркер забрал другой уборщик
 
-            // Маркер источника переноса (Moved*) — копия в приемнике полная, доудаляется исходник.
+            // Маркер подтвержденного удаления (Moved*: исходник переноса после полной копии или
+            // удаление в фоне) — доудаляется остаток.
             Serilog.Log.Warning(v.Kind is PendingKind.MovedCollection or PendingKind.MovedGroup
-                    ? "Прерванное удаление перенесенного в {Db:l} ({Kind:l} {Target}, начал {Owner:l}, последняя отметка {Beat:l}) — остаток удаляется"
+                    ? "Прерванное удаление в {Db:l} ({Kind:l} {Target}, начал {Owner:l}, последняя отметка {Beat:l}) — остаток удаляется"
                     : "Незавершенная копия в {Db:l} ({Kind:l} {Target}, начал {Owner:l}, последняя отметка {Beat:l}) — брошена, удаляется",
                 db.DisplayPath, v.Kind, v.Target, $"{v.User} ({v.Machine})", v.Beat);
             if (v.Kind is PendingKind.DuplicateGroup or PendingKind.MoveGroup or PendingKind.MovedGroup)

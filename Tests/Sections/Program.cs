@@ -1714,6 +1714,13 @@ async Task SidebarOps()
     int? targetDb    = null;   // в какую базу (null — в ту же)
     var collapsed = (HashSet<int>)Get(sidebar, "_collapsedDbRoots")!;
 
+    // Сообщения внизу окна (тосты) — в вывод стенда: по ним видно отказ операции без окна.
+    var shownNotify = SmartBase.Utils.DbErrors.Notify;
+    SmartBase.Utils.DbErrors.Notify = message =>
+    {
+        Console.WriteLine($"    [сообщение] {message}");
+        shownNotify?.Invoke(message);
+    };
     var dialogs = 0;   // окна, открытые за сценарий: по ним видно, что клик по заглушке объяснен
     var busy    = 0;   // открытые окна прогресса: действие не кончилось, пока окно на экране
     Window.WindowOpenedEvent.AddClassHandler<Window>((w, _) =>
@@ -1900,8 +1907,13 @@ async Task SidebarOps()
         await Settle(0.5, 30);
 
         targetDb = other.DbId;
+        // Перенос кончен для человека, когда копия целиком в целевой базе, а исходник пропал из
+        // своей (его удаление идет в фоне). Строка коллекции в целевой базе появляется в начале
+        // копии — раньше окна прогресса, — по ней одной конец не виден.
         await SOp($"перенос «{copyName}» в «{other.Name}»", () => Call(sidebar, "RelocateSelectionOrNode", Node(extra.DbId, copy.Id!.Value)),
-                  () => other.Constructor.GetAllCollections().Any(c => c.Name == copyName), cap);
+                  () => repo.GetAllCollections().All(c => c.Id != copy.Id)
+                        && other.Constructor.GetAllCollections().FirstOrDefault(c => c.Name == copyName) is { } t
+                        && other.Constructor.CountRecords(t.Id!.Value) == srcRecs, cap);
         targetDb = null;
         var moved = other.Constructor.GetAllCollections().FirstOrDefault(c => c.Name == copyName);
         if (moved is null) continue;
@@ -1911,6 +1923,33 @@ async Task SidebarOps()
         await SOp($"удаление «{copyName}»", () => Call(sidebar, "DeleteSelectionOrNode", Node(other.DbId, moved.Id!.Value)),
                   () => other.Constructor.GetAllCollections().All(c => c.Id != moved.Id), cap);
     }
+
+    // Удаление идет в фоне (ConstructorRepository.BackgroundDelete): коллекция пропадает сразу, и
+    // следующее удаление в той же базе не ждет конца первого — удалять подряд обычное дело. Обе
+    // коллекции в конце удалены из базы целиком.
+    // Заливка — в фоне, тем же путем, что у программы: на потоке интерфейса ее секунды записались
+    // бы паузой UI предыдущему шагу.
+    var pair = await repo.StructureWriteAsync(r => new[] { "Стенд: удалить первой", "Стенд: удалить второй" }.Select(name =>
+    {
+        var c = r.AddCollection(new SmartBase.Core.Models.DbCollection { Name = name });
+        var f = r.AddField(new SmartBase.Core.Models.DbField { CollectionId = c.Id!.Value, Name = "Текст", FieldType = "text", Position = 1000 });
+        r.BulkAddRecords(c.Id!.Value, [f.Id!.Value],
+            Enumerable.Range(0, 30_000).Select(i => new SmartBase.Database.Repositories.BulkRecordRow($"Запись {i}", [$"значение {i}"])), 30_000, CancellationToken.None);
+        return c.Id!.Value;
+    }).ToArray());
+    Call(sidebar, "Refresh");
+    await Settle(0.5, 30);
+    foreach (var id in pair)
+        await SOp($"удаление подряд «{repo.GetAllCollections().First(c => c.Id == id).Name}»",
+                  () => Call(sidebar, "DeleteSelectionOrNode", Node(extra.DbId, id)),
+                  () => repo.GetAllCollections().All(c => c.Id != id));
+    var left = Stopwatch.StartNew();
+    long Remaining() => pair.Sum(id => repo.CountRecords(id));
+    while (Remaining() > 0 && left.Elapsed.TotalSeconds < 120) await Task.Delay(200);
+    var rest = Remaining();
+    if (rest > 0) faults++;
+    Console.WriteLine(rest == 0 ? $"  удаление в фоне: обе коллекции удалены из базы за {left.Elapsed.TotalMilliseconds:N0} мс после второй"
+                                : $"  удаление в фоне: НЕ ПРОШЛО — осталось записей {rest:N0}");
 
     Console.WriteLine(faults == 0 ? "Боковая панель: все проверки прошли" : $"Боковая панель: НЕ ПРОШЛО {faults}");
 
@@ -1955,6 +1994,19 @@ async Task SidebarOps()
         Check($"после «{name}»");
     }
 
+    // Группы окно «Расположение» читает в фоне (GroupLocationLoader): ответ — когда список готов.
+    async Task AnswerLocation(Window w)
+    {
+        var loader = Get(w, "_location")!;
+        var combo  = w.FindControl<ComboBox>("LocationCombo")!;
+        var wait   = Stopwatch.StartNew();
+        List<(string Label, int? Id)> Items() => (List<(string Label, int? Id)>)Get(loader, "_items")!;
+        while ((!combo.IsEnabled || Items().Count == 0) && wait.Elapsed.TotalSeconds < 30) await Task.Delay(20);
+        var index = Items().FindIndex(g => g.Id == targetGroup);
+        combo.SelectedIndex = Math.Max(0, index);
+        w.FindControl<Button>("ConfirmBtn")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+    }
+
     void AnswerSidebar(Window w)
     {
         if (w is SmartBase.Controls.Dialogs.ConfirmDialog)
@@ -1971,10 +2023,7 @@ async Task SidebarOps()
                 var at  = dbs.Cast<object>().Select((o, i) => (o, i)).First(x => (int)x.o.GetType().GetProperty("Id")!.GetValue(x.o)! == db).i;
                 w.FindControl<ComboBox>("DbCombo")!.SelectedIndex = at;
             }
-            var groups = (List<(string Label, int? Id)>)Get(w, "_groups")!;
-            var index  = groups.FindIndex(g => g.Id == targetGroup);
-            w.FindControl<ComboBox>("LocationCombo")!.SelectedIndex = Math.Max(0, index);
-            w.FindControl<Button>("ConfirmBtn")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            _ = AnswerLocation(w);
             return;
         }
         Console.WriteLine($"    [окно без ответа стенда: {w.GetType().Name} «{w.Title}»]");

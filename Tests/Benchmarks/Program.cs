@@ -21,6 +21,7 @@ if (args.Length == 0)
     Console.WriteLine("  wide    --db PATH [--columns N]                — цена широкой таблицы в ядре: снимок открытия, страницы, значения");
     Console.WriteLine("  backup  --db PATH [--network]                  — резервная копия: файл проводником, прежняя и нынешняя копия");
     Console.WriteLine("  pgmove  --db PATH [--pg ИМЯ] [--col ИМЯ]       — перенос коллекции SQLite → PostgreSQL и обратно (стенд sb-pg)");
+    Console.WriteLine("  collops --db PATH [--col ИМЯ] [--runs N] [--no-pg] [--pg-cpu-stat PATH] | --bulk N — дубль, удаление и переносы на SQLite и PostgreSQL; --bulk — массовая заливка PG в трех схемах");
     return 1;
 }
 
@@ -44,12 +45,13 @@ return args[0] switch
     "wide"    => WideBench.Run(rest),
     "backup"  => BackupBench.Run(rest),
     "pgmove"  => PgCrossMoveBench.Run(rest),
+    "collops" => CollOpsBench.Run(rest),
     _         => Unknown(args[0]),
 };
 
 static int Unknown(string cmd)
 {
     Console.WriteLine($"Неизвестная команда: {cmd}. Доступно: sidebar | import | export | pgload | pgperf | " +
-                      "multiuser | fileauto | csvlog | dbsize | bloat | delete | pgdelete | wide | backup | pgmove | dup.");
+                      "multiuser | fileauto | csvlog | dbsize | bloat | delete | pgdelete | wide | backup | pgmove | dup | collops.");
     return 1;
 }

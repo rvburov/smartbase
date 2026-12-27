@@ -90,6 +90,38 @@ public sealed class PgBulkWriteTests
     }
 
     /// <summary>
+    /// Импорт таблицы на PostgreSQL: значения пачки уходят одной командой (unnest), а не командой
+    /// на значение. 3000 строк × 3 колонки: все непустые значения на месте, пустые не заводятся,
+    /// значения стоят у своих записей и свойств (порядок массивов не перепутан).
+    /// </summary>
+    [SkippableFact]
+    public void Streamed_import_writes_every_value_on_postgres()
+    {
+        Skip.IfNot(PgTestServer.IsAvailable, "Стенд PostgreSQL sb-pg (порт 5455) не поднят");
+        var cs = PgTestServer.ConnectionString(PgTestServer.Database1);
+        ResetSchema(cs);
+        var csv = Path.Combine(Path.GetTempPath(), $"sb-pg-import-{Guid.NewGuid():N}.csv");
+        try
+        {
+            const int total = 3000;
+            File.WriteAllLines(csv, new[] { "Название,Код,Число,Пусто" }.Concat(Enumerable.Range(1, total)
+                .Select(i => $"Строка {i},К-{i},{(i % 3 == 0 ? "" : i.ToString())},")));
+            using var m = DatabaseManager.Open(101, "pg-test", cs, provider: "postgres");
+            var src = new SmartBase.Core.Importers.TableSources.CsvTableSource(csv, 1, 2, 1);
+            var schema = src.Analyze(null, CancellationToken.None);
+            var col = m.Constructor.ImportStreamedCollection("Импорт", null, schema, src.ReadRows(CancellationToken.None), default);
+
+            Assert.Equal(total, m.Constructor.CountRecords(col));
+            var fields = m.Constructor.GetFields(col).ToDictionary(f => f.Name, f => f.Id!.Value);
+            Assert.Equal(total, PgScalar(cs, $"SELECT COUNT(*) FROM db_field_values WHERE fieldid = {fields["Код"]}"));
+            Assert.Equal(total - total / 3, PgScalar(cs, $"SELECT COUNT(*) FROM db_field_values WHERE fieldid = {fields["Число"]}"));
+            Assert.Equal(0, PgScalar(cs, $"SELECT COUNT(*) FROM db_field_values v JOIN db_records r ON r.id = v.recordid " +
+                                         $"WHERE v.fieldid = {fields["Код"]} AND v.value <> 'К-' || substr(r.title, 8)"));
+        }
+        finally { File.Delete(csv); }
+    }
+
+    /// <summary>
     /// Правки значений при смене настроек поля — prepared-команды, которым Npgsql требует
     /// DbType ДО Prepare: смена десятичного разделителя (NormalizeNumberSeparatorValues)
     /// и смена типа дата → текст (ConvertFieldValuesForTypeChange).
