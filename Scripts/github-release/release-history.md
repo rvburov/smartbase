@@ -19,7 +19,7 @@
 
 ## [Не выпущено]
 
-## [3.0.0]
+## [3.0.0] — 2026-12-27
 
 ### Добавлено
 - Темная тема: «Настройки → Оформление → Тема», меняется сразу, без перезапуска. Новый вид
@@ -355,7 +355,8 @@
 - Работа с несколькими базами одновременно, SQLite и PostgreSQL, пользователи и права.
 - Импорт и экспорт, автообновление из сетевой папки, нативные уведомления, автозапуск.
 
-[Не выпущено]: https://github.com/rvburov/SmartBase/compare/v2.0.1...HEAD
+[Не выпущено]: https://github.com/rvburov/SmartBase/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/rvburov/SmartBase/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/rvburov/SmartBase/compare/v1.3.2...v2.0.1
 [2.0.0]: https://github.com/rvburov/SmartBase/compare/v1.3.2...v2.0.0
 [1.3.2]: https://github.com/rvburov/SmartBase/compare/v1.2.0...v1.3.2
