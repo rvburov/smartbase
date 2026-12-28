@@ -84,6 +84,11 @@ public partial class MainWindow
 
             if (extended) MinHeight = ContentMinHeight + TitleBarHeight;
             else ClearValue(MinHeightProperty);
+
+            // Карточки сообщений — под полосой и внутри видимой части развернутого окна.
+            // Полоса есть и без продления клиентской области (Linux): там она обычная строка.
+            Controls.Widgets.AppNotifications.SetWindowInset(
+                new Thickness(0, OffScreenMargin.Top + TitleBarHeight, OffScreenMargin.Right, 0));
         }
         finally { _chromeApplying = false; }
     }

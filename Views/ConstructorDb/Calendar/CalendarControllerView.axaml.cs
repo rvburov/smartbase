@@ -596,6 +596,23 @@ public partial class CalendarControllerView : UserControl
 
     private bool _sourcesChanged;
     private (int View, DateTime Start, DateTime End)? _shell;
+
+    // Окно, для которого повтор уже был: одна попытка на окно, без цикла по недоступной базе.
+    private (int View, DateTime Start, DateTime End)? _retriedShell;
+    private static readonly TimeSpan MissedRetryDelay = TimeSpan.FromSeconds(30);
+
+    // База не ответила вовремя (медленное чтение, занятый диск) — ее события пропали из окна
+    // до смены вида или даты: прежде пользователь видел календарь без большой коллекции и не
+    // знал, что ее можно дочитать (аудит 28.12.2026). Перечитываем окно один раз, если человек
+    // его не сменил; скрытый раздел RefreshCurrent откладывает сам. Тихое обновление того же окна
+    // показанные события сохраняет до нового снимка.
+    private async Task RetryMissedLater(long gen)
+    {
+        if (_shell is null || _retriedShell == _shell) return;
+        _retriedShell = _shell;
+        await Task.Delay(MissedRetryDelay);
+        if (gen == _gridGen) RefreshCurrent();
+    }
     private long _gridFinished;
 
     // Плашка «в календаре нечего показывать»: ни в одной смонтированной базе нет поля-даты с
@@ -769,6 +786,7 @@ public partial class CalendarControllerView : UserControl
         using var slow = Logging.Diag.Measure("загрузка календаря", Logging.Diag.UiOpen, context);
         var clock = new ReadClock();
         var available = new HashSet<int>();
+        var missed = false;   // база не ответила — окно перечитаем позже (RetryMissedLater)
         var groups = viewIdx == 6 ? StartForAllDbs((repo, active) =>
             SectionRead.Isolated(repo, isolated => isolated.VisibleCollections()
                 .Where(c => active is null || (c.Id is int id && active.Contains(id))).ToList())) : null;
@@ -815,7 +833,7 @@ public partial class CalendarControllerView : UserControl
                 loadingPath = repo.DbPath;
                 var part = await task;
                 if (gen != _gridGen) { slow.Discard(); return; }   // вид/дата уже другие — не применяем
-                if (part is null) continue;
+                if (part is null) { missed = true; continue; }
                 available.Add(dbId);
                 foreach (var r in part) r.DbId = dbId;
                 records.AddRange(part);
@@ -863,6 +881,7 @@ public partial class CalendarControllerView : UserControl
         slow.Context = $"{context}, чтение {slow.Elapsed.TotalMilliseconds:N0} мс (базы {clock.Ms:N0} мс)";
         if (!alreadyEmpty) ApplyGridData(viewIdx, records, null, currentDate, scrollToNow, selectAfter);
         slow.Dispose();
+        if (missed) _ = RetryMissedLater(gen);
 
         // Фаза 2 Диаграммы: точные агрегаты групп (счетчик, «+N еще», охват суммарного
         // бара по ВСЕМ событиям окна, а не по обрезанным cap'ом) — индексные сканы,

@@ -44,6 +44,15 @@ public partial class ConstructorRepository
         var users = fields.Any(f => f.FieldType == "user")
             ? ctx.DbUsers.AsNoTracking().Where(u => u.IsApproved).OrderBy(u => u.DisplayName).Select(u => u.DisplayName).ToList()
             : [];
+        // Скрытого из списков (удаляется в фоне, копия еще заполняется — Vanishing) нет и в поиске:
+        // иначе найденная запись открывала бы коллекцию, которой в дереве нет.
+        if (new ConstructorRepository(ctx).Vanishing() is { } gone)
+        {
+            var goneGroups = VanishingSubtrees(gone.Groups, groups.Select(g => (g.Id, g.ParentId)));
+            groups = groups.Where(g => !goneGroups.Contains(g.Id)).ToList();
+            collections = collections.Where(c => !gone.Collections.Contains(c.Id)
+                                                 && !(c.GroupId is int gid && goneGroups.Contains(gid))).ToList();
+        }
         var byCollection = fields.ToLookup(f => f.CollectionId);
         var canView = collections.ToDictionary(c => c.Id, c => Permissions?.Can(PermAction.ViewCollection, c.Id) ?? true);
         ct.ThrowIfCancellationRequested();

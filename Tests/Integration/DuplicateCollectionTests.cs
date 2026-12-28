@@ -89,10 +89,13 @@ public sealed class DuplicateCollectionTests
 
         Assert.Equal(30, db.Constructor.CountRecords(colId));
         Assert.Equal("1", Scalar(db.Path, $"SELECT COUNT(*) FROM db_meta WHERE Key LIKE '{ConstructorRepository.PendingPrefix}%'"));
-        Assert.Equal(collectionsBefore + 1, db.Constructor.GetAllCollections().Count);   // копию удалит забравший маркер
+        // Копию удалит забравший маркер. Пока маркер есть, недописанной копии нет в списках — ее
+        // нельзя открыть (аудит 28.12.2026), но в базе она лежит.
+        Assert.Equal(collectionsBefore, db.Constructor.GetAllCollections().Count);
+        Assert.Equal("1", Scalar(db.Path, "SELECT COUNT(*) FROM db_collections WHERE Name LIKE '%(копия)'"));
         // Остановилась на следующем же пакете: его транзакция откатилась вместе с отметкой.
-        var copy = db.Constructor.GetAllCollections().Single(c => c.Name.EndsWith("(копия)"));
-        Assert.Equal(10, db.Constructor.CountRecords(copy.Id!.Value));
+        var copyId = int.Parse(Scalar(db.Path, "SELECT Id FROM db_collections WHERE Name LIKE '%(копия)'"));
+        Assert.Equal(10, db.Constructor.CountRecords(copyId));
     }
 
     /// <summary>Между пакетами копия не держит базу: у общей базы в сетевой папке (журнал DELETE)

@@ -84,6 +84,9 @@ if (only == "dbidle") return IdleLoadChecks.Run(int.Parse(Arg("--minutes") ?? "3
     int.Parse(Arg("--network") ?? "6", System.Globalization.CultureInfo.InvariantCulture), args.Contains("--test-pg"),
     !args.Contains("--no-notifications"));
 if (only == "mainwindow") return RemovedLibraryMainWindowChecks.Run();
+if (only == "wideload") return WideLoadChecks.Run(Arg("--wide"), Arg("--pg"), int.Parse(Arg("--pg-port") ?? "5455"),
+    Arg("--phases") ?? "idle,open,scroll,calendar,tasks", int.Parse(Arg("--idle") ?? "180"),
+    int.Parse(Arg("--scan-cap") ?? "600"), int.Parse(Arg("--dup-cap") ?? "7200"));
 if (only is "theme" or "timings") return ThemeSwitchChecks.Run(timingsOnly: only == "timings");
 if (only == "titlebar") return TitleBarChecks.Run();
 

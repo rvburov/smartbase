@@ -661,11 +661,7 @@ public partial class ConstructorRepository(AppDbContext db)
             // Недописанная ветка не остается под видом настоящей; маркер забрала уборка соседа —
             // ветку удаляет она.
             if (ex is not PendingLostException)
-            {
-                try { DeleteGroupData(newRootId, log: false, enforceRestrict: false); }
-                catch { /* маркер остался — доудалит монтирование */ }
-                DropPending(db, pending);
-            }
+                DiscardFailedCopy(db, pending, () => DeleteGroupData(newRootId, log: false, enforceRestrict: false));
             throw;
         }
     }
@@ -1657,9 +1653,8 @@ public partial class ConstructorRepository(AppDbContext db)
             catch (Exception ex) when (ex is not PendingLostException)
             {
                 // Транзакция копии откатилась, а шелл и маркер зафиксированы раньше — шелл убираем.
-                try { DeleteCollectionData(newCollectionId, log: false, enforceRestrict: false); }
-                catch { /* маркер остался — доудалит монтирование */ }
-                if (finishPending) DropPending(db, pending);
+                DiscardFailedCopy(db, pending, () => DeleteCollectionData(newCollectionId, log: false, enforceRestrict: false),
+                                  dropMarker: finishPending);
                 throw;
             }
             return;
@@ -1797,11 +1792,8 @@ public partial class ConstructorRepository(AppDbContext db)
             // соседа (PendingLostException) — копию удаляет она.
             try { db.Database.ExecuteSqlRaw("PRAGMA foreign_keys=ON;"); } catch { /* вернет следующее открытие */ }
             if (ex is not PendingLostException)
-            {
-                try { DeleteCollectionData(newCollectionId, log: false, enforceRestrict: false); }
-                catch { /* маркер остался — доудалит монтирование */ }
-            }
-            if (finishPending && ex is not PendingLostException) DropPending(db, pending);
+                DiscardFailedCopy(db, pending, () => DeleteCollectionData(newCollectionId, log: false, enforceRestrict: false),
+                                  dropMarker: finishPending);
             throw;
         }
         finally
@@ -1992,11 +1984,12 @@ public partial class ConstructorRepository(AppDbContext db)
                                       IProgress<int>? progress, int batchSize, PendingCopy? finish,
                                       RelationCopyMap relationCopy, bool completeRelations)
     {
-        var recCount = db.DbRecords.Count(r => r.CollectionId == srcCollectionId);
+        // Оценка — только для решения о статистике; состав копии задает карта (ниже).
+        var estimate = db.DbRecords.Count(r => r.CollectionId == srcCollectionId);
 
         var fieldMap = BuildFieldMap(srcCollectionId, newCollectionId);
 
-        RefreshStatsPg(recCount);
+        RefreshStatsPg(estimate);
         using var tx = db.Database.BeginTransaction();
 
         db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS _dup_fmap");
@@ -2019,20 +2012,29 @@ public partial class ConstructorRepository(AppDbContext db)
         #pragma warning restore EF1002
         PrepareDupMapsPg(fieldMap: true);
 
+        // Число записей копии — по карте, а не по счету до нее. Запись, которую сосед добавил между
+        // счетом и картой, попадала в карту и в копию, а ее значения и строка календаря — нет: пакеты
+        // шли до старого числа (копия на 3 записи — 2 значения из 3). Карта — весь состав копии.
+        var recCount = ScalarLong(db.Database.GetDbConnection(), db.Database.CurrentTransaction?.GetDbTransaction(),
+                                  "SELECT COUNT(*) FROM _dup_rmap");
+
         if (recCount > 0)
         {
             var createdAt = DateTime.Now.ToString("o");
             var createdBy = CurrentUser.DisplayName;   // дубль коллекции = новые записи (свой автор/время)
-            db.Database.ExecuteSqlInterpolated($@"
-                INSERT INTO db_records (Id, CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, StartDt, EndDt, AllDay, Title, Color)
-                SELECT m.new_id, {newCollectionId}, {createdAt}, {createdAt}, {createdBy}, {createdBy}, r.Position, r.StartDt, r.EndDt, r.AllDay, r.Title, r.Color
-                FROM db_records r JOIN _dup_rmap m ON m.old_id = r.Id");
 
-            var processed = 0;
+            // Записи — пакетами вместе со своими значениями: одной командой на 10 млн записей вставка
+            // шла дольше предела ожидания команды и дубль падал по таймауту.
+            long processed = 0;
             while (processed < recCount)
             {
                 var lo = processed;
                 var hi = Math.Min(recCount, processed + batchSize);
+                db.Database.ExecuteSqlInterpolated($@"
+                    INSERT INTO db_records (Id, CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, StartDt, EndDt, AllDay, Title, Color)
+                    SELECT m.new_id, {newCollectionId}, {createdAt}, {createdAt}, {createdBy}, {createdBy}, r.Position, r.StartDt, r.EndDt, r.AllDay, r.Title, r.Color
+                    FROM db_records r JOIN _dup_rmap m ON m.old_id = r.Id
+                    WHERE m.rn > {lo} AND m.rn <= {hi}");
                 db.Database.ExecuteSqlInterpolated($@"
                     INSERT INTO db_field_values (RecordId, FieldId, Value)
                     SELECT m.new_id, fm.new_fid, fv.Value
@@ -2048,7 +2050,7 @@ public partial class ConstructorRepository(AppDbContext db)
                     JOIN _dup_fmap fm ON fm.old_fid = ci.FieldId
                     WHERE m.rn > {lo} AND m.rn <= {hi}");
                 processed = hi;
-                progress?.Report(processed);
+                progress?.Report((int)processed);
             }
         }
         else
@@ -2875,13 +2877,11 @@ public partial class ConstructorRepository(AppDbContext db)
     private void DropFailedCopy(AttachedCopy state, bool group)
     {
         if (state.NewId == 0) return;
-        try
+        DiscardFailedCopy(db, state.Pending, () =>
         {
             if (group) DeleteGroupData(state.NewId, log: false, enforceRestrict: false);
             else       DeleteCollectionData(state.NewId, log: false, enforceRestrict: false);
-        }
-        catch { /* маркер остался — доудалит уборка */ }
-        DropPending(db, state.Pending);
+        });
     }
 
     // Перенос группы из присоединенной БД: первая транзакция — структура групп (CloneGroupTreeAttached,
@@ -4175,6 +4175,9 @@ public partial class ConstructorRepository(AppDbContext db)
         var limit   = fromEnd ? Math.Min(take, Math.Max(0, total!.Value - skip)) : take;
         if (limit <= 0) return [];
         var order   = fromEnd ? "i.Position DESC, i.Id DESC" : "i.Position, i.Id";
+        if (db.IsPostgres && offset >= PgSplitOffset)
+            return ReadRecordRows(PgSplitOffsetSql(fromEnd, excludeHidden),
+                                  ("@c", collectionId), ("@take", limit), ("@skip", offset));
         return ReadRecordRows($@"SELECT {RecordCols}
                                  FROM db_records r
                                  JOIN (SELECT i.Id FROM db_records i
@@ -4182,6 +4185,37 @@ public partial class ConstructorRepository(AppDbContext db)
                                        ORDER BY {order} LIMIT @take OFFSET @skip) page ON page.Id = r.Id
                                  ORDER BY r.Position, r.Id",
                               ("@c", collectionId), ("@take", limit), ("@skip", offset));
+    }
+
+    // PostgreSQL: индекс (CollectionId, Position) не несет Id, как его несет индекс SQLite (rowid
+    // в конце ключа). Порядок (Position, Id) там — проход индекса с чтением КАЖДОЙ пропускаемой
+    // строки из таблицы и досортировкой по Id: прыжок в середину 10 млн записей читал 1,2 ГБ и
+    // шел 6–30 с (стенд wide10m, аудит 28.12.2026). Здесь смещение делится: позиция строки на
+    // глубине — проходом ТОЛЬКО индекса (Position в нем есть), сколько строк раньше этой позиции —
+    // тоже только индексом, а порядок по Id досчитывается лишь внутри страницы от этой позиции.
+    // Тот же ответ, что у OFFSET по (Position, Id), и при равных Position. За концом выборки
+    // позиции нет — сравнение с NULL дает пустую страницу, как и OFFSET за концом.
+    private const int PgSplitOffset = 10_000;
+
+    private static string PgSplitOffsetSql(bool fromEnd, bool excludeHidden)
+    {
+        var dir    = fromEnd ? " DESC" : "";
+        var onward = fromEnd ? "<=" : ">=";
+        var before = fromEnd ? ">" : "<";
+        return $@"WITH b AS (SELECT x.Position AS p FROM db_records x
+                             WHERE x.CollectionId = @c{HiddenFilter(excludeHidden, "x")}
+                             ORDER BY x.Position{dir} LIMIT 1 OFFSET @skip)
+                  SELECT {RecordCols}
+                  FROM db_records r
+                  JOIN (SELECT i.Id FROM db_records i
+                        WHERE i.CollectionId = @c{HiddenFilter(excludeHidden, "i")}
+                          AND i.Position {onward} (SELECT p FROM b)
+                        ORDER BY i.Position{dir}, i.Id{dir}
+                        LIMIT @take
+                        OFFSET (@skip - (SELECT COUNT(*) FROM db_records k
+                                         WHERE k.CollectionId = @c{HiddenFilter(excludeHidden, "k")}
+                                           AND k.Position {before} (SELECT p FROM b)))) page ON page.Id = r.Id
+                  ORDER BY r.Position, r.Id";
     }
 
     /// <summary>

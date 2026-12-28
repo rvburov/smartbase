@@ -16,8 +16,10 @@ public enum RelationIntegrityIssueKind
 }
 
 /// <summary><see cref="FieldId"/> — проверить одно свойство-связь и столбцы данных из нее
-/// (окно свойства); null — всю базу (настройки).</summary>
-public sealed record RelationIntegrityScanOptions(int PageSize = 500, int MaxIssues = 2000, int? FieldId = null);
+/// (окно свойства); null — всю базу (настройки). <see cref="Gentle"/> — бережный темп для проверки,
+/// которую человек не ждет (при запуске программы): после каждой страницы пауза той же длины.</summary>
+public sealed record RelationIntegrityScanOptions(int PageSize = 500, int MaxIssues = 2000, int? FieldId = null,
+                                                  bool Gentle = false);
 /// <summary>Виды замечаний-сведений: связь цела и исправлять ее не нужно (старые цели из другой базы,
 /// цель вне условия выбора записей — связь выбрана раньше и сохранена, правило автоподбора более
 /// новой версии программы — здесь оно не пересчитывается).</summary>

@@ -318,8 +318,8 @@ public partial class ConstructorRepository
     {
         var result = new Dictionary<string, int>(views.Count);
         // Гистограмма статуса и счет потока «со сроком» — одни на все пилюли: виды различаются
-        // условием, а не данными.
-        var cache = new CountCache();
+        // условием, а не данными. Выполненные пилюле не нужны.
+        var cache = new CountCache { NeedDone = false };
         foreach (var view in views)
         {
             var sum = 0;
@@ -327,6 +327,11 @@ public partial class ConstructorRepository
             {
                 if (!CanView(colId)) continue;
                 if (sum >= cap) break;                       // дальше считать незачем — уже «999+»
+                if (TryCountPill(colId, s, view, cache, out var whole))
+                {
+                    sum += Math.Min(whole, cap - sum);
+                    continue;
+                }
                 var left = cap - sum;
                 sum += CountStream(colId, s, view, dated: true, cap: left, cache).Total;
                 if (sum >= cap) continue;
@@ -376,6 +381,11 @@ public partial class ConstructorRepository
     {
         public Dictionary<int, Dictionary<string, int>> Histograms { get; } = [];
         public Dictionary<string, (int Total, int Done)> Dated     { get; } = [];
+
+        /// <summary>Нужен ли счет выполненных. Пилюле — нет: она печатает только число задач, а
+        /// «выполнено» в точном счете потока «со сроком» — поиск статуса на каждую его строку (на
+        /// 10 млн задач с датой — 10 млн поисков по таблице значений ради числа, которое выбросят).</summary>
+        public bool NeedDone { get; init; } = true;
     }
 
     // cap > 0 — считаем не дальше него: `COUNT(*) FROM (… LIMIT cap)`. Цена такого счета не
@@ -392,22 +402,25 @@ public partial class ConstructorRepository
         // коллекции (TryCountUndated) — второй раз его не считаем.
         var key = $"{collectionId}|{view.Key}|{view.HideDone}|{view.Search}";
         if (dated && cap == 0 && cache.Dated.TryGetValue(key, out var known)) return known;
-        var counted = CountStreamSql(collectionId, stats, view, dated, cap);
+        var counted = CountStreamSql(collectionId, stats, view, dated, cap, cache.NeedDone);
         if (dated && cap == 0) cache.Dated[key] = counted;
         return counted;
     }
 
     private (int Total, int Done) CountStreamSql(int collectionId, TaskCollectionStats stats,
-                                                 TaskView view, bool dated, int cap)
+                                                 TaskView view, bool dated, int cap, bool needDone = true)
     {
-        var parts = ViewParts(collectionId, stats, view, dated);
+        var parts = (dated ? DrivenDatedCountParts(collectionId, stats, view) : null)
+                    ?? ViewParts(collectionId, stats, view, dated);
         if (!parts.Ok) return (0, 0);
 
         // Алиас capped обязателен: PostgreSQL не принимает подзапрос во FROM без алиаса
         // (SQLite прощает), а битый счет тут глотается вызывающим — пилюли просто врали бы.
         var sql = cap > 0
             ? $"SELECT COUNT(*), 0 FROM (SELECT 1 {parts.Body} LIMIT {cap}) AS capped"
-            : $"SELECT COUNT(*), SUM(CASE WHEN {parts.DoneExpr} = @done THEN 1 ELSE 0 END) {parts.Body}";
+            : needDone
+                ? $"SELECT COUNT(*), SUM(CASE WHEN {parts.DoneExpr} = @done THEN 1 ELSE 0 END) {parts.Body}"
+                : $"SELECT COUNT(*), 0 {parts.Body}";
 
         var conn = db.Database.GetDbConnection();
         var opened = conn.State != System.Data.ConnectionState.Open;
@@ -458,6 +471,23 @@ public partial class ConstructorRepository
         var done  = whole.Done  - datedPart.Done;
         if (total < 0 || done < 0) return false;
         result = (total, done);
+        return true;
+    }
+
+    // Пилюле нужно одно число вида, без деления на потоки «со сроком» и «без срока». У видов без
+    // условия на срок («Все задачи», стадии, «Назначено мне») оно есть сразу по всей коллекции —
+    // от индекса значений (TryCountWhole). Иначе пилюля шла потоком «со сроком» под крышкой, и вид
+    // с редкими совпадениями проходил всю проекцию календаря — а затем еще раз, точно, ради
+    // вычитания в TryCountUndated. Стенд wide10m: на стадии «Запланировано» (ни одной такой
+    // задачи) счет не кончился за 120 с и прочел 14 ГБ, раздел «Задачи» не затихал никогда
+    // (аудит 28.12.2026). Так же считает и TryCountUndated: целое = со сроком + без срока.
+    private bool TryCountPill(int collectionId, TaskCollectionStats stats, TaskView view,
+                              CountCache cache, out int total)
+    {
+        total = 0;
+        if (view.Search.Length > 0 || view.Kind is not ("All" or "Stage" or "AssignedToMe")) return false;
+        if (!TryCountWhole(collectionId, stats, view, cache, out var whole) || whole.Total < 0) return false;
+        total = whole.Total;
         return true;
     }
 
@@ -644,7 +674,7 @@ public partial class ConstructorRepository
                 IdExpr:   "ci.RecordId",
                 Body:     $@"FROM calendar_index ci
                              {Joins(view, "ci.RecordId")}
-                             WHERE ci.CollectionId = @c AND ci.FieldId = @due AND ({where})",
+                             WHERE ci.CollectionId = @c AND ci.FieldId = @due{TodayStartRange(collectionId, view)} AND ({where})",
                 Order:    "ci.StartIso, ci.RecordId",
                 DoneExpr: string.Format(DoneValueExpr, "ci.RecordId"),
                 Ok:       true);
@@ -675,12 +705,96 @@ public partial class ConstructorRepository
             Ok:       true);
     }
 
+    // Полоса начала для «Сегодня» — условие, которое ложится на индекс (CollectionId, StartIso).
+    // Само условие вида (substr от начала и конца) индекс не сужает, и и счет, и страница шли по
+    // всей проекции срока коллекции: пилюля «Сегодня» на 10 млн задач с датой проходила все
+    // строки до сегодняшних. Полоса ничего не отсекает: задача на сегодня началась не позже
+    // конца дня (StartIso меньше даты завтра — то же, что день начала не позже сегодня) и не
+    // раньше начала дня минус наибольшая длительность события коллекции (сводка calendar_spans,
+    // как у окон календаря; запас — сутки). Длительность неизвестна — только верхняя граница.
+    private string TodayStartRange(int collectionId, TaskView view)
+    {
+        if (view.Kind != "Today") return "";
+        var day = view.Now.Date;
+        var range = $" AND ci.StartIso < '{day.AddDays(1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}'";
+
+        var conn = db.Database.GetDbConnection();
+        var opened = conn.State != System.Data.ConnectionState.Open;
+        if (opened) conn.Open();
+        CalendarSpans spans;
+        try { spans = ReadCalendarSpans(conn); }
+        finally { if (opened) conn.Close(); }
+        if (!spans.Known) return range;
+
+        var longest = TimeSpan.Zero;
+        foreach (var allDay in new[] { false, true })
+        {
+            if (!spans.Has(collectionId, allDay)) continue;
+            if (spans.Max(collectionId, allDay) is not { } max) return range;   // длительность без границы
+            if (max > longest) longest = max;
+        }
+        var floor = SafeAdd(day, -(longest + TimeSpan.FromDays(1)));
+        return range + $" AND ci.StartIso >= '{DateTime.SpecifyKind(floor, DateTimeKind.Unspecified).ToString("o", System.Globalization.CultureInfo.InvariantCulture)}'";
+    }
+
     // Условие потока «без срока»: у записи нет строки проекции по полю-сроку (или ни одной
     // календарной даты, если полей несколько).
     private static string NoDueClause(TaskCollectionStats stats) =>
         stats.MultiDate                 ? $" AND NOT EXISTS ({HasCalStartSql})"
         : stats.DueFieldId is int d     ? $" AND NOT EXISTS (SELECT 1 FROM calendar_index ci WHERE ci.RecordId = r.Id AND ci.FieldId = {d})"
         : "";
+
+    // Счет потока «со сроком» для «Назначено мне» и стадии (кроме «Запланировано»: она берет и
+    // пустой статус, которого в индексе нет). Набор ведут совпадения из индекса значений
+    // (FieldId, Value), а строка проекции срока ищется по ее PK (RecordId, FieldId). Общий путь
+    // (ViewParts) идет по всей проекции срока коллекции и на каждой строке ищет значение
+    // исполнителя или статуса: на 10 млн задач с датой это 10 млн поисков по таблице значений, и
+    // пилюля «Назначено мне», у которой совпадений меньше крышки, проходила всю коллекцию — и
+    // дважды, ради вычитания в TryCountUndated (стенд wide10m: раздел «Задачи» прочел с диска
+    // 23 ГБ за 5 минут и не затих). Здесь цена — по числу совпадений; когда совпадений много,
+    // крышка пилюли обрывает счет на первых же строках. Строки не размножаются: у записи одно
+    // значение поля и одна строка проекции на поле. CROSS JOIN фиксирует порядок соединения в
+    // SQLite (ведущий — индекс значений); PostgreSQL, где условие соединения в WHERE, порядок
+    // выбирает сам. Только счет: страницам нужен порядок срока, его дает проход проекции.
+    private ViewSql? DrivenDatedCountParts(int collectionId, TaskCollectionStats stats, TaskView view)
+    {
+        if (stats.MultiDate || stats.DueFieldId is null) return null;
+        var (execId, statusId) = TaskRoleIds(collectionId);
+
+        string driver, alias, value;
+        if (view.Kind == "AssignedToMe" && execId is int eid && view.MeVariants.Count > 0
+            && !view.MeVariants.Any(string.IsNullOrEmpty))
+        {
+            (driver, alias) = ("db_field_values ve", "ve");
+            value = $"ve.FieldId = {eid} AND ve.Value IN ({string.Join(",", view.MeVariants.Select((_, i) => "@me" + i))})";
+        }
+        else if (view.Kind == "Stage" && view.Stage != TaskStatusPlanned && statusId is int sid)
+        {
+            (driver, alias) = ("db_field_values vs", "vs");
+            value = $"vs.FieldId = {sid} AND vs.Value = @stage";
+        }
+        else return null;
+
+        var where = ViewCondition(view, dated: true, ("ci.StartIso", "ci.EndIso"), statusId);
+        if (where is null) return NoStream;
+
+        var joins = new List<string>();
+        if (alias == "ve" && NeedsStatus(view))
+            joins.Add("LEFT JOIN db_field_values vs ON vs.RecordId = ci.RecordId AND vs.FieldId = @status");
+        if (NeedsRecord(view))
+            joins.Add("JOIN db_records r ON r.Id = ci.RecordId");
+
+        return new ViewSql(
+            IdExpr:   "ci.RecordId",
+            Body:     $@"FROM {driver}
+                         CROSS JOIN calendar_index ci
+                         {string.Join("\n", joins)}
+                         WHERE {value} AND ci.RecordId = {alias}.RecordId AND ci.FieldId = @due
+                           AND ci.CollectionId = @c AND ({where})",
+            Order:    "ci.StartIso, ci.RecordId",
+            DoneExpr: string.Format(DoneValueExpr, "ci.RecordId"),
+            Ok:       true);
+    }
 
     // Страница редкой стадии или «Назначено мне» в потоке «без срока»: совпадений мало, и
     // проход записей в порядке Id искал бы их по всей коллекции. Тогда движут совпадения из

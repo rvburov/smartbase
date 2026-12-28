@@ -153,6 +153,43 @@ public sealed class TaskFilterCountsTests
         AssertCountsAgree(repo, now);
     }
 
+    /// <summary>
+    /// «Сегодня» читается полосой начала по индексу: не раньше начала дня минус наибольшая
+    /// длительность события коллекции. Задачи на месяцы — через сегодня, вплотную к полосе и за
+    /// ней — должны считаться так же, как в памяти; рядом — «мои» и стадии, которые считаются от
+    /// индекса значений, а не проходом по сроку.
+    /// </summary>
+    [Fact]
+    public void Sql_counts_match_with_long_tasks_around_today()
+    {
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        var now  = new DateTime(2026, 8, 19, 14, 0, 0);
+
+        var col = SampleData.AddCollection(repo, "Заявки").Id!.Value;
+        EnableTasks(repo, col);
+        SeedMixed(repo, col, now);
+
+        var exec   = repo.TaskExecFieldId(col)!.Value;
+        var due    = DueFieldOf(repo, col);
+        var status = repo.TaskRoleFields(col).StatusId!.Value;
+        void Task(string title, DateTime start, DateTime end, bool allDay, string state)
+        {
+            var id = SampleData.AddRecord(repo, col, title).Id!.Value;
+            repo.SetFieldValue(id, exec, Me);
+            repo.SetFieldValue(id, status, state);
+            repo.SetFieldValue(id, due, new DateValue(start, end, allDay).ToStorage());
+        }
+        // Самая длинная задача задает полосу: началась 90 дней назад и идет еще 30.
+        Task("Квартал",           now.AddDays(-90), now.AddDays(30),  allDay: false, ConstructorRepository.TaskStatusActive);
+        Task("Весь день, неделя", now.Date.AddDays(-7), now.Date,     allDay: true,  ConstructorRepository.TaskStatusPlanned);
+        Task("Кончилась вчера",   now.AddDays(-91), now.AddDays(-1),  allDay: false, ConstructorRepository.TaskStatusActive);
+        Task("Начнется завтра",   now.Date.AddDays(1), now.AddDays(3), allDay: false, ConstructorRepository.TaskStatusDone);
+
+        AssertCountsAgree(repo, now);
+        AssertCountsAgree(repo, now, search: "е");
+    }
+
     /// <summary>Две календарные даты: поток один на всю коллекцию (общий путь чтения), и тот же
     /// счет от индекса значений — для видов без условия на срок.</summary>
     [Fact]

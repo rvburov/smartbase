@@ -233,6 +233,8 @@ public partial class ConstructorControllerView : UserControl
         // Старые строки нельзя редактировать через уже переключенный репозиторий: их убираем, но
         // раздел не гаснет до подсказки «Выберите коллекцию» — сразу стоит новая коллекция.
         if (!reload) ShowOpening(repository, collectionId, name);
+        if (!reload && !RecordsShown)
+            OpeningTimer.StartTable($"{SmartBase.Utils.DbErrors.Display(repository.DbPath)}, коллекция {collectionId}");
         var gen = ++_openGeneration;
         _opening?.Cancel();
         using var request = _opening = new CancellationTokenSource();
@@ -278,7 +280,7 @@ public partial class ConstructorControllerView : UserControl
         }
 
         if (gen != _openGeneration || !ReferenceEquals(_repository, repository)) return;
-        if (!repository.CanView(collectionId)) { ClearView(); return; }
+        if (!repository.CanView(collectionId)) { OpeningTimer.CancelTable(); ClearView(); return; }
         if (openingRecords && header is not null)
         {
             Touch();
@@ -297,6 +299,7 @@ public partial class ConstructorControllerView : UserControl
         }
         if (snapshot is null)
         {
+            OpeningTimer.CancelTable();
             // Занятая база — не повод закрывать открытую коллекцию. Пропавшую закроет
             // отключение базы (DetachDatabase), отозванный доступ убирает строки сразу.
             if (!reload || denied) ClearView();

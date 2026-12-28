@@ -88,6 +88,13 @@ internal static class FirstPaintChecks
                 section.OpenFrom(repo, one, "Первая");
                 await Until(() => Ready(one, "list"), "быстрый возврат к первой коллекции");
                 Check(repo.GetUiSettings(one) == (true, true, "table"), "размеры и старая настройка не изменены");
+                // Таблица: замер от выбора коллекции до первой заполненной страницы.
+                AppSettings.SaveConstructorView("table");
+                section.OpenFrom(repo, two, "Вторая");
+                await Until(() => OpeningTimer.Summary().Contains("Таблица "), "первые данные таблицы в диагностике");
+                AppSettings.SaveConstructorView("list");
+                section.OpenFrom(repo, one, "Первая");
+                await Until(() => Ready(one, "list"), "возврат к списку после таблицы");
                 var date = repo.AddField(new DbField { CollectionId = one, Name = "Дата", FieldType = "date" }).Id!.Value;
                 repo.SetDateFieldVisible(date, true);
                 if (postgres)

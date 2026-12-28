@@ -58,7 +58,11 @@ internal static class SectionRead
         }
         catch (Exception ex)
         {
-            DbErrors.HandleRead(ex, repo.DbPath);
+            // Таймаут ожидания (SlowRead) в журнал пишется один раз — ниже, с именем базы.
+            // Через HandleRead он давал вторую запись «БД недоступна» о том же чтении. Монитору
+            // о нем сообщаем как прежде: если база молчит, он это проверит сам.
+            if (ex is TimeoutException) DbErrors.ReportFailure?.Invoke(repo.DbPath, ex);
+            else DbErrors.HandleRead(ex, repo.DbPath);
             if (Diag.Throttle("section-read:" + repo.DbPath, TimeSpan.FromMinutes(1)))
             {
                 Serilog.Log.Warning(ex, "Не удалось получить часть данных раздела из базы «{Name:l}»", name);

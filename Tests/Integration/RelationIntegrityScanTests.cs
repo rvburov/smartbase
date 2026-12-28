@@ -225,6 +225,33 @@ public sealed class RelationIntegrityScanTests
     {
         public void Report(T value) => report(value);
     }
+
+    // Страницы проверки идут по ключу индекса (FieldId, FromRecordId, Position, Id): связи с одинаковой
+    // позицией на границе страниц не пропускаются и не повторяются при любом размере страницы, и
+    // состав замечаний от него не зависит. Отпечаток включает цели каждой страницы, поэтому он
+    // зависит от размера страницы (так было всегда; план исправления сверяется с проверкой того же
+    // размера) — но при том же размере повторяется. Прежнее условие из «ИЛИ» индекс не сужало, и
+    // каждая страница читала связи с начала (аудит 28.12.2026); новое должно дать тот же проход.
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public void Paging_visits_every_edge_once_whatever_the_page_size(string provider)
+    {
+        using var f = new RelationIntegrityFixture(provider);
+        for (var i = 0; i < 130; i++)
+            f.InsertEdge(f.Relation, f.SourceRecord, 0, 950_000 + i, position: 7, bypassConstraints: true);
+        f.InsertEdge(f.Relation, f.LocalRecords[0], 0, f.LocalRecords[1], position: 7);
+        var total = f.EdgeIds().Count;
+
+        var reports = new[] { 50, 51, 77, 2000 }.Select(size => f.Scan(new(PageSize: size))).ToList();
+
+        Assert.All(reports, r => Assert.Equal(RelationIntegrityStatus.Completed, r.Status));
+        Assert.All(reports, r => Assert.Equal(total, r.ScannedEdges));
+        Assert.Single(reports.Select(r => string.Join(";", r.Issues.Select(i => i.Key).Order(StringComparer.Ordinal))).Distinct());
+        Assert.Equal(reports[2].Fingerprint, f.Scan(new(PageSize: 77)).Fingerprint);
+        Assert.Single(reports.Select(r => r.Counts.GetValueOrDefault(RelationIntegrityIssueKind.MissingTargetRecord)).Distinct());
+        Assert.True(reports[0].Counts.GetValueOrDefault(RelationIntegrityIssueKind.MissingTargetRecord) >= 130);
+    }
 }
 
 /// <summary>Тесты синхронно дожидаются worker API: scoped resolver создается и снимается на одном потоке.</summary>

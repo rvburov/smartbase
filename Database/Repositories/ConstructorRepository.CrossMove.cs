@@ -67,9 +67,7 @@ public partial class ConstructorRepository
         }
         catch (Exception ex) when (ex is not PendingLostException)
         {
-            try { target.DeleteCollectionData(newColId, log: false, enforceRestrict: false); }
-            catch { /* маркер остался — доудалит уборка */ }
-            DropPending(targetCtx, pending);
+            DiscardFailedCopy(targetCtx, pending, () => target.DeleteCollectionData(newColId, log: false, enforceRestrict: false));
             throw;
         }
 
@@ -143,9 +141,7 @@ public partial class ConstructorRepository
         catch (Exception ex) when (ex is not PendingLostException)
         {
             // Сбой на фазе копии: убираем частичную ветку из приемника (не вышло — доудалит уборка).
-            try { target.DeleteGroupData(newRootId, log: false, enforceRestrict: false); }
-            catch { /* маркер остался — доудалит уборка при следующем монтировании */ }
-            DropPending(targetCtx, pending);
+            DiscardFailedCopy(targetCtx, pending, () => target.DeleteGroupData(newRootId, log: false, enforceRestrict: false));
             throw;
         }
 
@@ -423,9 +419,8 @@ public partial class ConstructorRepository
         {
             // Сбой заливки: убираем частичную копию сразу (не вышло — доудалит уборка по маркеру).
             // Маркер забрала уборка соседа — копию удаляет она.
-            try { target.DeleteCollectionData(newColId, log: false, enforceRestrict: false); }
-            catch { /* доудалит уборка при следующем монтировании */ }
-            if (ownPending) DropPending(tgtCtx, pending);
+            DiscardFailedCopy(tgtCtx, pending, () => target.DeleteCollectionData(newColId, log: false, enforceRestrict: false),
+                              dropMarker: ownPending);
             throw;
         }
 

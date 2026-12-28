@@ -782,7 +782,10 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         var estimate = idList is null && _exactCount is null && snapshot.CountIsEstimate;
         var rows = new VirtualRowList(_repo!, _collectionId, snapshot.Fields,
                                       excludeHidden: _hiddenRecords, relLinks: _relLinks,
-                                      knownCount: known, source: source, countIsEstimate: estimate);
+                                      knownCount: known, source: source, countIsEstimate: estimate)
+        {
+            FirstFilled = SmartBase.Views.OpeningTimer.TakeTable(),
+        };
         if (_rows is not null)
         {
             _rows.StopLoading();

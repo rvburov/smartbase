@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Notifications;
 using Avalonia.Controls.Primitives;
@@ -29,6 +30,8 @@ namespace SmartBase.Controls.Widgets;
 public static class AppNotifications
 {
     private static WindowNotificationManager? _manager;
+    private static Control? _host;
+    private static Thickness _windowInset;
     private static readonly List<(NoticeBanner.BannerKind Kind, string Text)> _pending = [];
 
     /// <summary>Сколько карточка висит; MaxVisible — сколько их видно разом (старшие уходят).</summary>
@@ -59,12 +62,26 @@ public static class AppNotifications
         // менеджер, как и попапы, живет в обертке с живым трансформом зума: карточки
         // масштабируются вместе с остальным интерфейсом.
         var host = Behaviors.WindowZoom.WrapPopupContent(manager);
+        host.Margin = _windowInset;
         adorner.Children.Add(host);
         AdornerLayer.SetAdornedElement(host, adorner);
         _manager = manager;
+        _host = host;
 
         foreach (var (kind, text) in _pending) Show(kind, text);
         _pending.Clear();
+    }
+
+    /// <summary>Место, которое карточки оставляют сверху и справа: полоса заголовка и рамка
+    /// развернутого окна Windows. Слой оверлея покрывает все окно, а полоса и кнопки окна лежат
+    /// в его верхних 40 пикселях. С отступом только 8 карточка закрывала поиск, тему и кнопки
+    /// окна, а у развернутого окна уходила за край экрана. Отступ стоит на обертке вне зума:
+    /// полоса тоже вне зума, и пересчитывать его при смене масштаба не нужно. Зазор 8 у самого
+    /// менеджера (стиль) остается.</summary>
+    public static void SetWindowInset(Thickness inset)
+    {
+        _windowInset = inset;
+        if (_host is not null) _host.Margin = inset;
     }
 
     /// <summary>Красная карточка: ошибка, несохраненное изменение, отказ.</summary>

@@ -137,6 +137,24 @@ public partial class ConstructorRepository
         catch { /* маркер остался — уберет монтирование */ }
     }
 
+    /// <summary>Сбой операции: убрать недописанную копию (<paramref name="delete"/>) и снять ее маркер.
+    /// Убрать не вышло — маркер остается в базе: копия скрыта из списков (<see cref="Vanishing"/>), а
+    /// операция уходит из идущих у этого процесса, и ближайшее подключение базы доудаляет копию
+    /// (<see cref="IsAbandoned"/>). Прежде маркер снимался и после неудачного удаления — недописанная
+    /// копия оставалась в базе навсегда под видом настоящей. <paramref name="dropMarker"/> = false —
+    /// маркер общий на ветку, его снимает вызывающий. Никогда не бросает.</summary>
+    internal static void DiscardFailedCopy(AppDbContext ctx, PendingCopy? p, Action delete, bool dropMarker = true)
+    {
+        try { delete(); }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "Недописанную копию в {Db:l} убрать не удалось — ее доудалит подключение базы", ctx.DisplayPath);
+            if (p is not null) ActivePending.TryRemove(p.Key, out _);
+            return;
+        }
+        if (dropMarker) DropPending(ctx, p);
+    }
+
     /// <summary>Операция потеряла маркер: его забрала уборка другого подключения (сочла брошенной).</summary>
     internal sealed class PendingLostException()
         : InvalidOperationException("Копию сочли брошенной и убрали, пока она заполнялась: операция прервана, исходные данные не тронуты.");

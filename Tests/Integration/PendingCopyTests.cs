@@ -91,11 +91,13 @@ public sealed class PendingCopyTests
 
             using (var m = DatabaseManager.Open(1, "pending", path))
             {
-                var ids = m.Constructor.GetAllCollections().Select(c => c.Id).ToList();
-                Assert.Contains(copyId, ids);
-                Assert.DoesNotContain(deadCopyId, ids);
+                // Идущая копия цела, но в списках ее нет, пока маркер не снят.
+                Assert.Equal("1", Scalar(path, $"SELECT COUNT(*) FROM db_collections WHERE Id = {copyId}"));
+                Assert.Equal("0", Scalar(path, $"SELECT COUNT(*) FROM db_collections WHERE Id = {deadCopyId}"));
+                Assert.DoesNotContain(m.Constructor.GetAllCollections(), c => c.Id == copyId);
                 Assert.Equal(3, m.Constructor.CountRecords(copyId));
                 FinishPending(m.Context, running);
+                Assert.Contains(m.Constructor.GetAllCollections(), c => c.Id == copyId);
             }
             Assert.Equal("0", Scalar(path, $"SELECT COUNT(*) FROM db_meta WHERE Key LIKE '{PendingPrefix}%'"));
         }
@@ -145,6 +147,78 @@ public sealed class PendingCopyTests
         finally { TempDatabase.Cleanup(path); }
     }
 
+    /// <summary>Копия, которая еще заполняется (дубль, перенос в эту базу), не видна ни в списках, ни в
+    /// поиске по данным: ее нельзя открыть пустой и дописать в нее то, что сбой дубля удалил бы вместе
+    /// с ней. Снят маркер — копия на месте. Ветка группы скрыта целиком.</summary>
+    [Fact]
+    public void Copy_in_progress_is_hidden_from_lists_and_search_until_its_marker_is_dropped()
+    {
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        var group = repo.AddGroup(new SmartBase.Core.Models.DbGroup { Name = "Ветка (копия)" }).Id!.Value;
+        var inGroup = SampleData.AddCollection(repo, "В ветке", groupId: group).Id!.Value;
+        var copy = SampleData.AddCollection(repo, "Коллекция (копия)").Id!.Value;
+        var keep = SampleData.AddCollection(repo, "Своя").Id!.Value;
+        SampleData.AddRecords(repo, copy, count: 3);
+        List<int> Listed() => repo.GetAllCollections().Select(c => c.Id!.Value).ToList();
+        List<int> Searched() => repo.ReadSearchSourceIsolated(1, "test", CancellationToken.None)
+            .Collections.Select(c => c.Id).ToList();
+
+        var copying = BeginPending(db.Context, PendingKind.DuplicateCollection, copy);
+        Assert.DoesNotContain(copy, Listed());
+        Assert.DoesNotContain(repo.GetCollectionsByGroup(null), c => c.Id == copy);
+        Assert.DoesNotContain(copy, Searched());
+        Assert.Contains(keep, Listed());
+        DropPending(db.Context, copying);
+        Assert.Contains(copy, Listed());
+        Assert.Contains(copy, Searched());
+
+        var branch = BeginPending(db.Context, PendingKind.DuplicateGroup, group);
+        Assert.DoesNotContain(repo.GetAllGroups(), g => g.Id == group);
+        Assert.DoesNotContain(inGroup, Listed());
+        Assert.DoesNotContain(inGroup, Searched());
+        Assert.DoesNotContain(repo.GetCollectionsByGroup(group), c => c.Id == inGroup);
+        FinishPending(db.Context, branch);
+        Assert.Contains(repo.GetAllGroups(), g => g.Id == group);
+        Assert.Contains(inGroup, Listed());
+    }
+
+    /// <summary>Сбой дубля, и убрать недописанную копию тоже не вышло: маркер остается, копия скрыта,
+    /// операция больше не числится идущей — ближайшее подключение базы удаляет копию. Прежде маркер
+    /// снимался и после неудачной уборки, и половина копии оставалась в базе под видом настоящей.</summary>
+    [Fact]
+    public void Failed_cleanup_keeps_the_marker_and_the_next_mount_removes_the_copy()
+    {
+        var path = TempDatabase.NewTempPath();
+        try
+        {
+            int copyId, keepId;
+            using (var m = DatabaseManager.Open(1, "pending", path))
+            {
+                copyId = SampleData.AddCollection(m.Constructor, "Коллекция (копия)").Id!.Value;
+                keepId = SampleData.AddCollection(m.Constructor, "Своя").Id!.Value;
+                SampleData.AddRecords(m.Constructor, copyId, count: 4);
+                var p = BeginPending(m.Context, PendingKind.DuplicateCollection, copyId);
+                DiscardFailedCopy(m.Context, p, () => throw new IOException("диск отвалился"));
+                Assert.Equal("1", Scalar(path, $"SELECT COUNT(*) FROM db_meta WHERE Key = '{p.Key}'"));
+                Assert.DoesNotContain(m.Constructor.GetAllCollections(), c => c.Id == copyId);
+
+                // Уборка удалась — маркер снят вместе с копией.
+                var other = SampleData.AddCollection(m.Constructor, "Вторая (копия)").Id!.Value;
+                var q = BeginPending(m.Context, PendingKind.DuplicateCollection, other);
+                DiscardFailedCopy(m.Context, q, () => m.Constructor.DeleteCollection(other));
+                Assert.Equal("0", Scalar(path, $"SELECT COUNT(*) FROM db_meta WHERE Key = '{q.Key}'"));
+            }
+            AppDbContext.ResetPool(path);
+
+            using (var m = DatabaseManager.Open(1, "pending", path))
+                Assert.Equal([keepId], m.Constructor.GetAllCollections().Select(c => c.Id!.Value).ToArray());
+            Assert.Equal("0", Scalar(path, $"SELECT COUNT(*) FROM db_collections WHERE Id = {copyId}"));
+            Assert.Equal("0", Scalar(path, $"SELECT COUNT(*) FROM db_meta WHERE Key LIKE '{PendingPrefix}%'"));
+        }
+        finally { TempDatabase.Cleanup(path); }
+    }
+
     /// <summary>Маркеры прежних сборок (один на базу, без владельца) убираются, как раньше.</summary>
     [Fact]
     public void Legacy_markers_are_still_swept()
@@ -186,8 +260,9 @@ public sealed class PendingCopyTests
                 made = arrange(m);
             AppDbContext.ResetPool(path);
 
+            // Уцелевшую копию под маркером в списках не видно (Vanishing) — смотрим саму таблицу.
             using (var m = DatabaseManager.Open(1, "pending", path))
-                survived = m.Constructor.GetAllCollections().Any(c => c.Id == made.CopyId);
+                survived = Scalar(path, $"SELECT COUNT(*) FROM db_collections WHERE Id = {made.CopyId}") == "1";
             markers = Column(path, $"SELECT Key FROM db_meta WHERE Key LIKE '{PendingPrefix}%'");
             return made;
         }

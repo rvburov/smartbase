@@ -2424,6 +2424,11 @@ public partial class SidebarTree : UserControl
         private int _lastPct = -1;
         private ProgressDialog? _dlg;   // только UI-поток
 
+        // Работа в общем меню фоновых работ (значок над профилем) — у PostgreSQL и общих баз, где окна
+        // прогресса нет: прежде о долгом дубле там было только сообщение в начале, и ни хода, ни
+        // исхода человек не видел.
+        private (string Id, string Title, string Icon)? _job;
+
         public void Report(double fraction, string phase)
         {
             var pct = (int)(Math.Clamp(fraction, 0, 1) * 100);
@@ -2432,14 +2437,47 @@ public partial class SidebarTree : UserControl
                 if (pct == _lastPct && phase == _last.Phase) return;   // фаза могла смениться при том же %
                 _lastPct = pct;
                 _last    = (pct / 100.0, phase);
+                PublishJob();
             }
             Dispatcher.UIThread.Post(() => _dlg?.SetProgress(pct / 100.0, phase));
         }
 
         public void Info(string text)
         {
-            lock (_lock) _info = text;
+            lock (_lock)
+            {
+                _info = text;
+                PublishJob();
+            }
             Dispatcher.UIThread.Post(() => _dlg?.SetInfo(text));
+        }
+
+        /// <summary>Показывать ход в меню фоновых работ до <see cref="EndJob"/>.</summary>
+        public void Track(string title, string icon)
+        {
+            lock (_lock)
+            {
+                _job = ($"sidebar:{Guid.NewGuid():N}", title, icon);
+                PublishJob();
+            }
+        }
+
+        /// <summary>Убрать работу из меню; сбой остается в нем красной строкой, пока ее не уберут.</summary>
+        public void EndJob(bool failed)
+        {
+            (string Id, string Title, string Icon)? job;
+            lock (_lock) { job = _job; _job = null; }
+            if (job is not { } j) return;
+            if (failed) SmartBase.Core.BackgroundJobs.Fail(j.Id, j.Title, "Не выполнено — причина в сообщении программы.", j.Icon);
+            else SmartBase.Core.BackgroundJobs.Finish(j.Id);
+        }
+
+        // Под _lock. Реестр сам уводит обновление в UI-поток.
+        private void PublishJob()
+        {
+            if (_job is not { } j) return;
+            var detail = string.IsNullOrEmpty(_info) ? _last.Phase : $"{_last.Phase} · {_info}";
+            SmartBase.Core.BackgroundJobs.Report(j.Id, j.Title, detail, done: Math.Max(0, _lastPct), total: 100, icon: j.Icon);
         }
 
         // Фаза и сводка — ДО показа: окно с SizeToContent не меняет высоту с первым процентом
@@ -2486,7 +2524,7 @@ public partial class SidebarTree : UserControl
     // перенос второй не удался).
     private async Task RunNodeWork(string title, NodeWorkProgress progress,
         IEnumerable<ConstructorRepository> sources, Func<Task> work,
-        BackgroundPart? then = null, bool alongsideBackground = false)
+        BackgroundPart? then = null, bool alongsideBackground = false, string jobIcon = "IconCopy")
     {
         var repos = sources.Distinct().ToArray();
         if (repos.Any(ActiveNodeWork.Contains) || !alongsideBackground && repos.Any(BackgroundNodeWork.ContainsKey))
@@ -2495,7 +2533,7 @@ public partial class SidebarTree : UserControl
         try
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
-            try { await ShowWhileRunning(title, progress, repos, work, then?.FrontIsFinal ?? true); }
+            try { await ShowWhileRunning(title, progress, repos, work, then?.FrontIsFinal ?? true, jobIcon); }
             catch (Exception ex) when (then is not null) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
             if (then is not null)
             {
@@ -2512,7 +2550,7 @@ public partial class SidebarTree : UserControl
     // final — основная часть и есть вся операция для человека: о ее конце можно сказать
     // «завершено». У удаления основная часть — только отметка, конец сообщает фоновая часть.
     private async Task ShowWhileRunning(string title, NodeWorkProgress progress,
-        ConstructorRepository[] repos, Func<Task> work, bool final)
+        ConstructorRepository[] repos, Func<Task> work, bool final, string jobIcon)
     {
         var owner = OwnerWindow;
         var bg = work();
@@ -2524,7 +2562,14 @@ public partial class SidebarTree : UserControl
         if (repos.Any(r => r.IsPostgres || r.UsesSharedCellQueue))
         {
             DbErrors.Notify?.Invoke($"{title} продолжается в фоне. Можно работать с другими базами.");
-            await bg;
+            progress.Track(title, jobIcon);
+            try { await bg; }
+            catch
+            {
+                progress.EndJob(failed: true);
+                throw;
+            }
+            progress.EndJob(failed: false);
             if (final && OwnerWindow == owner) DbErrors.Notify?.Invoke($"{title} завершено.");
             return;
         }
@@ -2540,7 +2585,8 @@ public partial class SidebarTree : UserControl
     /// частью (<see cref="ShowWhileRunning"/>).</summary>
     private sealed record BackgroundPart(Func<Task> Work, string Running, string Done,
                                          IReadOnlyCollection<ConstructorRepository>? Holds = null,
-                                         bool FrontIsFinal = true);
+                                         bool FrontIsFinal = true,
+                                         string JobTitle = "Удаление в фоне", string JobIcon = "IconTrash");
 
     // Удалить все отмеченное по очереди. Сбой одной цели не останавливает остальные: иначе они
     // остались бы скрытыми до перезапуска (их маркеры числятся идущими у этого процесса). Первая
@@ -2562,13 +2608,19 @@ public partial class SidebarTree : UserControl
 
     private async Task RunInBackground(ConstructorRepository[] repos, BackgroundPart part)
     {
+        // Долгая фоновая часть видна и в меню фоновых работ (объем заранее неизвестен — без полосы).
+        string? job = null;
         try
         {
             var bg = part.Work();
             if (await Task.WhenAny(bg, Task.Delay(BackgroundNoticeDelay)) != bg)
             {
                 DbErrors.Notify?.Invoke(part.Running);
+                job = $"sidebar-bg:{Guid.NewGuid():N}";
+                SmartBase.Core.BackgroundJobs.Report(job, part.JobTitle, part.Running, icon: part.JobIcon);
                 await bg;
+                SmartBase.Core.BackgroundJobs.Finish(job);
+                job = null;
                 DbErrors.Notify?.Invoke(part.Done);
             }
             else await bg;
@@ -2577,6 +2629,8 @@ public partial class SidebarTree : UserControl
         {
             // Удаление прервано: цели остаются скрытыми, остаток доудалит уборка при следующем
             // подключении базы (DeleteIncompleteException — свой текст в DbErrors).
+            if (job is not null)
+                SmartBase.Core.BackgroundJobs.Fail(job, part.JobTitle, "Прервано — остаток удалится при следующем подключении базы.", part.JobIcon);
             ReportStructure(repos.FirstOrDefault(), ex);
         }
         finally
@@ -2759,7 +2813,8 @@ public partial class SidebarTree : UserControl
                     Log.Information("Перенос между базами: исходник удален в фоне, записей {Records:N0}, с начала переноса {Ms:N0} мс",
                                     total, watch.Elapsed.TotalMilliseconds);
             }, "Удаление из исходной базы продолжается в фоне.", "Удаление из исходной базы завершено.",
-               crossDb.Select(t => t.SrcRepo).ToHashSet()));
+               crossDb.Select(t => t.SrcRepo).ToHashSet(), JobTitle: "Удаление из исходной базы"),
+               jobIcon: "IconMoveHorizontal");
         }
         catch (Exception ex)
         {
@@ -2990,7 +3045,7 @@ public partial class SidebarTree : UserControl
                         Log.Information("Удаление в фоне: целей {Targets}, записей {Records:N0} за {Ms:N0} мс",
                                         marks.Count, total, watch.Elapsed.TotalMilliseconds);
                 }, "Удаление продолжается в фоне.", "Удаление завершено.", FrontIsFinal: false),
-                alongsideBackground: true);
+                alongsideBackground: true, jobIcon: "IconTrash");
             }
             catch (Exception ex)
             {

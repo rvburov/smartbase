@@ -49,6 +49,37 @@ internal sealed class OpeningTimer
         }, DispatcherPriority.Loaded);
     }
 
+    // Таблица: от выбора коллекции до первой заполненной данными страницы. Сюда входят снимок
+    // открытия (пока его нет, на месте таблицы пусто) и первая страница — то, что человек видит
+    // как задержку. Отдельные замеры «чтение коллекции» и «страница таблицы» этой суммы не дают
+    // (аудит 28.12.2026: белый экран при переключении на 645 тыс. записей нечем было измерить).
+    private static Diag.Scope? _table;
+
+    public static void StartTable(string context)
+    {
+        _table?.Discard();
+        _table = Diag.Measure("первые данные таблицы", Diag.UiOpen, context);
+    }
+
+    public static void CancelTable()
+    {
+        _table?.Discard();
+        _table = null;
+    }
+
+    /// <summary>Замер текущего открытия для нового списка строк таблицы; null — открытия нет
+    /// (тот же список после фильтра, сортировки). Действие — на первую заполненную страницу.</summary>
+    public static Action? TakeTable()
+    {
+        if (_table is not { } scope) return null;
+        _table = null;
+        return () =>
+        {
+            scope.Dispose();
+            Views["Таблица"] = scope.Elapsed;
+        };
+    }
+
     public static string Summary()
     {
         static string Line(string title, Dictionary<string, TimeSpan> times) =>

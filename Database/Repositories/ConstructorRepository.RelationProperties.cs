@@ -59,13 +59,25 @@ public partial class ConstructorRepository
         Demand(PermAction.ViewCollection, collectionId);
         if (ids is { Count: 0 }) return [];
         if (fieldKey.Contains(RelationConfig.KeySeparator)) return ReadCompositePropertyValues(collectionId, fieldKey, ids);
-        var query = db.DbRecords.AsNoTracking().Where(r => r.CollectionId == collectionId);
-        if (ids is not null) query = query.Where(r => ids.Contains(r.Id));
-        var ordered = query.OrderBy(r => r.Position).ThenBy(r => r.Id);
+        // Записи по списку id ищутся по первичному ключу, а коллекция и порядок сверяются в памяти.
+        // Условие на CollectionId в том же запросе SQLite ведет по индексу (CollectionId, Position):
+        // без статистики равенство по индексу кажется ему узким, и он проходит ВСЕ записи
+        // коллекции ради нескольких десятков id. На 10 млн записей подпись связи стоила 1,5–3,5 с
+        // на каждой странице таблицы (стенд wide10m, 28.12.2026). Порядок тот же: Position, Id.
+        var ordered = db.DbRecords.AsNoTracking().Where(r => r.CollectionId == collectionId)
+            .OrderBy(r => r.Position).ThenBy(r => r.Id);
         // Название — частый ключ автосвязи. Не загружаем прочие колонки записи.
         if (fieldKey == RelationConfig.TitleField)
-            return ordered.Select(r => new RelationPropertyValue(r.Id, r.Title, r.Title, r.Title, "text", null)).ToList();
-        var records = ordered.ToList();
+            return ids is null
+                ? ordered.Select(r => new RelationPropertyValue(r.Id, r.Title, r.Title, r.Title, "text", null)).ToList()
+                : db.DbRecords.AsNoTracking().Where(r => ids.Contains(r.Id))
+                    .Select(r => new { r.Id, r.CollectionId, r.Position, r.Title }).ToList()
+                    .Where(r => r.CollectionId == collectionId).OrderBy(r => r.Position).ThenBy(r => r.Id)
+                    .Select(r => new RelationPropertyValue(r.Id, r.Title, r.Title, r.Title, "text", null)).ToList();
+        var records = ids is null
+            ? ordered.ToList()
+            : db.DbRecords.AsNoTracking().Where(r => ids.Contains(r.Id)).ToList()
+                .Where(r => r.CollectionId == collectionId).OrderBy(r => r.Position).ThenBy(r => r.Id).ToList();
         if (records.Count == 0) return [];
         var field = int.TryParse(fieldKey, out var fid)
             ? db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fid && f.CollectionId == collectionId)

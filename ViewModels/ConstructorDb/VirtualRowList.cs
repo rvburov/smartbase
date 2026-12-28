@@ -450,6 +450,9 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     /// <summary>Сколько страниц заполнено данными за время жизни списка (для стендов).</summary>
     public int PagesFilled { get; private set; }
 
+    /// <summary>Один раз — когда первая страница заполнена данными (замер открытия таблицы).</summary>
+    public Action? FirstFilled { get; set; }
+
     /// <summary>Сколько раз список менял длину и слал Reset (для стендов).</summary>
     public int Resets { get; private set; }
 
@@ -601,6 +604,11 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         RememberCursor(page, data.Page);
         TopUp(page);   // окно колонок могло сдвинуться, пока страница ехала
         GridTimings.Stop(t0, "заполнение страницы (UI)", $"страница {page}, строк {records.Count}");
+        if (FirstFilled is { } first)
+        {
+            FirstFilled = null;
+            first();
+        }
     }
 
     // Дочитать поля окна, которых у загруженной страницы нет (прокрутка вбок после загрузки).

@@ -126,12 +126,16 @@ public partial class ConstructorRepository
         DropPending(ctx, mark.Pending);
     }
 
-    // Что скрыто от списков: цели маркеров удаления (moved.*: удаление в фоне и исходник переноса).
-    // Маркеров обычно нет, и запрос по ключу db_meta стоит долю миллисекунды.
+    // Что скрыто от списков: цели всех маркеров — то, что удаляется (moved.*: удаление в фоне и
+    // исходник переноса), и копии, которые еще заполняются (дубль, перенос в эту базу). Недописанную
+    // копию прежде было видно: ее открывали пустой, могли в нее записать, а сбой дубля удалял ее
+    // вместе с этими правками. Копия появляется, когда операция снимает маркер (последняя транзакция
+    // копии), брошенную убирает уборка при подключении базы. Маркеров обычно нет, и запрос по ключу
+    // db_meta стоит долю миллисекунды.
     private (HashSet<int> Collections, HashSet<int> Groups)? Vanishing()
     {
         var values = db.DbMeta.AsNoTracking()
-            .Where(m => m.Key.StartsWith(PendingPrefix + "moved."))
+            .Where(m => m.Key.StartsWith(PendingPrefix))
             .Select(m => m.Value).ToList();
         if (values.Count == 0) return null;
         var collections = new HashSet<int>();
@@ -142,8 +146,9 @@ public partial class ConstructorRepository
             try { v = System.Text.Json.JsonSerializer.Deserialize<PendingValue>(value, PendingJson); }
             catch (System.Text.Json.JsonException) { continue; }
             if (v is null) continue;
-            if (v.Kind is PendingKind.MovedGroup) groups.Add(v.Target);
-            else if (v.Kind is PendingKind.MovedCollection) collections.Add(v.Target);
+            if (v.Kind is PendingKind.MovedGroup or PendingKind.DuplicateGroup or PendingKind.MoveGroup) groups.Add(v.Target);
+            else if (v.Kind is PendingKind.MovedCollection or PendingKind.DuplicateCollection or PendingKind.MoveCollection)
+                collections.Add(v.Target);
         }
         return (collections, groups);
     }

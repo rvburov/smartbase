@@ -588,6 +588,9 @@ public class AppDbContext : DbContext
     /// </summary>
     public void ApplyPerformancePragmas() => SetVolumeProfile(bulk: false);
 
+    /// <summary>Предел ожидания одной команды массовой операции на PostgreSQL (см. SetVolumeProfile).</summary>
+    internal static readonly TimeSpan PgBulkCommandTimeout = TimeSpan.FromMinutes(30);
+
     /// <summary>
     /// Профиль прагм для МАССОВЫХ операций (дубль/перенос/удаление/импорт миллионов строк) на
     /// изолированном фоновом подключении: кеш до ~512 МБ и mmap до 2 ГБ. Глобальные индексы
@@ -618,8 +621,16 @@ public class AppDbContext : DbContext
     private void SetVolumeProfile(bool bulk)
     {
         // PostgreSQL: PRAGMA не существует, тюнинг (shared_buffers, work_mem) — забота сервера;
-        // FK enforcement и MVCC включены всегда. Один guard нейтрализует все вызовы из репозиториев.
-        if (IsPostgres) return;
+        // FK enforcement и MVCC включены всегда. Массовому профилю — свой предел ожидания команды:
+        // обычные 60 с (PgConnectionInfo) рассчитаны на чтения и правки интерфейса, а команды дубля,
+        // переноса и удаления в фоне на коллекции в 10 млн записей идут минутами — дубль падал по
+        // таймауту (журнал пользователя 28.12.2026). Такие операции идут в фоне со своим прогрессом.
+        if (IsPostgres)
+        {
+            if (bulk) Database.SetCommandTimeout(PgBulkCommandTimeout);
+            else Database.SetCommandTimeout((int?)null);   // предел из строки подключения
+            return;
+        }
 
         _bulkProfile = bulk;
         var conn = Database.GetDbConnection();

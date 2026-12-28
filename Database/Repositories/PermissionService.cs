@@ -152,8 +152,10 @@ public sealed partial class PermissionService(AppDbContext db)
         }
         else
         {
+            var onlySeen = true;
             if (me.DisplayName != CurrentUser.DisplayName)
             {
+                onlySeen = false;
                 // Имя сменилось между сессиями — сигналим соседям (открытые панели
                 // администратора и опции полей «пользователь» обновятся без перезахода).
                 LogUser("user.rename", CurrentUser.DisplayName,
@@ -163,6 +165,7 @@ public sealed partial class PermissionService(AppDbContext db)
             if (!hasAdmin && !me.IsAdmin)
             {
                 // База осталась без админа (например, строку удалили вручную) — клеймим.
+                onlySeen = false;
                 me.IsAdmin       = true;
                 me.IsApproved    = true;
                 me.AccessDecided = true;
@@ -172,7 +175,19 @@ public sealed partial class PermissionService(AppDbContext db)
             // но НЕ идет в журнал — иначе каждое открытие базы будило бы поллеры соседей
             // строкой без содержания.
             me.LastSeenAt = now;
-            _db.SaveChanges();
+            try { _db.SaveChanges(); }
+            catch (Exception ex) when (onlySeen && DbHealthMonitor.IsBusyError(ex))
+            {
+                // Одна отметка активности не стоит подключения базы: общий файл, занятый чужой
+                // записью дольше ожидания, ронял монтирование целиком (журнал 18.12.2026, SQLite
+                // Error 5). Отметка справочная — следующее подключение запишет ее. Несохраненное
+                // значение снимаем, иначе оно уехало бы с чужим ближайшим SaveChanges.
+                var entry = _db.Entry(me);
+                entry.Property(u => u.LastSeenAt).CurrentValue = entry.Property(u => u.LastSeenAt).OriginalValue;
+                entry.State = EntityState.Unchanged;
+                Log.Information("База {Db:l} занята — отметка входа пользователя не обновлена ({Error:l})",
+                                _db.DisplayPath, ex.GetType().Name);
+            }
         }
 
         Reload(notify: false);

@@ -42,7 +42,7 @@ public partial class ConstructorRepository
                         return null;
                 }
                 catch (Exception ex) when (ex is DbException or IOException) { /* штатный отчет о недоступности */ }
-                return repo.ScanRelationIntegrityCore(new(), null, ct);
+                return repo.ScanRelationIntegrityCore(new(Gentle: true), null, ct);
             }), ct);
         };
     }
@@ -185,16 +185,24 @@ public partial class ConstructorRepository
                 _fields++;
                 CheckField(field);
             }
-            int lastField = -1, lastRecord = -1, lastPosition = int.MinValue, lastId = -1;
+            // Проверка одного свойства начинается с его первой связи, а не с начала таблицы.
+            int lastField = options.FieldId ?? int.MinValue, lastRecord = int.MinValue, lastPosition = int.MinValue, lastId = int.MinValue;
+            var pageClock = new System.Diagnostics.Stopwatch();
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                var edges = owner.AutoContext.DbRecordLinks.AsNoTracking();
+                pageClock.Restart();
+                // Следующая страница — сравнением строк по ключу индекса (FieldId, FromRecordId,
+                // Position; Id у SQLite в индексе неявно): база идет по индексу с нужного места. Прежнее
+                // условие из четырех «ИЛИ» индекс не сужало, и каждая страница проходила связи с начала —
+                // работа росла с квадратом числа связей: на 10 млн связей стартовая проверка не кончалась
+                // часами и держала диск и процессор (аудит 28.12.2026). Сравнение строк LINQ не выражает —
+                // одно это условие сырым SQL, остальное запросом EF поверх него.
+                var edges = owner.AutoContext.DbRecordLinks.FromSqlInterpolated(
+                    $"SELECT * FROM db_record_links WHERE (FieldId, FromRecordId, Position, Id) > ({lastField}, {lastRecord}, {lastPosition}, {lastId})")
+                    .AsNoTracking();
                 if (options.FieldId is int fieldId) edges = edges.Where(e => e.FieldId == fieldId);
-                var page = edges.Where(e => e.FieldId > lastField
-                    || e.FieldId == lastField && e.FromRecordId > lastRecord
-                    || e.FieldId == lastField && e.FromRecordId == lastRecord && e.Position > lastPosition
-                    || e.FieldId == lastField && e.FromRecordId == lastRecord && e.Position == lastPosition && e.Id > lastId)
+                var page = edges
                     .OrderBy(e => e.FieldId).ThenBy(e => e.FromRecordId).ThenBy(e => e.Position).ThenBy(e => e.Id)
                     .Take(options.PageSize).ToList();
                 if (page.Count == 0) break;
@@ -218,6 +226,10 @@ public partial class ConstructorRepository
                 (lastField, lastRecord, lastPosition, lastId) = (last.FieldId, last.FromRecordId, last.Position, last.Id);
                 progress?.Report(new(_edges, _fields, _confirmed + _unverified));
                 if (page.Count < options.PageSize) break;
+                // Бережный темп: процессор и диск заняты не больше половины времени, проверка идет
+                // примерно вдвое дольше. Отмена прерывает и паузу.
+                if (options.Gentle && ct.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(Math.Min(pageClock.Elapsed.TotalMilliseconds, 250))))
+                    ct.ThrowIfCancellationRequested();
             }
             EndCell();
             progress?.Report(new(_edges, _fields, _confirmed + _unverified));
