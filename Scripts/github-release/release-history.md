@@ -19,7 +19,7 @@
 
 ## [Не выпущено]
 
-## [3.0.2]
+## [3.0.2] — 2026-12-28
 
 ### Изменено
 - **Перед обновлением.** При первом запуске новой версии база PostgreSQL меняет схему:
@@ -387,7 +387,8 @@
 - Работа с несколькими базами одновременно, SQLite и PostgreSQL, пользователи и права.
 - Импорт и экспорт, автообновление из сетевой папки, нативные уведомления, автозапуск.
 
-[Не выпущено]: https://github.com/rvburov/SmartBase/compare/v3.0.1...HEAD
+[Не выпущено]: https://github.com/rvburov/SmartBase/compare/v3.0.2...HEAD
+[3.0.2]: https://github.com/rvburov/SmartBase/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/rvburov/SmartBase/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/rvburov/SmartBase/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/rvburov/SmartBase/compare/v1.3.2...v2.0.1
