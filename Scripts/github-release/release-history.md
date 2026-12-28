@@ -19,7 +19,7 @@
 
 ## [Не выпущено]
 
-## [3.0.3]
+## [3.0.3] — 2026-12-28
 
 ### Изменено
 - Большие базы меньше нагружают компьютер и сервер. Проверено на коллекции в 10 млн записей
@@ -422,7 +422,8 @@
 - Работа с несколькими базами одновременно, SQLite и PostgreSQL, пользователи и права.
 - Импорт и экспорт, автообновление из сетевой папки, нативные уведомления, автозапуск.
 
-[Не выпущено]: https://github.com/rvburov/SmartBase/compare/v3.0.2...HEAD
+[Не выпущено]: https://github.com/rvburov/SmartBase/compare/v3.0.3...HEAD
+[3.0.3]: https://github.com/rvburov/SmartBase/compare/v3.0.2...v3.0.3
 [3.0.2]: https://github.com/rvburov/SmartBase/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/rvburov/SmartBase/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/rvburov/SmartBase/compare/v2.0.1...v3.0.0
