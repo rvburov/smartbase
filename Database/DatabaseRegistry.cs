@@ -203,6 +203,12 @@ public sealed class DatabaseRegistry : IDisposable, ISettingsDatabase
     public List<DatabaseRefEntity> GetAll() =>
         _db.Databases.OrderByDescending(d => d.IsDefault).ThenBy(d => d.Id).ToList();
 
+    // Один запрос к реестру. Для каждой базы существование настройки
+    // проверяется по ключу app_settings, без чтения остальных ее значений.
+    internal List<DatabaseRefEntity> WithSetting(string prefix, string suffix) =>
+        _db.Databases.Where(d => _db.Settings.Any(s => s.Key == prefix + d.Id.ToString() + suffix))
+            .OrderByDescending(d => d.IsDefault).ThenBy(d => d.Id).ToList();
+
     // К завершению монтирования запись почти всегда уже прочитана этим реестром.
     internal DatabaseRefEntity? Find(int id) => _db.Databases.Find(id);
 

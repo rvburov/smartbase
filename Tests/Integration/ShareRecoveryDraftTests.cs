@@ -131,7 +131,9 @@ public sealed class ShareRecoveryDraftTests : IDisposable
         {
             FileSystemQuirks.MoveFolder(Folder, Away);
             row[field.ToString()] = "первая";
+            var read = SharedCellEdits.BeforeRead(repo, collection);
             await Drain(repo);
+            Assert.True(read.IsCompletedSuccessfully);
             Assert.Equal("первая", Assert.Single(Pending()).Value);
             FileSystemQuirks.MoveFolder(Away, Folder);
 

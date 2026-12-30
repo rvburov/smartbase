@@ -42,7 +42,7 @@ public static partial class BackgroundJobsPanel
             BorderThickness = new Thickness(1),
             CornerRadius    = Res(owner, "RadiusBase", new CornerRadius(6)),
             ClipToBounds    = true,
-            Child           = _host,
+            Child           = new ScrollViewer { MaxHeight = 420, Content = _host },
         };
 
         _popup = new Popup

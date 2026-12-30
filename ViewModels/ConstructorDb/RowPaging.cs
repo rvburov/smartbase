@@ -13,8 +13,9 @@ internal static class RowPaging
     // Бюджет кеша — в ЯЧЕЙКАХ: строка несет значения только окна колонок, поэтому предел страниц
     // считается от ширины окна (а не от числа всех полей коллекции, как раньше). Узкие таблицы —
     // прежние 50 страниц; окно в 20 колонок на любой ширине коллекции — тоже 50; нижняя граница —
-    // из SyncRangeRows (синхронный путь выделения диапазона рассчитан на теплый кеш).
-    private const int CellBudget  = 400_000;
+    // из SyncRangeRows. После просмотра соседних колонок общий бюджет может
+    // дополнительно вытеснить старые страницы, тогда выделение дочитается в фоне.
+    internal const int CellBudget  = 400_000;
     private const int MaxPagesCap = 50;
     public  const int SyncRangeRows = 2_000;
     private const int MinPages    = SyncRangeRows / PageSize + 1;

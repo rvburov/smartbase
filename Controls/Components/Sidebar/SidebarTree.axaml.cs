@@ -8,6 +8,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.ComponentModel;
 using SmartBase.Controls.Dialogs;
+using SmartBase.Core;
 using SmartBase.Core.Exporters;
 using SmartBase.Core.Importers;
 using SmartBase.Core.Importers.TableSources;
@@ -1538,38 +1539,31 @@ public partial class SidebarTree : UserControl
         return dateItem;
     }
 
-    // Разовая фоновая заливка проекции включенного поля-даты (наследие старого поведения,
-    // когда выключение удаляло строки calendar_index): изолированное подключение, окно
-    // прогресса при >400 мс — как массовые операции; по завершении календарь обновляется.
-    private async Task FillDateFieldProjectionAsync(ConstructorRepository repo, int fieldId)
+    // Изменение уже подтверждено. Если окно закроется или ожидание отменят,
+    // метка в той же базе позволит достроить проекцию при подключении.
+    private async Task FillDateFieldProjectionAsync(ConstructorRepository repo, DbField field)
     {
-        var total = 0;
-        try { total = await repo.CountFieldValuesAsync(fieldId); } catch { }
-
-        ProgressDialog? dlg = null;
-        var lastPct = -1;
-        IProgress<int> p = new IntProgress(done =>
+        var database = _dbs.FirstOrDefault(d => ReferenceEquals(d.Repo, repo));
+        if (database is null || !Current(database.DbId, repo)) return;
+        var collection = database.Collections.FirstOrDefault(c => c.Id == field.CollectionId)?.Name;
+        var target = string.Join(" · ", new[] { database.Name, collection, field.Name }
+            .Where(name => !string.IsNullOrWhiteSpace(name)));
+        using var job = await HeavyWorkQueue.Shared.EnterAsync("Заполнение календаря", target);
+        if (job is null)
         {
-            if (dlg is null || total == 0) return;
-            var pct = (int)Math.Min(100, done * 100L / total);
-            if (pct == lastPct) return;
-            lastPct = pct;
-            Dispatcher.UIThread.Post(() => dlg.SetProgress(pct / 100.0, "Заполнение календаря…"));
-        });
-
-        var bg = repo.FillCalendarIndexForFieldAsync(fieldId, p);
-        Task? dlgClosed = null;
-        if (!repo.IsPostgres && !repo.UsesSharedCellQueue && await Task.WhenAny(bg, Task.Delay(400)) != bg && OwnerWindow is not null)
-        {
-            dlg = new ProgressDialog { Title = "Отображение свойств даты" };
-            dlg.SetInfo($"Количество значений: {total}");
-            dlg.SetProgress(0, "Заполнение календаря…");
-            dlgClosed = dlg.ShowDialog(OwnerWindow);
+            DbErrors.Notify?.Invoke("Календарь будет дополнен при следующем подключении базы.");
+            return;
         }
-        try { await bg; } catch { /* фон: недоступная БД не валит UI, состояние покажет refresh */ }
-        if (dlg is not null) { dlg.Done(); if (dlgClosed is not null) await dlgClosed; }
-
-        CalendarsChanged?.Invoke(this, EventArgs.Empty);
+        if (!Current(database.DbId, repo))
+        {
+            job.Complete("Отложено до повторного подключения");
+            return;
+        }
+        var progress = new HeavyWorkQueue.BatchProgress(job);
+        progress.SetPhase("Заполнение календаря");
+        await repo.RepairDateFieldAsync(field.Id!.Value, (done, total) => progress.Report((done, total)));
+        job.Complete();
+        if (Current(database.DbId, repo)) CalendarsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private Control BuildDateFieldsPanel(ConstructorRepository repo, List<DbField> dateFields)
@@ -1638,7 +1632,8 @@ public partial class SidebarTree : UserControl
                     ids.Where(id => r.SetDateFieldVisible(id, on)).ToArray());
                 foreach (var row in changes) row.Field.IsCalStart = on;
                 CalendarsChanged?.Invoke(this, EventArgs.Empty);
-                foreach (var id in fill) await FillDateFieldProjectionAsync(repo, id);
+                foreach (var id in fill)
+                    await FillDateFieldProjectionAsync(repo, changes.First(row => row.Field.Id == id).Field);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { ReportStructure(repo, ex); }
             finally
@@ -1931,7 +1926,7 @@ public partial class SidebarTree : UserControl
     }
 
     // Импорт/экспорт таблиц. Окно собирает заявку (ImportRequest или ExportRequest), здесь —
-    // общий retry-цикл: показываем окно, выполняем заявку с окном загрузки (проценты + отмена),
+    // показываем окно, передаем заявку в очередь (проценты и отмена в фоновых работах),
     // при ошибке открываем окно заново с теми же значениями и текстом ошибки, при отмене — выходим.
     private async Task OpenImportExport()
     {
@@ -1941,7 +1936,7 @@ public partial class SidebarTree : UserControl
         ExportDraft? exportPrefill = null;
         string?      error         = null;
 
-        while (true)
+        while (OwnerWindow is not null)
         {
             // Тултип кнопки не должен мерцать поверх модального окна (как в CreateItem).
             ToolTip.SetIsOpen(ImportExportBtn, false);
@@ -1975,6 +1970,32 @@ public partial class SidebarTree : UserControl
         }
     }
 
+    // Планировщики и писатели отчитываются в разных потоках. Публикуем только
+    // смену этапа или целого процента. Поздняя отметка не оживит готовую работу.
+    private sealed class TransferProgress(HeavyWorkQueue.Lease job, CancellationTokenSource cancellation)
+        : IProgress<(double F, string Phase, string Info)>
+    {
+        private readonly object _gate = new();
+        private (string Text, int Percent) _last = ("", -1);
+        public void Cancel()
+        {
+            try { cancellation.Cancel(); }
+            catch (ObjectDisposedException) { } // операция уже закончилась
+        }
+
+        public void Report((double F, string Phase, string Info) t)
+        {
+            var text = string.IsNullOrEmpty(t.Info) ? t.Phase : $"{t.Phase} · {t.Info}";
+            var percent = (int)Math.Clamp(t.F * 100, 0, 99);
+            lock (_gate)
+            {
+                if (percent < _last.Percent || (text, percent) == _last) return;
+                _last = (text, percent);
+                job.Report(text, percent, percent == 0 ? 0 : 100, Cancel);
+            }
+        }
+    }
+
     // Импорт таблиц в новые коллекции. Планировщик разворачивает заявку в юниты «одна
     // коллекция — один источник» (файл/лист/файлы папки), юниты выполняются по очереди в фоне
     // (проход-анализ 0–30 % юнита, потоковая запись 30–100 %). Ошибка → (черновик, текст) для
@@ -1985,35 +2006,29 @@ public partial class SidebarTree : UserControl
         var repo = RepoFor(req.DbId);
         if (repo is null) return (null, null);
 
-        // OwnerWindow — вычисляемое свойство (VisualRoot as Window), каждое обращение читает
-        // визуальное дерево заново. Берем значение один раз: и владелец гарантированно тот же,
-        // и ShowDialog ниже не получит null, если панель успели отцепить от окна.
-        var owner = OwnerWindow;
-        if (owner is null) return (null, null);
-
-        // Окно загрузки: показываем модально. Задачу ShowDialog запоминаем и дожидаемся
-        // ее завершения после закрытия — иначе повторный показ окна импорта (при ошибке)
-        // стартует поверх еще не закрытого модального окна и падает.
-        var progress = new ProgressDialog();
+        var selected = _open;
+        var dbName = _dbs.FirstOrDefault(d => d.DbId == req.DbId)?.Name ?? "База данных";
+        var target = string.IsNullOrWhiteSpace(req.Name) ? dbName : $"{dbName} / {req.Name}";
+        using var job = await HeavyWorkQueue.Shared.EnterAsync("Импорт", target);
+        if (job is null) return (null, null);
+        using var measure = BackgroundMetrics.Bulk.Measure();
         using var cts = new CancellationTokenSource();
-        progress.EnableCancel(() => cts.Cancel());
-        IProgress<(double F, string Phase, string Info)> ui =
-            new Progress<(double F, string Phase, string Info)>(t =>
-            {
-                progress.SetProgress(t.F, t.Phase);
-                progress.SetInfo(t.Info);
-            });
-        progress.SetProgress(0, "Анализ файла…");   // фаза до показа — окно не меняет высоту
-        var progressClosed = progress.ShowDialog(owner);
+        var ui = new TransferProgress(job, cts);
+        ui.Report((0, "Анализ файла…", ""));
 
         var created = new List<int>();
         try
         {
-            await Task.Run(() =>
+            if (!Current(req.DbId, repo)) throw new ImportException("База данных уже отключена.");
+            if (req.ParentId is int group)
+                await ValidateTargetsAsync([(req.DbId, repo, true, group)]);
+            await BulkWorker.Run(() =>
             {
+                cts.Token.ThrowIfCancellationRequested();
                 var units = ImportPlanner.Plan(req.Spec);
                 for (var u = 0; u < units.Count; u++)
                 {
+                    cts.Token.ThrowIfCancellationRequested();
                     var unit = units[u];
                     var info = units.Count > 1
                         ? $"Файл {u + 1} из {units.Count}: {unit.CollectionName}" : "";
@@ -2058,35 +2073,31 @@ public partial class SidebarTree : UserControl
                 }
             });
 
-            progress.Done();
-            await progressClosed;
+            job.Complete($"Готово коллекций · {created.Count}");
+            if (!Current(req.DbId, repo)) return (null, null);
+            var same = Equals(_open, selected);
             ReloadAndNotify();
-            if (created.Count == 1 && _mode == SidebarMode.Constructor)
+            if (same && created.Count == 1 && _mode == SidebarMode.Constructor)
                 OpenCollection(req.DbId, created[0]);
-            else if (created.Count > 1 && req.ParentId is int gid)
+            else if (same && created.Count > 1 && req.ParentId is int gid)
                 ExpandGroup(req.DbId, gid);
             return (null, null);
         }
         catch (OperationCanceledException)
         {
+            job.Complete($"Отменено. Готово коллекций · {created.Count}");
             // Отмена пользователем: сбойный юнит уже удален репозиторием, готовые остаются.
-            progress.Done();
-            await progressClosed;
-            if (created.Count > 0) ReloadAndNotify();
+            if (created.Count > 0 && Current(req.DbId, repo)) ReloadAndNotify();
             return (null, null);
         }
-        catch (ImportException ex)
+        catch (Exception ex) when (ex is ImportException or StructureConflict)
         {
-            progress.Done();
-            await progressClosed;
-            if (created.Count > 0) ReloadAndNotify();
+            if (created.Count > 0 && Current(req.DbId, repo)) ReloadAndNotify();
             return (req.Draft, ex.Message);
         }
         catch (Exception ex)
         {
-            progress.Done();
-            await progressClosed;
-            if (created.Count > 0) ReloadAndNotify();
+            if (created.Count > 0 && Current(req.DbId, repo)) ReloadAndNotify();
             return (req.Draft, ImportErrors.Map(ex, req.Spec.Path).Message);
         }
     }
@@ -2099,31 +2110,36 @@ public partial class SidebarTree : UserControl
     // выгрузки в проводнике; БД не менялась, сайдбар не перечитываем.
     private async Task<(ExportDraft? Prefill, string? Error)> RunExport(ExportRequest req)
     {
-        // См. комментарий в RunImport: OwnerWindow вычисляется при каждом обращении.
-        var owner = OwnerWindow;
-        if (owner is null) return (null, null);
-
-        var progress = new ProgressDialog();
+        var sources = new Dictionary<int, ConstructorRepository>();
+        foreach (var item in req.Spec.Collections)
+        {
+            if (RepoFor(item.DbId) is not { } source)
+                return (req.Draft, $"База данных «{item.DbName}» недоступна.");
+            sources[item.DbId] = source;
+        }
+        if (req.Spec.Collections.Count == 0) return (req.Draft, "Выберите коллекцию.");
+        var first = req.Spec.Collections[0];
+        using var job = await HeavyWorkQueue.Shared.EnterAsync("Экспорт",
+            NodeLabel(first.DbId, false, first.CollectionId, req.Spec.Collections.Count));
+        if (job is null) return (null, null);
+        using var measure = BackgroundMetrics.Bulk.Measure();
         using var cts = new CancellationTokenSource();
-        progress.EnableCancel(() => cts.Cancel());
-        IProgress<(double F, string Phase, string Info)> ui =
-            new Progress<(double F, string Phase, string Info)>(t =>
-            {
-                progress.SetProgress(t.F, t.Phase);
-                progress.SetInfo(t.Info);
-            });
-        progress.SetProgress(0, "Подготовка…");   // фаза до показа — окно не меняет высоту
-        var progressClosed = progress.ShowDialog(owner);
+        var ui = new TransferProgress(job, cts);
+        ui.Report((0, "Подготовка…", ""));
 
         var completed = 0;
         try
         {
-            await Task.Run(() =>
+            await ValidateTargetsAsync(req.Spec.Collections.Select(c =>
+                (c.DbId, sources[c.DbId], false, c.CollectionId)));
+            await BulkWorker.Run(() =>
             {
+                cts.Token.ThrowIfCancellationRequested();
                 var units = ExportPlanner.Plan(req.Spec);   // уникализация путей — здесь (трогает диск)
                 var excl  = ExportPlanner.ParseColumnExclusions(req.Spec.ExcludeColumns);
                 for (var u = 0; u < units.Count; u++)
                 {
+                    cts.Token.ThrowIfCancellationRequested();
                     var unit = units[u];
                     var info = units.Count > 1
                         ? $"Файл {u + 1} из {units.Count}: {System.IO.Path.GetFileName(unit.FilePath)}" : "";
@@ -2145,9 +2161,7 @@ public partial class SidebarTree : UserControl
                                 var tSlice = slice / unit.Tables.Count;
 
                                 // Юниты могут охватывать РАЗНЫЕ базы — репозиторий по коллекции.
-                                var repo = RepoFor(tbl.Collection.DbId)
-                                    ?? throw new ExportException(
-                                        $"База данных коллекции «{tbl.Collection.CollectionName}» недоступна.");
+                                var repo = sources[tbl.Collection.DbId];
                                 // Страховка к фильтру пикера: права могли отозвать после открытия окна.
                                 if (!(repo.Permissions?.Can(PermAction.ViewCollection, tbl.Collection.CollectionId) ?? true))
                                     throw new ExportException(
@@ -2210,28 +2224,22 @@ public partial class SidebarTree : UserControl
                 }
             });
 
-            progress.Done();
-            await progressClosed;
+            job.Complete($"Готово файлов · {completed}");
             OpenExportFolder(req.Spec.Folder);
             return (null, null);
         }
         catch (OperationCanceledException)
         {
+            job.Complete($"Отменено. Готово файлов · {completed}");
             // Отмена пользователем: недописанный файл удален в фоне, готовые остаются.
-            progress.Done();
-            await progressClosed;
             return (null, null);
         }
-        catch (ExportException ex)
+        catch (Exception ex) when (ex is ExportException or StructureConflict)
         {
-            progress.Done();
-            await progressClosed;
             return (req.Draft, ex.Message);
         }
         catch (Exception ex)
         {
-            progress.Done();
-            await progressClosed;
             return (req.Draft, ExportErrors.Map(ex, req.Spec.Folder).Message);
         }
     }
@@ -2320,7 +2328,6 @@ public partial class SidebarTree : UserControl
                 if (moved is not { } m)
                 {
                     ReloadAndNotify();
-                    DbErrors.Notify?.Invoke("Перенос не завершен. Проверьте исходную и целевую базы.");
                     return;
                 }
                 id = m.Id;
@@ -2377,21 +2384,8 @@ public partial class SidebarTree : UserControl
         }
     }
 
-    // Дублирование, удаление и перенос узлов — ВСЕГДА в фоне, на отдельных подключениях
-    // (Duplicate*/Delete*/Move*Isolated), при любом объеме: поток интерфейса не ждет базу ни на
-    // подсчете, ни на самой работе. Окно прогресса появляется, только если работа не уложилась в
-    // ProgressDelay, — короткая операция не мелькает окном (тот же прием у заливки проекции даты).
-    //
-    // Раньше малый объем (до 2000 записей) шел синхронно на UI-потоке: на быстром SSD это
-    // мгновенно, а на сетевом диске пользователя — секунды «зависшего» окна без индикатора, да
-    // и перед окном прогресса большого объема поток ждал счетчики узлов по очереди.
-    private static readonly TimeSpan ProgressDelay = TimeSpan.FromMilliseconds(400);
-
-    // Фоновая часть (удаление в фоне) сообщает о себе, только если идет заметно долго: узел уже
-    // пропал из списка, и пара сообщений «продолжается… завершено» на удалении пустой коллекции —
-    // лишний шум. О долгом удалении человеку важно знать: например, чтобы не закрыть программу.
-    private static readonly TimeSpan BackgroundNoticeDelay = TimeSpan.FromSeconds(2);
-
+    // Подсчет, копирование и очистка делят одно место в очереди. Пользователь
+    // может переключать разделы, пока активная операция работает на своих подключениях.
     // Объем, начиная с которого итог операции пишется в журнал (малые операции его не засоряют).
     private const long BulkLogRecords = 2000;
 
@@ -2414,90 +2408,46 @@ public partial class SidebarTree : UserControl
         count > 1 ? $"{title}… ({index + 1}/{count})"
                   : isGroup ? $"{title} группы…" : $"{title} коллекции…";
 
-    // Ход фоновой работы узлов. Report/Info зовутся с фонового потока и сами переносят показ на
-    // UI-поток; окно может появиться позже первых сообщений — тогда оно сразу получает последнее.
+    // Счетчик неизвестен до получения точного объема. Последний процент относится
+    // к фиксации копии и очистке источника, его нельзя объявлять на последнем пакете.
     private sealed class NodeWorkProgress(string phase)
     {
         private readonly object _lock = new();
-        private (double Frac, string Phase) _last = (0, phase);
         private string _info = "";
         private int _lastPct = -1;
-        private ProgressDialog? _dlg;   // только UI-поток
+        private HeavyWorkQueue.Lease? _job;
+        private bool _measurable;
 
-        // Работа в общем меню фоновых работ (значок над профилем) — у PostgreSQL и общих баз, где окна
-        // прогресса нет: прежде о долгом дубле там было только сообщение в начале, и ни хода, ни
-        // исхода человек не видел.
-        private (string Id, string Title, string Icon)? _job;
-
-        public void Report(double fraction, string phase)
+        public void Attach(HeavyWorkQueue.Lease job)
         {
-            var pct = (int)(Math.Clamp(fraction, 0, 1) * 100);
-            lock (_lock)
-            {
-                if (pct == _lastPct && phase == _last.Phase) return;   // фаза могла смениться при том же %
-                _lastPct = pct;
-                _last    = (pct / 100.0, phase);
-                PublishJob();
-            }
-            Dispatcher.UIThread.Post(() => _dlg?.SetProgress(pct / 100.0, phase));
+            lock (_lock) { _job = job; job.Report(phase); }
         }
 
-        public void Info(string text)
+        public void Report(double fraction, string text)
+        {
+            var pct = (int)(Math.Clamp(fraction, 0, 0.99) * 100);
+            lock (_lock)
+            {
+                if (pct == _lastPct && text == phase) return;
+                _lastPct = pct;
+                phase = text;
+                _job?.Report($"{text} · {_info}", pct, _measurable ? 100 : 0);
+            }
+        }
+
+        public void Info(string text, bool measurable)
         {
             lock (_lock)
             {
                 _info = text;
-                PublishJob();
+                _lastPct = -1;
+                _measurable = measurable;
+                _job?.Report($"{phase} · {text}");
             }
-            Dispatcher.UIThread.Post(() => _dlg?.SetInfo(text));
-        }
-
-        /// <summary>Показывать ход в меню фоновых работ до <see cref="EndJob"/>.</summary>
-        public void Track(string title, string icon)
-        {
-            lock (_lock)
-            {
-                _job = ($"sidebar:{Guid.NewGuid():N}", title, icon);
-                PublishJob();
-            }
-        }
-
-        /// <summary>Убрать работу из меню; сбой остается в нем красной строкой, пока ее не уберут.</summary>
-        public void EndJob(bool failed)
-        {
-            (string Id, string Title, string Icon)? job;
-            lock (_lock) { job = _job; _job = null; }
-            if (job is not { } j) return;
-            if (failed) SmartBase.Core.BackgroundJobs.Fail(j.Id, j.Title, "Не выполнено — причина в сообщении программы.", j.Icon);
-            else SmartBase.Core.BackgroundJobs.Finish(j.Id);
-        }
-
-        // Под _lock. Реестр сам уводит обновление в UI-поток.
-        private void PublishJob()
-        {
-            if (_job is not { } j) return;
-            var detail = string.IsNullOrEmpty(_info) ? _last.Phase : $"{_last.Phase} · {_info}";
-            SmartBase.Core.BackgroundJobs.Report(j.Id, j.Title, detail, done: Math.Max(0, _lastPct), total: 100, icon: j.Icon);
-        }
-
-        // Фаза и сводка — ДО показа: окно с SizeToContent не меняет высоту с первым процентом
-        // (иначе выглядело «вторым окном»).
-        public void Attach(ProgressDialog dlg)
-        {
-            lock (_lock)
-            {
-                dlg.SetInfo(_info);
-                dlg.SetProgress(_last.Frac, _last.Phase);
-            }
-            _dlg = dlg;
         }
     }
 
-    // Все обращения к этим наборам выполняются на UI-потоке. Базы независимы.
-    // ActiveNodeWork — базы, где идет основная часть операции (то, чего человек ждет).
-    // BackgroundNodeWork — базы, где идет фоновая часть (удаление в фоне), со счетчиком: дубль и
-    // перенос в такой базе ждут ее конца, а следующее удаление — нет (удалять несколько коллекций
-    // подряд — обычное дело, два удаления в фоне спокойно делят запись пакетами).
+    // Наборы отражают только реально выполняемую часть для диагностики и тестов.
     private static readonly HashSet<ConstructorRepository> ActiveNodeWork = [];
     private static readonly Dictionary<ConstructorRepository, int> BackgroundNodeWork = [];
 
@@ -2506,99 +2456,124 @@ public partial class SidebarTree : UserControl
     {
         var items = nodes.ToArray();
         var counts = new (long Records, int Collections)[items.Length];
-        await Parallel.ForEachAsync(Enumerable.Range(0, items.Length),
-            new ParallelOptions { MaxDegreeOfParallelism = 3 }, async (i, _) =>
-            {
-                var t = items[i];
-                counts[i] = await CountNodeAsync(t.Repo, t.IsGroup, t.Id);
-            });
+        for (var i = 0; i < items.Length; i++)
+        {
+            var t = items[i];
+            counts[i] = await CountNodeAsync(t.Repo, t.IsGroup, t.Id);
+        }
         return counts;
     }
 
-    // then — удаление в фоне после основной части (ConstructorRepository.BackgroundDelete): узлы уже
-    // скрыты, человек не ждет. RunNodeWork возвращается сразу после основной части, а базы
-    // then.Holds (по умолчанию все) остаются занятыми для дубля и переноса, пока фон не кончится:
-    // они не делят запись с удалением той же базы. alongsideBackground — операции можно идти рядом
-    // с фоновой частью (удаление рядом с удалением). Фон запускается и после сбоя основной части:
-    // он доделывает то, что она успела передать (исходник первой перенесенной коллекции, когда
-    // перенос второй не удался).
-    private async Task RunNodeWork(string title, NodeWorkProgress progress,
+    private string NodeLabel(int dbId, bool group, int id, int count)
+    {
+        var db = _dbs.FirstOrDefault(d => d.DbId == dbId)?.Name ?? "База данных";
+        var node = FindNode(_roots, group ? "group" : "collection", dbId, id);
+        var label = node?.Name ?? (group ? $"Группа {id}" : $"Коллекция {id}");
+        return $"{db} / {label}" + (count > 1 ? $" и еще {count - 1}" : "");
+    }
+
+    // После подтверждения намерения и до начала работы могла пройти целая очередь.
+    // Проверяем именно исходный репозиторий, а не совпадение локальных номеров.
+    private async Task ValidateTargetsAsync(IEnumerable<(int DbId, ConstructorRepository Repo, bool IsGroup, int Id)> targets,
+        IReadOnlyDictionary<ConstructorRepository, IReadOnlyCollection<int>>? approved = null)
+    {
+        foreach (var batch in targets.GroupBy(t => t.Repo))
+        {
+            if (batch.Any(t => !Current(t.DbId, t.Repo))) throw new StructureConflict("База уже отключена.");
+            var valid = await batch.Key.StructureReadAsync(repo =>
+            {
+                var members = new HashSet<int>();
+                foreach (var t in batch)
+                {
+                    if (t.IsGroup)
+                    {
+                        if (!repo.GetAllGroups().Any(g => g.Id == t.Id)) return false;
+                        if (approved is not null) members.UnionWith(repo.CollectionIdsInGroup(t.Id));
+                    }
+                    else
+                    {
+                        if (repo.GetCollection(t.Id) is null) return false;
+                        members.Add(t.Id);
+                    }
+                }
+                return approved is null || members.SetEquals(approved[batch.Key]);
+            });
+            if (!valid || batch.Any(t => !Current(t.DbId, t.Repo)))
+                throw new StructureConflict("Состав выбранных коллекций изменился. Повторите операцию.");
+        }
+    }
+
+    // Снимаем ожидание интерфейса после первой части. Если поставлена отметка
+    // удаления, место в очереди остается у очистки даже при ошибке следующей цели.
+    private async Task<bool> RunNodeWork(string title, string target, NodeWorkProgress progress,
         IEnumerable<ConstructorRepository> sources, Func<Task> work,
-        BackgroundPart? then = null, bool alongsideBackground = false, string jobIcon = "IconCopy")
+        BackgroundPart? then = null, string jobIcon = "IconCopy")
     {
         var repos = sources.Distinct().ToArray();
-        if (repos.Any(ActiveNodeWork.Contains) || !alongsideBackground && repos.Any(BackgroundNodeWork.ContainsKey))
-            throw new StructureConflict("Предыдущая операция с базой еще не завершилась.");
+        var job = await HeavyWorkQueue.Shared.EnterAsync(title, target, jobIcon);
+        if (job is null) return false;
+        var measure = BackgroundMetrics.Bulk.Measure();
+        var transferred = false;
         foreach (var repo in repos) ActiveNodeWork.Add(repo);
         try
         {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
-            try { await ShowWhileRunning(title, progress, repos, work, then?.FrontIsFinal ?? true, jobIcon); }
-            catch (Exception ex) when (then is not null) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
-            if (then is not null)
+            progress.Attach(job);
+            var success = false;
+            try
             {
-                var background = then.Holds is { } holds ? repos.Where(holds.Contains).ToArray() : repos;
-                foreach (var repo in background)
-                    BackgroundNodeWork[repo] = BackgroundNodeWork.GetValueOrDefault(repo) + 1;
-                _ = RunInBackground(background, then);
+                await work();
+                success = true;
             }
-            failure?.Throw();
+            finally
+            {
+                if (then is not null && then.HasWork())
+                {
+                    foreach (var repo in repos) BackgroundNodeWork[repo] = 1;
+                    transferred = true;
+                    _ = RunInBackground(repos, then, job, measure, success);
+                }
+            }
+            if (!transferred) job.Complete();
+            return true;
         }
-        finally { foreach (var repo in repos) ActiveNodeWork.Remove(repo); }
+        finally
+        {
+            foreach (var repo in repos) ActiveNodeWork.Remove(repo);
+            if (!transferred) { measure.Dispose(); job.Dispose(); }
+        }
     }
 
-    // final — основная часть и есть вся операция для человека: о ее конце можно сказать
-    // «завершено». У удаления основная часть — только отметка, конец сообщает фоновая часть.
-    private async Task ShowWhileRunning(string title, NodeWorkProgress progress,
-        ConstructorRepository[] repos, Func<Task> work, bool final, string jobIcon)
-    {
-        var owner = OwnerWindow;
-        var bg = work();
-        if (await Task.WhenAny(bg, Task.Delay(ProgressDelay)) == bg || owner is null || OwnerWindow != owner)
-        {
-            await bg;
-            return;
-        }
-        if (repos.Any(r => r.IsPostgres || r.UsesSharedCellQueue))
-        {
-            DbErrors.Notify?.Invoke($"{title} продолжается в фоне. Можно работать с другими базами.");
-            progress.Track(title, jobIcon);
-            try { await bg; }
-            catch
-            {
-                progress.EndJob(failed: true);
-                throw;
-            }
-            progress.EndJob(failed: false);
-            if (final && OwnerWindow == owner) DbErrors.Notify?.Invoke($"{title} завершено.");
-            return;
-        }
-        var dlg = new ProgressDialog { Title = title };
-        progress.Attach(dlg);
-        var closed = dlg.ShowDialog(owner);
-        try { await bg; }
-        finally { dlg.Done(); await closed; }
-    }
-
-    /// <summary>Фоновая часть операции: работа, базы, которые она держит, тексты уведомлений
-    /// (если работа дольше BackgroundNoticeDelay) и закончена ли операция для человека вместе с основной
-    /// частью (<see cref="ShowWhileRunning"/>).</summary>
-    private sealed record BackgroundPart(Func<Task> Work, string Running, string Done,
-                                         IReadOnlyCollection<ConstructorRepository>? Holds = null,
-                                         bool FrontIsFinal = true,
-                                         string JobTitle = "Удаление в фоне", string JobIcon = "IconTrash");
+    private sealed record BackgroundPart(Func<Task> Work, Func<bool> HasWork, string Phase);
 
     // Удалить все отмеченное по очереди. Сбой одной цели не останавливает остальные: иначе они
     // остались бы скрытыми до перезапуска (их маркеры числятся идущими у этого процесса). Первая
     // ошибка — после всех. done — сколько записей удалено у цели.
     private static async Task DeleteAllMarked(
-        IEnumerable<(ConstructorRepository Repo, ConstructorRepository.DeleteMark Mark, Action<int> Done)> marks)
+        IEnumerable<(ConstructorRepository Repo, ConstructorRepository.DeleteMark Mark, Action<int> Done)> marks,
+        NodeWorkProgress progress, string phase)
     {
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? first = null;
-        foreach (var (repo, mark, done) in marks.ToList())
+        var items = marks.ToArray();
+        for (var index = 0; index < items.Length; index++)
         {
+            var (repo, mark, done) = items[index];
+            var text = PhaseText(phase, items.Length, index, mark.Group);
             var deleted = 0;
-            try { await Task.Run(() => repo.DeleteMarked(mark, new IntProgress(n => deleted = n))); }
+            long total = 0;
+            // Повторно не считаем миллионы строк ради процента. Удаление само
+            // сообщает объем текущей цели после своего запроса для истории.
+            void SetVolume(long count)
+            {
+                total = count;
+                progress.Info($"Записей {count:N0}", count > 0);
+                progress.Report(0, text);
+            }
+            var counter = new IntProgress(n =>
+            {
+                deleted = n;
+                if (total > 0) progress.Report(n / (double)total, text);
+            });
+            try { await BulkWorker.Run(() => repo.DeleteMarked(mark, counter, volume: SetVolume)); }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             { first ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
             done(deleted);
@@ -2606,38 +2581,24 @@ public partial class SidebarTree : UserControl
         first?.Throw();
     }
 
-    private async Task RunInBackground(ConstructorRepository[] repos, BackgroundPart part)
+    private async Task RunInBackground(ConstructorRepository[] repos, BackgroundPart part,
+        HeavyWorkQueue.Lease job, IDisposable measure, bool mainSucceeded)
     {
-        // Долгая фоновая часть видна и в меню фоновых работ (объем заранее неизвестен — без полосы).
-        string? job = null;
         try
         {
-            var bg = part.Work();
-            if (await Task.WhenAny(bg, Task.Delay(BackgroundNoticeDelay)) != bg)
-            {
-                DbErrors.Notify?.Invoke(part.Running);
-                job = $"sidebar-bg:{Guid.NewGuid():N}";
-                SmartBase.Core.BackgroundJobs.Report(job, part.JobTitle, part.Running, icon: part.JobIcon);
-                await bg;
-                SmartBase.Core.BackgroundJobs.Finish(job);
-                job = null;
-                DbErrors.Notify?.Invoke(part.Done);
-            }
-            else await bg;
+            job.Report(part.Phase);
+            await part.Work();
+            if (mainSucceeded) job.Complete();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // Удаление прервано: цели остаются скрытыми, остаток доудалит уборка при следующем
-            // подключении базы (DeleteIncompleteException — свой текст в DbErrors).
-            if (job is not null)
-                SmartBase.Core.BackgroundJobs.Fail(job, part.JobTitle, "Прервано — остаток удалится при следующем подключении базы.", part.JobIcon);
             ReportStructure(repos.FirstOrDefault(), ex);
         }
         finally
         {
-            foreach (var repo in repos)
-                if (BackgroundNodeWork.GetValueOrDefault(repo) <= 1) BackgroundNodeWork.Remove(repo);
-                else BackgroundNodeWork[repo]--;
+            foreach (var repo in repos) BackgroundNodeWork.Remove(repo);
+            measure.Dispose();
+            job.Dispose();
         }
         if (OwnerWindow is not null) ReloadAndNotify();
     }
@@ -2660,11 +2621,14 @@ public partial class SidebarTree : UserControl
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await RunNodeWork("Дублирование", progress, targets.Select(t => t.Repo), async () =>
+            var first = targets[0];
+            if (!await RunNodeWork("Дублирование", NodeLabel(first.DbId, first.IsGroup, first.Id, targets.Count),
+                progress, targets.Select(t => t.Repo), async () =>
             {
+                await ValidateTargetsAsync(targets);
                 var counts = await CountNodesAsync(targets.Select(t => (t.Repo, t.IsGroup, t.Id)));
                 total = counts.Sum(c => c.Records);
-                progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, anyGroup));
+                progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, anyGroup), total > 0);
 
                 long basis = 0;
                 for (var i = 0; i < targets.Count; i++)
@@ -2675,13 +2639,14 @@ public partial class SidebarTree : UserControl
                     progress.Report(total == 0 ? 0 : b / (double)total, text);
                     IProgress<int> p = new IntProgress(copied =>
                         progress.Report(total == 0 ? 1 : (b + copied) / (double)total, text));
-                    if (!Current(t.DbId, t.Repo)) return;
-                    var nid = await Task.Run(() => t.IsGroup ? t.Repo.DuplicateGroupIsolated(t.Id, p)
+                    if (!Current(t.DbId, t.Repo)) throw new StructureConflict("База отключена.");
+                    var nid = await BulkWorker.Run(() => t.IsGroup ? t.Repo.DuplicateGroupIsolated(t.Id, p)
                                                             : t.Repo.DuplicateCollectionIsolated(t.Id, p));
-                    if (nid != 0) made = (t.DbId, nid, t.IsGroup);
+                    if (nid == 0) throw new StructureConflict("Источник копирования недоступен.");
+                    made = (t.DbId, nid, t.IsGroup);
                     basis += counts[i].Records;
                 }
-            });
+            })) return;
         }
         catch (Exception ex)
         {
@@ -2716,7 +2681,10 @@ public partial class SidebarTree : UserControl
 
     // Одна цель кросс-БД переноса: репозиторий-ИСТОЧНИК, что переносим (группа/коллекция) и его id.
     // Счетчики (для % и текста индикатора) переноса считает сам, в фоне.
-    private sealed record CrossMove(int SrcDbId, ConstructorRepository SrcRepo, bool IsGroup, int Id);
+    private sealed record CrossMove(int SrcDbId, ConstructorRepository SrcRepo, bool IsGroup, int Id)
+    {
+        public IReadOnlyCollection<int>? Approved { get; set; }
+    }
 
     // Межбазовый перенос = новые id у записей → ВХОДЯЩИЕ связи на переносимое обрываются (за объектом
     // не следуют). Для КОЛЛЕКЦИИ теряются лишь ВНЕШНИЕ входящие (само-связи внутри переписываются);
@@ -2743,6 +2711,7 @@ public partial class SidebarTree : UserControl
                 foreach (var id in collections) r.Permissions?.Demand(PermAction.DeleteCollection, id);
                 return collections;
             });
+            t.Approved = ids;
             pending.Add((t.SrcRepo, ids));
         }
         var check = await RelationDeleteImpact.CheckCollectionsAsync(pending, move: true);
@@ -2759,7 +2728,7 @@ public partial class SidebarTree : UserControl
     // Перенести набор узлов в ДРУГУЮ БД быстрым путем (Move*Isolated: ATTACH + bulk INSERT…SELECT на
     // отдельных подключениях, не трогая общий Context). targetLocation — расположение в целевой БД:
     // для коллекции это ее группа, для группы — родитель. Перенос по очереди в фоне с общим %
-    // (окно прогресса — если дольше ProgressDelay, см. RunNodeWork). Ошибки переноса не валят UI
+    // с ходом в меню над профилем. Ошибки переноса не валят UI
     // (как дубль/удаление). Возвращает (целевая БД, новый id, IsGroup) последнего успешно
     // перенесенного узла (для reveal) либо null, если ничего не перенеслось/была ошибка.
     private async Task<(int DbId, int Id, bool IsGroup)?> MoveNodesCrossDb(
@@ -2775,7 +2744,7 @@ public partial class SidebarTree : UserControl
         // бережным темпом, и держит занятыми только исходные базы.
         var marks = new System.Collections.Concurrent.ConcurrentQueue<(ConstructorRepository Repo, ConstructorRepository.DeleteMark Mark)>();
         int MoveOne(CrossMove t, IProgress<int>? p) => t.IsGroup
-            ? targetRepo.MoveGroupIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId,
+            ? targetRepo.MoveApprovedGroup(t.SrcRepo.DbPath, t.Id, targetLocation, t.Approved, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId,
                                            deferSourceDelete: m => marks.Enqueue((t.SrcRepo, m)))
             : targetRepo.MoveCollectionIsolated(t.SrcRepo.DbPath, t.Id, targetLocation, p, sourceDbId: t.SrcRepo.MountedBaseId, targetDbId: targetRepo.MountedBaseId,
                                                 deferSourceDelete: m => marks.Enqueue((t.SrcRepo, m)));
@@ -2786,11 +2755,16 @@ public partial class SidebarTree : UserControl
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await RunNodeWork(title, progress, crossDb.Select(t => t.SrcRepo).Append(targetRepo), async () =>
+            var first = crossDb[0];
+            var label = NodeLabel(first.SrcDbId, first.IsGroup, first.Id, crossDb.Count);
+            var destination = _dbs.FirstOrDefault(d => d.DbId == targetDbId)?.Name;
+            if (!await RunNodeWork(title, $"{label} → {destination}", progress,
+                crossDb.Select(t => t.SrcRepo).Append(targetRepo), async () =>
             {
+                await ValidateTargetsAsync(crossDb.Select(t => (t.SrcDbId, t.SrcRepo, t.IsGroup, t.Id)));
                 var counts = await CountNodesAsync(crossDb.Select(t => (t.SrcRepo, t.IsGroup, t.Id)));
                 total = counts.Sum(c => c.Records);
-                progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, anyGroup));
+                progress.Info(BulkInfo(counts.Sum(c => c.Collections), total, anyGroup), total > 0);
 
                 long basis = 0;
                 for (var i = 0; i < crossDb.Count; i++)
@@ -2801,20 +2775,22 @@ public partial class SidebarTree : UserControl
                     progress.Report(total == 0 ? 0 : b / (double)total, moving);
                     IProgress<int> p = new IntProgress(done =>
                         progress.Report(total == 0 ? 1 : Math.Min(1, (b + done) / (double)total), moving));
-                    if (!Current(t.SrcDbId, t.SrcRepo) || !Current(targetDbId, targetRepo)) return;
-                    var nid = await Task.Run(() => MoveOne(t, p));
-                    if (nid != 0) reveal = (targetDbId, nid, t.IsGroup);
+                    if (!Current(t.SrcDbId, t.SrcRepo) || !Current(targetDbId, targetRepo))
+                        throw new StructureConflict("Источник или приемник отключен.");
+                    var nid = await BulkWorker.Run(() => MoveOne(t, p));
+                    if (nid == 0) throw new StructureConflict("Источник переноса недоступен.");
+                    reveal = (targetDbId, nid, t.IsGroup);
                     basis += counts[i].Records;
                 }
             }, new BackgroundPart(async () =>
             {
-                await DeleteAllMarked(marks.Select(m => (m.Repo, m.Mark, (Action<int>)(_ => { }))));
+                await DeleteAllMarked(marks.Select(m => (m.Repo, m.Mark, (Action<int>)(_ => { }))),
+                    progress, "Очистка источника");
                 if (total > BulkLogRecords)
                     Log.Information("Перенос между базами: исходник удален в фоне, записей {Records:N0}, с начала переноса {Ms:N0} мс",
                                     total, watch.Elapsed.TotalMilliseconds);
-            }, "Удаление из исходной базы продолжается в фоне.", "Удаление из исходной базы завершено.",
-               crossDb.Select(t => t.SrcRepo).ToHashSet(), JobTitle: "Удаление из исходной базы"),
-               jobIcon: "IconMoveHorizontal");
+            }, () => !marks.IsEmpty, "Удаление из исходной базы"),
+               jobIcon: "IconMoveHorizontal")) return null;
         }
         catch (Exception ex)
         {
@@ -3016,15 +2992,18 @@ public partial class SidebarTree : UserControl
             var watch    = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                await RunNodeWork("Удаление", progress, targets.Select(t => t.Repo), async () =>
+                var first = targets[0];
+                if (!await RunNodeWork("Удаление", NodeLabel(first.DbId, first.IsGroup, first.Id, targets.Count),
+                    progress, targets.Select(t => t.Repo), async () =>
                 {
+                    await ValidateTargetsAsync(targets, together);
                     try
                     {
                         foreach (var t in targets)
                         {
                             var alongside = together.GetValueOrDefault(t.Repo);
-                            if (!Current(t.DbId, t.Repo)) break;
-                            marks.Add((t.Repo, await Task.Run(() => t.IsGroup
+                            if (!Current(t.DbId, t.Repo)) throw new StructureConflict("База отключена.");
+                            marks.Add((t.Repo, await BulkWorker.Run(() => t.IsGroup
                                 ? t.Repo.MarkGroupForDelete(t.Id, alongside)
                                 : t.Repo.MarkCollectionForDelete(t.Id, alongside))));
                         }
@@ -3032,7 +3011,7 @@ public partial class SidebarTree : UserControl
                     catch
                     {
                         foreach (var (repo, mark) in marks)
-                            try { await Task.Run(() => repo.UnmarkForDelete(mark)); }
+                            try { await BulkWorker.Run(() => repo.UnmarkForDelete(mark)); }
                             catch (Exception ex) when (ex is not OutOfMemoryException)
                             { Log.Warning(ex, "Отметка удаления не снята — цель доудалит уборка при подключении"); }
                         marks.Clear();
@@ -3040,12 +3019,12 @@ public partial class SidebarTree : UserControl
                     }
                 }, new BackgroundPart(async () =>
                 {
-                    await DeleteAllMarked(marks.Select(m => (m.Repo, m.Mark, (Action<int>)(n => total += n))));
+                    await DeleteAllMarked(marks.Select(m => (m.Repo, m.Mark, (Action<int>)(n => total += n))),
+                        progress, "Удаление");
                     if (total > BulkLogRecords)
                         Log.Information("Удаление в фоне: целей {Targets}, записей {Records:N0} за {Ms:N0} мс",
                                         marks.Count, total, watch.Elapsed.TotalMilliseconds);
-                }, "Удаление продолжается в фоне.", "Удаление завершено.", FrontIsFinal: false),
-                alongsideBackground: true, jobIcon: "IconTrash");
+                }, () => marks.Count > 0, "Удаление записей"), jobIcon: "IconTrash")) return;
             }
             catch (Exception ex)
             {

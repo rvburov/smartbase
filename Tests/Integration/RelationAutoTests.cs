@@ -69,6 +69,360 @@ public sealed class RelationAutoTests
         Assert.NotNull(RelationConfig.FromConfig(f.Repo.GetFields(f.Source).Single(x => x.Id == f.Relation).ConfigJson)!.Auto);
     }
 
+    [SkippableTheory]
+    [InlineData("sqlite", "updated_at")]
+    [InlineData("postgres", "updated_at")]
+    [InlineData("sqlite", "updated_by")]
+    [InlineData("postgres", "updated_by")]
+    public void Audit_key_reacts_to_a_manual_edit_without_a_false_cycle(string provider, string type)
+    {
+        using var db = new MultiUserTestDatabase(provider);
+        var repo = db.Repo;
+        var source = SampleData.AddCollection(repo, "Заказы").Id!.Value;
+        var target = SampleData.AddCollection(repo, "Клиенты").Id!.Value;
+        var left = SampleData.AddField(repo, source, "Правка заказа", type).Id!.Value;
+        var right = SampleData.AddField(repo, target, "Правка клиента", type).Id!.Value;
+        var note = SampleData.AddField(repo, source, "Комментарий", "text").Id!.Value;
+        var link = SampleData.AddField(repo, source, "Клиент", "relation");
+        link.ConfigJson = new RelationConfig(target, false).ToConfigJson();
+        repo.UpdateField(link);
+        var row = SampleData.AddRecord(repo, source, "А").Id!.Value;
+        var choice = SampleData.AddRecord(repo, target, "Б").Id!.Value;
+        using (var writer = db.OpenContext())
+            writer.DbRecords.Where(r => r.Id == row || r.Id == choice).ExecuteUpdate(set => set
+                .SetProperty(r => r.UpdatedBy, "Другой сотрудник")
+                .SetProperty(r => r.UpdatedAt, "2020-02-01T13:27:48.0000000+00:00"));
+        link.ConfigJson = new RelationConfig(target, false,
+            Auto: new(left.ToString(), right.ToString())).ToConfigJson();
+        repo.SaveAutoRelationField(link, repo.PreviewAutoRelation(link));
+        Assert.Equal([choice], repo.GetLinkTargetIds(link.Id!.Value, row));
+        var run = ConstructorRepository.CaptureAutoRefreshGraph([repo], [], refreshAll: true);
+        var result = Assert.Single(run(CancellationToken.None));
+        Assert.True(result.Applied, result.Message);
+        // Ручная правка изменит автора и время. Подбор меняет только сами связи.
+        repo.SetFieldValue(row, note, "Новая запись");
+        Assert.Empty(repo.GetLinkTargetIds(link.Id.Value, row));
+    }
+
+    [Fact]
+    public void Synchronous_refresh_after_commit_includes_each_edited_row()
+    {
+        using var f = new Fixture();
+        var first = f.AddSource("A");
+        var second = f.AddSource("A");
+        var a = f.AddTarget("A");
+        var b = f.AddTarget("B");
+        var field = f.Proposed();
+        f.Repo.SaveAutoRelationField(field, f.Repo.PreviewAutoRelation(field));
+        using (var tx = f.Database.Context.Database.BeginTransaction())
+        {
+            f.Repo.SetFieldValue(first, f.SourceKey, "B");
+            f.Repo.SetFieldValue(second, f.SourceKey, "");
+            Assert.Equal([a], f.Repo.GetLinkTargetIds(f.Relation, first));
+            tx.Commit();
+        }
+        Assert.Equal([b], f.Repo.GetLinkTargetIds(f.Relation, first));
+        Assert.Empty(f.Repo.GetLinkTargetIds(f.Relation, second));
+    }
+
+    [SkippableTheory]
+    [InlineData("sqlite", "lookup")]
+    [InlineData("postgres", "lookup")]
+    [InlineData("sqlite", "rollup")]
+    [InlineData("postgres", "rollup")]
+    public void Calculated_source_refreshes_only_the_parents_of_the_edited_value(string provider, string kind)
+    {
+        using var db = new MultiUserTestDatabase(provider);
+        var repo = db.Repo;
+        var orders = SampleData.AddCollection(repo, "Заказы").Id!.Value;
+        var clients = SampleData.AddCollection(repo, "Клиенты").Id!.Value;
+        var tiers = SampleData.AddCollection(repo, "Тарифы").Id!.Value;
+        var type = kind == "lookup" ? "text" : "number";
+        var value = SampleData.AddField(repo, clients, "Уровень", type).Id!.Value;
+        var match = SampleData.AddField(repo, tiers, "Уровень", type).Id!.Value;
+        var manual = SampleData.AddField(repo, orders, "Клиент", "relation");
+        manual.ConfigJson = new RelationConfig(clients, false).ToConfigJson();
+        repo.UpdateField(manual);
+        var key = repo.AddField(new DbField
+        {
+            CollectionId = orders, Name = "Уровень клиента", FieldType = kind,
+            ConfigJson = new RelationComputedConfig(manual.Id!.Value, value.ToString(),
+                kind == "lookup" ? "lookup" : "sum").ToConfigJson(),
+        });
+        var auto = SampleData.AddField(repo, orders, "Тариф", "relation");
+        auto.ConfigJson = new RelationConfig(tiers, false).ToConfigJson();
+        repo.UpdateField(auto);
+
+        (int Order, int Client, int Tier) Seed(string level)
+        {
+            var c = SampleData.AddRecord(repo, clients, level).Id!.Value;
+            var t = SampleData.AddRecord(repo, tiers, level).Id!.Value;
+            var o = SampleData.AddRecord(repo, orders, level).Id!.Value;
+            repo.SetFieldValue(c, value, level);
+            repo.SetFieldValue(t, match, level);
+            repo.SetLinks(manual.Id.Value, o, [c]);
+            return (o, c, t);
+        }
+
+        var one = Seed("1");
+        var two = Seed("2");
+        auto.ConfigJson = new RelationConfig(tiers, false,
+            Auto: new(key.Id!.Value.ToString(), match.ToString())).ToConfigJson();
+        repo.SaveAutoRelationField(auto, repo.PreviewAutoRelation(auto));
+        var id = auto.Id!.Value;
+        Assert.Equal([one.Tier], repo.GetLinkTargetIds(id, one.Order));
+        Assert.Equal([two.Tier], repo.GetLinkTargetIds(id, two.Order));
+
+        // Без уведомления в постороннем заказе. Общий пересчет ошибочно затронет его.
+        using (var separate = db.OpenContext())
+            separate.DbFieldValues.Where(v => v.FieldId == value && v.RecordId == two.Client)
+                .ExecuteUpdate(s => s.SetProperty(v => v.Value, "1"));
+        repo.SetFieldValue(one.Client, value, "2");
+        Assert.Equal([two.Tier], repo.GetLinkTargetIds(id, one.Order));
+        Assert.Equal([two.Tier], repo.GetLinkTargetIds(id, two.Order));
+        repo.SetLinks(manual.Id.Value, one.Order, [two.Client]);
+        Assert.Equal([one.Tier], repo.GetLinkTargetIds(id, one.Order));
+        Assert.Equal([two.Tier], repo.GetLinkTargetIds(id, two.Order));
+    }
+
+    [Fact]
+    public void One_preview_opens_the_file_once_and_leaves_preexisting_connections_open()
+    {
+        using var f = new Fixture();
+        f.AddSource("А");
+        f.AddTarget("А");
+        var field = f.Proposed();
+        using var reader = new AppDbContext(f.Database.Path);
+        reader.ExpectedBaseId = f.Database.LinkId;
+        var repo = new ConstructorRepository(reader);
+        var connection = reader.Database.GetDbConnection();
+        var opens = 0;
+        connection.StateChange += (_, e) =>
+        {
+            if (e.CurrentState == System.Data.ConnectionState.Open) opens++;
+        };
+        Assert.True(repo.PreviewAutoRelation(field).CanApply);
+        Assert.Equal(1, opens);
+        Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
+        reader.Database.OpenConnection();
+        Assert.True(repo.PreviewAutoRelation(field).CanApply);
+        Assert.Equal(2, opens);
+        Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+        reader.Database.CloseConnection();
+    }
+
+    [Fact]
+    public void Failed_unscoped_refresh_rechecks_the_rule_when_the_next_change_is_in_another_row()
+    {
+        using var f = new Fixture();
+        var first = f.AddSource("A");
+        var second = f.AddSource("B");
+        var original = f.AddTarget("A");
+        var replacement = f.AddTarget("C");
+        var field = f.Proposed(single: false);
+        f.Repo.SaveAutoRelationField(field, f.Repo.PreviewAutoRelation(field));
+        var session = new ConstructorRepository.AutoRefreshSession();
+        var mount = ConstructorRepository.CaptureWindowRefresh([f.Repo], [], new(null), session);
+        Assert.True(Assert.Single(mount(default)).Applied);
+
+        using var other = new AppDbContext(f.Database.Path);
+        void Set(int row, string value) => Assert.Equal(1, other.DbFieldValues
+            .Where(v => v.RecordId == row && v.FieldId == f.SourceKey)
+            .ExecuteUpdate(u => u.SetProperty(v => v.Value, value)));
+        RelationAutoApplyResult Pass(int? record = null)
+        {
+            var change = record is null
+                ? new RelationDataChange(f.Database.Path, f.Database.LinkId, RelationDataChange.AnyCollection)
+                : new RelationDataChange(f.Database.Path, f.Database.LinkId, f.Source, f.SourceKey, record);
+            var run = ConstructorRepository.CaptureWindowRefresh([f.Repo], [change], null, session, refreshAll: false);
+            return Assert.Single(run(default));
+        }
+
+        Set(first, "C");
+        other.Database.ExecuteSqlRaw("""
+            CREATE TRIGGER reject_once BEFORE INSERT ON db_record_links
+            BEGIN SELECT RAISE(ABORT, 'test auto failure'); END;
+            """);
+        Assert.Equal(RelationAutoStatus.Unavailable, Pass().Status);
+        Assert.Equal([original], f.Repo.GetLinkTargetIds(f.Relation, first));
+        other.Database.ExecuteSqlRaw("DROP TRIGGER reject_once");
+        // Повторы закончились. После следующей правки нужно восстановить
+        // и первую строку, номера которой в общем событии не было.
+        Set(second, "A");
+        Assert.Equal(2, Pass(second).Changed);
+        Assert.Equal([replacement], f.Repo.GetLinkTargetIds(f.Relation, first));
+        Assert.Equal([original], f.Repo.GetLinkTargetIds(f.Relation, second));
+
+        // После успеха снова проверяем только известный номер. Имитируем
+        // еще не доставленное событие изменения первой строки.
+        Set(first, "A");
+        Assert.Equal(0, Pass(second).Changed);
+        Assert.Equal([replacement], f.Repo.GetLinkTargetIds(f.Relation, first));
+        Assert.Equal(1, Pass(first).Changed);
+    }
+
+    [Fact]
+    public void Verified_single_only_visits_affected_keys_and_does_not_lose_an_order_after_ambiguity()
+    {
+        using var f = new Fixture();
+        var old = f.AddSource("A");
+        var next = f.AddSource("B");
+        var untouched = f.AddSource("C");
+        var noEdge = f.AddSource("D");
+        var a = f.AddTarget("A");
+        var c = f.AddTarget("C");
+        var x = f.AddTarget("X");
+        var y = f.AddTarget("Y");
+        var field = f.Proposed(single: true);
+        f.Repo.SaveAutoRelationField(field, f.Repo.PreviewAutoRelation(field));
+        var session = new ConstructorRepository.AutoRefreshSession();
+        var first = new ConstructorRepository.RelationRecovery(null);
+        var mount = ConstructorRepository.CaptureWindowRefresh([f.Repo], [], first, session);
+        Assert.True(Assert.Single(mount(default)).Applied);
+        Assert.NotNull(first.Next);
+
+        using var other = new AppDbContext(f.Database.Path);
+        void Set(int row, int key, string value) => Assert.Equal(1, other.DbFieldValues
+            .Where(v => v.RecordId == row && v.FieldId == key)
+            .ExecuteUpdate(u => u.SetProperty(v => v.Value, value)));
+        RelationAutoApplyResult Pass(params int[] clients)
+        {
+            var changed = clients.Select(id => new RelationDataChange(f.Database.Path, f.Database.LinkId,
+                f.Target, f.TargetKey, id)).ToArray();
+            return Assert.Single(ConstructorRepository.CaptureWindowRefresh([f.Repo], changed,
+                recovery: null, session: session, refreshAll: false)(default));
+        }
+
+        // Отдельный ключ намеренно меняется без отправки события. Если
+        // проверяются все заказы, связь с клиентом С пропадет.
+        Set(untouched, f.SourceKey, "В стороне");
+        Set(a, f.TargetKey, "B");
+        Assert.True(Pass(a).Applied);
+        Assert.Empty(f.Repo.GetLinkTargetIds(f.Relation, old));
+        Assert.Equal([a], f.Repo.GetLinkTargetIds(f.Relation, next));
+        Assert.Equal([c], f.Repo.GetLinkTargetIds(f.Relation, untouched));
+        Set(untouched, f.SourceKey, "C");
+
+        // У заказа D еще нет ребра. После конфликта сдвинулся только Y.
+        // По новому ключу Y и по текущим ребрам D уже не найти.
+        Set(x, f.TargetKey, "D");
+        Set(y, f.TargetKey, "D");
+        Assert.Equal(RelationAutoStatus.Ambiguous, Pass(x, y).Status);
+        Assert.Empty(f.Repo.GetLinkTargetIds(f.Relation, noEdge));
+        Set(y, f.TargetKey, "Y");
+        Assert.True(Pass(y).Applied);
+        Assert.Equal([x], f.Repo.GetLinkTargetIds(f.Relation, noEdge));
+        Assert.Equal([c], f.Repo.GetLinkTargetIds(f.Relation, untouched));
+    }
+
+    [Fact]
+    public void Target_edit_moves_previous_links_and_finds_new_matches_without_touching_other_keys()
+    {
+        using var f = new Fixture();
+        var old = f.AddSource("A");
+        var next = f.AddSource("B");
+        var other = f.AddSource("C");
+        var a = f.AddTarget("A");
+        var c = f.AddTarget("C");
+        var field = f.Proposed();
+        f.Repo.SaveAutoRelationField(field, f.Repo.PreviewAutoRelation(field));
+        f.Database.Context.DbFieldValues.Where(v => v.FieldId == f.SourceKey && v.RecordId == other)
+            .ExecuteUpdate(s => s.SetProperty(v => v.Value, "D"));
+        f.Repo.SetFieldValue(a, f.TargetKey, "B");
+        Assert.Empty(f.Repo.GetLinkTargetIds(f.Relation, old));
+        Assert.Equal([a], f.Repo.GetLinkTargetIds(f.Relation, next));
+        Assert.Equal([c], f.Repo.GetLinkTargetIds(f.Relation, other));
+        f.Repo.SetFieldValue(a, f.TargetKey, "");
+        Assert.Empty(f.Repo.GetLinkTargetIds(f.Relation, next));
+        var added = f.AddTarget("A");
+        Assert.Equal([added], f.Repo.GetLinkTargetIds(f.Relation, old));
+        Assert.Equal([c], f.Repo.GetLinkTargetIds(f.Relation, other));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Imported_rows_use_a_compact_range_and_never_publish_part_of_an_ambiguous_rule(bool ambiguous)
+    {
+        using var f = new Fixture();
+        var old = f.AddSource("A");
+        var a = f.AddTarget("A");
+        f.AddTarget("B");
+        if (ambiguous) f.AddTarget("B");
+        var field = f.Proposed(single: true);
+        f.Repo.SaveAutoRelationField(field, f.Repo.PreviewAutoRelation(field));
+        f.Database.Context.DbFieldValues.Where(v => v.FieldId == f.SourceKey && v.RecordId == old)
+            .ExecuteUpdate(s => s.SetProperty(v => v.Value, "Не трогать"));
+        var changes = new List<RelationDataChange>();
+        ConstructorRepository.RelationDataChanged += changes.Add;
+        List<int> added;
+        try
+        {
+            added = f.Repo.BulkAddRecords(f.Source, [f.SourceKey],
+                Enumerable.Range(0, 520).Select(i => new BulkRecordRow($"Заказ {i}", [i == 519 ? "B" : "A"])),
+                520, default);
+        }
+        finally { ConstructorRepository.RelationDataChanged -= changes.Add; }
+        var change = Assert.Single(changes);
+        Assert.Equal((added[0], added[^1]), change.Range);
+        Assert.Null(change.AffectedRows);
+        var log = f.Database.Context.ChangeLog.OrderByDescending(l => l.Id).First();
+        Assert.Equal(change.Range, ChangeScope.Decode(log.ScopeJson)!.ToChange(f.Database.Path, 1).Range);
+        var result = Assert.Single(ConstructorRepository.CaptureAutoRefreshGraph([f.Repo], changes)(default));
+        Assert.Equal(!ambiguous, result.Applied);
+        Assert.Equal(ambiguous ? 0 : 520, result.Changed);
+        Assert.Equal(ambiguous ? 1 : 521, f.Database.Context.DbRecordLinks.Count(l => l.FieldId == f.Relation));
+        Assert.Equal([a], f.Repo.GetLinkTargetIds(f.Relation, old));
+    }
+
+    [Fact]
+    public void Direct_source_batch_updates_only_its_rows_and_full_recovery_catches_a_missed_change()
+    {
+        using var f = new Fixture();
+        var one = f.AddSource("A");
+        var two = f.AddSource("A");
+        var untouched = f.AddSource("A");
+        var a = f.AddTarget("A");
+        var b = f.AddTarget("B");
+        var field = f.Proposed();
+        f.Repo.SaveAutoRelationField(field, f.Repo.PreviewAutoRelation(field));
+        // Имитируем пропущенное извещение по третьей строке: текущий пакет к ней не относится.
+        f.Database.Context.DbFieldValues.Where(v => v.FieldId == f.SourceKey && v.RecordId == untouched)
+            .ExecuteUpdate(s => s.SetProperty(v => v.Value, "B"));
+        var delivered = new List<RelationDataChange>();
+        ConstructorRepository.RelationDataChanged += delivered.Add;
+        try
+        {
+            using var tx = f.Database.Context.Database.BeginTransaction();
+            f.Repo.SetFieldValue(one, f.SourceKey, "B");
+            f.Repo.SetFieldValue(two, f.SourceKey, "");
+            Assert.Equal([a], f.Repo.GetLinkTargetIds(f.Relation, one));
+            Assert.Empty(delivered);
+            tx.Commit();
+        }
+        finally { ConstructorRepository.RelationDataChanged -= delivered.Add; }
+        var change = Assert.Single(delivered);
+        Assert.Equal([one, two], change.AffectedRows!.Order());
+        var update = ConstructorRepository.CaptureAutoRefreshGraph([f.Repo], delivered);
+        var result = Assert.Single(update(CancellationToken.None));
+        Assert.True(result.Applied, result.Message);
+        Assert.Equal(2, result.Changed);
+        using (var log = new SmartBase.Database.AppDbContext(f.Repo.DbPath))
+        {
+            var entry = log.ChangeLog.OrderByDescending(e => e.Id).First();
+            Assert.Equal("records", entry.TargetType);
+            var scope = SmartBase.Database.ChangeScope.Decode(entry.ScopeJson);
+            Assert.Equal(f.Relation, scope!.Field);
+            Assert.Equal([one, two], scope.Rows!.Order());
+        }
+        Assert.Equal([b], f.Repo.GetLinkTargetIds(f.Relation, one));
+        Assert.Empty(f.Repo.GetLinkTargetIds(f.Relation, two));
+        Assert.Equal([a], f.Repo.GetLinkTargetIds(f.Relation, untouched));
+        var recover = ConstructorRepository.CaptureAutoRefreshGraph([f.Repo], [], refreshAll: true);
+        Assert.Equal(1, Assert.Single(recover(CancellationToken.None)).Changed);
+        Assert.Equal([b], f.Repo.GetLinkTargetIds(f.Relation, untouched));
+    }
+
     [Fact]
     public void Ambiguous_single_does_not_partially_write_other_unambiguous_rows_or_the_rule()
     {

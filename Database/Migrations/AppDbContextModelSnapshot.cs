@@ -122,6 +122,9 @@ namespace SmartBase.Database.Migrations
                     b.Property<string>("Detail")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ScopeJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("TargetName")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -143,6 +146,8 @@ namespace SmartBase.Database.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Ts");
 
                     b.ToTable("change_log", (string)null);
                 });
@@ -544,6 +549,10 @@ namespace SmartBase.Database.Migrations
 
                     b.HasKey("CollectionId", "RecordId");
 
+                    b.HasIndex("CollectionId")
+                        .HasDatabaseName("IX_record_display_hidden")
+                        .HasFilter("visible = 0");
+
                     b.ToTable("record_display", (string)null);
                 });
 
@@ -606,6 +615,8 @@ namespace SmartBase.Database.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Ts");
 
                     b.HasIndex("RecipientKey", "Id");
 

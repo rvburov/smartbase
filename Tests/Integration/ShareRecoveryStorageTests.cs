@@ -233,6 +233,63 @@ public sealed class ShareRecoveryStorageTests : IDisposable
         finally { NetworkPath.Forget(otherPath); }
     }
 
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("delete")]
+    [InlineData("from")]
+    [InlineData("to")]
+    public void Collection_job_rechecks_shared_file_before_a_queued_operation(string operation)
+    {
+        using var db = OpenWithRecord(1, FilePath, "исходная");
+        using var local = new TempDatabase(3, "вторая");
+        var remote = db.Constructor;
+        var col = db.Context.DbRecords.Select(r => r.CollectionId).Single();
+        var src = SampleData.AddCollection(local.Constructor).Id!.Value;
+        SampleData.AddRecord(local.Constructor, src, "местная");
+        var other = Directory.CreateDirectory(Path.Combine(_root, "replacement")).FullName;
+        var otherPath = Path.Combine(other, "data.db");
+        NetworkPath.ForceNetwork(otherPath);
+        try
+        {
+            using (var next = OpenWithRecord(2, otherPath, "чужая"))
+            {
+                Assert.NotEqual(remote.MountedBaseId, next.Constructor.MountedBaseId);
+                Assert.Equal(col, next.Context.DbRecords.Select(r => r.CollectionId).Single());
+                next.WaitMaintenance();
+            }
+            db.WaitMaintenance();
+            var before = File.ReadAllBytes(otherPath);
+            TakeOffline();
+            FileSystemQuirks.MoveFolder(other, Share);
+            void Start()
+            {
+                switch (operation)
+                {
+                    case "duplicate": remote.DuplicateCollectionIsolated(col); break;
+                    case "delete": remote.MarkCollectionForDelete(col); break;
+                    case "from":
+                        local.Constructor.MoveCollectionIsolated(FilePath, col, null,
+                            sourceDbId: remote.MountedBaseId, targetDbId: local.Constructor.MountedBaseId);
+                        break;
+                    case "to":
+                        remote.MoveCollectionIsolated(local.Path, src, null,
+                            sourceDbId: local.Constructor.MountedBaseId, targetDbId: remote.MountedBaseId);
+                        break;
+                }
+            }
+            Assert.Throws<IOException>(Start);
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
+            Assert.Equal("местная", Title(local.Manager));
+            AssertStored("чужая");
+            FileSystemQuirks.MoveFolder(Share, other);
+            FileSystemQuirks.MoveFolder(Offline, Share);
+            Assert.Equal("исходная", Title(db));
+            Assert.True(remote.DuplicateCollectionIsolated(col) > 0);
+            Assert.Equal(2, db.Context.DbRecords.Count());
+        }
+        finally { NetworkPath.Forget(otherPath); }
+    }
+
     private static DatabaseManager OpenWithRecord(int id, string path, string title)
     {
         var db = DatabaseManager.Open(id, "общая", path);

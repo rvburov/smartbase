@@ -108,6 +108,8 @@ public partial class SettingsView : UserControl
         {
             AppTheme.Changed     += SyncThemeCombo;
             Scaling.ScaleChanged += SyncScaleSlider;
+            ShortcutSettings.Changed += RefreshShortcuts;
+            RefreshShortcuts();
             SyncThemeCombo();
             SyncScaleSlider(Scaling.Current);
         };
@@ -115,6 +117,7 @@ public partial class SettingsView : UserControl
         {
             AppTheme.Changed     -= SyncThemeCombo;
             Scaling.ScaleChanged -= SyncScaleSlider;
+            ShortcutSettings.Changed -= RefreshShortcuts;
         };
 
         // Применение — только после отпускания ползунка. Tunnel-обработчики видят

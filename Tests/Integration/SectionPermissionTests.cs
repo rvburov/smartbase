@@ -38,8 +38,15 @@ public sealed class SectionPermissionTests
         repo.AddCalendarRecord(Event(open));
         var end = Day.AddDays(1);
         Assert.Equal(2, repo.GetCalendarRecordsByRange(Day, end).Count);
+        var notices = new Notifications.DueEventCache();
+        // События уже попали в пятиминутное окно до отзыва доступа.
+        Assert.Empty(notices.Decide([db.Manager], _ => 1, Day, Day.AddHours(9).AddMinutes(-1), 5).Banners);
         var columns = repo.GetExportColumnsIsolated(hidden, false);
         Restrict(db, hidden, PermAction.ViewCollection);
+        Assert.Equal(open, Assert.Single(notices.Decide([db.Manager], _ => 1,
+            Day.AddHours(9).AddMinutes(-1), Day.AddHours(9), 5).Banners).Record!.CollectionId);
+        Assert.Equal(open, Assert.Single(repo.ReadNotificationStartsIsolated(db.Manager.DbId, Day, end, 6)).CollectionId);
+        Assert.Equal(1, repo.CountNotificationStartsIsolated(Day, end));
         Assert.Throws<PermissionDeniedException>(() => repo.GetExportColumnsIsolated(hidden, false));
         Assert.Throws<PermissionDeniedException>(() => repo.CountRecordsIsolated(hidden));
         Assert.Throws<PermissionDeniedException>(() => repo.ReadExportRowsIsolated(hidden, columns, false, default).ToList());

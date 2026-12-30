@@ -213,20 +213,19 @@ internal sealed class TaskVirtualList : IList<object>, IList, INotifyCollectionC
 
     private async Task LoadPageBackgroundAsync(int gen, int page)
     {
-        await _loadGate.WaitAsync();
-        try
+        if (!_pages.TryGetValue(page, out var owner)) return;
+        bool OwnsPage() => gen == _generation && ReferenceEquals(_pages.GetValueOrDefault(page), owner);
+        await SectionRead.FillPageAsync(_loadGate, () => OwnsPage() && _pending.Contains(page), async () =>
         {
-            if (gen != _generation) return;
-            if (!_pending.Contains(page) || !_pages.ContainsKey(page)) return;
 
             foreach (var (e, local, n, slot) in Segments(page))
             {
                 var part = await LoadSliceAsync(e, local, n);
-                if (gen != _generation) return;
+                if (!OwnsPage()) return;
 
                 Dispatcher.UIThread.Post(() =>
                 {
-                    if (gen != _generation) return;
+                    if (!OwnsPage()) return;
                     if (!_pages.TryGetValue(page, out var rows)) return;
                     for (var i = 0; i < part.Count && slot + i < rows.Length; i++)
                         if (rows[slot + i] is TaskCardVm card)
@@ -237,16 +236,11 @@ internal sealed class TaskVirtualList : IList<object>, IList, INotifyCollectionC
                 });
             }
             _pending.Remove(page);
-        }
-        catch
+        }, () =>
         {
-            // Фоновая ошибка (база занята, пропали права) — строки останутся «Загрузка…»
-            // до следующего запроса той же страницы. Валить раздел из-за одной страницы нельзя.
-        }
-        finally
-        {
-            _loadGate.Release();
-        }
+            _pending.Remove(page);
+            foreach (var row in owner.OfType<TaskCardVm>()) row.ShowReadFailure();
+        });
     }
 
     // Разбор страницы на куски по группам: (группа, номер первой карточки в ней, сколько, слот).

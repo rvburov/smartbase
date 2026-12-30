@@ -35,9 +35,11 @@ internal static class CollectionViewChecks
     /// <param name="records">Записей в большой коллекции (--records, по умолчанию 100 000).</param>
     /// <param name="keep">Папка, где база стенда остается между запусками (--big): 10 млн записей
     /// заполняются минутами, второй запуск берет готовую.</param>
-    public static int Run(double stallMs, double opsMs, bool trace, int records = 100_000, string? keep = null, bool openOnly = false)
+    public static int Run(double stallMs, double opsMs, bool trace, int records = 100_000, string? keep = null,
+        bool openOnly = false, bool scrollOnly = false, bool native = false)
     {
-        AppBuilder.Configure<SmartBase.App>()
+        if (native) SmartBase.Program.BuildAvaloniaApp().SetupWithoutStarting();
+        else AppBuilder.Configure<SmartBase.App>()
             .UseSkia()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
             .SetupWithoutStarting();
@@ -150,6 +152,56 @@ internal static class CollectionViewChecks
                 ExpectFixedHeights(view, "viewRow");
 
                 if (openOnly) return;
+
+                // Отдельный сценарий и для X11. В нем нет синтетической мыши
+                // или захвата буфера Headless. Полный сценарий views идет ниже.
+                if (scrollOnly)
+                {
+                    using var process = Process.GetCurrentProcess();
+                    async Task Measure(string display, string key)
+                    {
+                        probe.Step = display + ": прокрутка";
+                        var cpu = process.TotalProcessorTime;
+                        var watch = Stopwatch.StartNew();
+                        var (empty, placeholders) = await ScrollAsync(scroll, view);
+                        watch.Stop();
+                        var used = process.TotalProcessorTime - cpu;
+                        var end = view.Probe;
+                        Console.WriteLine($"view_scroll layout={key} native={native} ms={watch.ElapsedMilliseconds} " +
+                            $"cpu_ms={(long)used.TotalMilliseconds} empty={empty} loading={placeholders} end={end.End}");
+                        Expect(empty == 0, $"{display}, при прокрутке нет пустых мест");
+                        Expect(!end.Busy && end.Visible > 0 && end.Loading == 0 && end.End == records,
+                            $"{display}, готовы последние записи");
+                        ExpectWindow(view, scroll, display);
+                        probe.Step = "";
+                        await Task.Delay(250);
+                    }
+
+                    await Measure("список", "list");
+                    probe.Step = "карточки: открытие";
+                    view.Load(repo, collection, mode: CollectionViewLayout.Cards);
+                    Expect(await WaitAsync(() => view.Probe is { Busy: false, Start: 0, End: > 0, Loading: 0 } p
+                        && p.Total == records && p.Visible > 0 && p.Blank == 0, 30_000),
+                        "видно первое окно карточек");
+                    await Measure("карточки", "cards");
+                    return;
+                }
+
+                probe.Step = "список: отключение и возврат";
+                var pitch = view.Probe.Pitch;
+                // Масштаб окна оборачивает содержимое в LayoutTransformControl.
+                // Возвращаем тот же корень вместе с его дочерними элементами.
+                var content = window.Content;
+                window.Content = null;
+                ConstructorSettings.SetListDescription(true);
+                await Task.Delay(200);
+                Expect(!view.Probe.Busy && view.Probe.Pitch == pitch, "снятый список не перечитывает строки при изменении настроек");
+                window.Content = content;
+                Expect(await WaitAsync(() => !view.Probe.Busy && view.Probe.Pitch == pitch + 14),
+                    "после возврата учтена настройка, измененная при закрытом списке");
+                ConstructorSettings.SetListDescription(false);
+                Expect(await WaitAsync(() => !view.Probe.Busy && view.Probe.Pitch == pitch),
+                    "список снова принимает изменения настроек");
 
                 probe.Step = "список: прокрутка";
                 var (blank, loading) = await ScrollAsync(scroll, view);
@@ -859,7 +911,12 @@ internal static class CollectionViewChecks
         foreach (var group in stalls.GroupBy(s => s.Step))
             Console.WriteLine($"  {group.Key}: {group.Count()}, от {Limit(group.Key)} мс: {group.Count(s => s.Ms >= Limit(group.Key))}, " +
                               $"самая долгая {group.Max(s => s.Ms):F0} мс");
-        var longest = stalls.OrderByDescending(s => s.Ms).Take(3).ToList();
+        // Разовое построение окна может вытеснить из первых трех строк все
+        // паузы прокрутки. Показываем отдельно худшие прыжки каждого вида.
+        var longest = stalls.OrderByDescending(s => s.Ms).Take(3)
+            .Union(stalls.Where(s => s.Step.Contains("прокрутка", StringComparison.Ordinal))
+                .GroupBy(s => s.Step).SelectMany(g => g.OrderByDescending(s => s.Ms).Take(3)))
+            .ToList();
         if (sampler is not null && uiThread != 0 && longest.Count > 0)
         {
             var spans = longest.Select(s => new Sampler.Span(s.StartUtc, s.StartUtc.AddMilliseconds(s.Ms), s.Step)).ToList();

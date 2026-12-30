@@ -182,13 +182,12 @@ public partial class ConstructorRepository
     public Task<Dictionary<int, Dictionary<int, string>>> ReadDatePeriodsAsync(IReadOnlyList<int> recordIds,
         IReadOnlyList<int>? fieldIds = null, CancellationToken ct = default)
     {
-        var path = DbPath;
         var permissions = Permissions;
         var ids = recordIds.ToArray();
         var selected = fieldIds?.ToArray();
         return Task.Run(() =>
         {
-            using var context = new AppDbContext(path);
+            using var context = db.Fork();
             context.ApplyPerformancePragmas();
             return new ConstructorRepository(context) { Permissions = permissions }
                 .ReadDatePeriods(ids, selected, ct: ct);
@@ -290,14 +289,13 @@ public partial class ConstructorRepository
     public Task RecalculateDatePeriodsAsync(IReadOnlyList<int> recordIds, IReadOnlyList<int>? fieldIds = null,
         CancellationToken ct = default)
     {
-        var path = DbPath;
         var permissions = Permissions;
         var ids = recordIds.ToArray();
         var selected = fieldIds?.ToArray();
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
-            using var context = new AppDbContext(path);
+            using var context = db.Fork();
             context.ApplyPerformancePragmas();
             new ConstructorRepository(context) { Permissions = permissions }
                 .RecalculateDatePeriods(ids, selected, ct);

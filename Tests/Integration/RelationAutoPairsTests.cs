@@ -67,6 +67,32 @@ public sealed class RelationAutoPairsTests
     }
 
     [Fact]
+    public void Editing_the_second_key_checks_both_old_and_new_matches_but_not_other_first_keys()
+    {
+        using var f = new Fixture();
+        var head = f.Client("Головной офис", "7700", "01");
+        var other = f.Client("Другой", "7800", "01");
+        var first = f.Order("Прежний", "7700", "01");
+        var next = f.Order("Новый", "7700", "");
+        var untouched = f.Order("Другой", "7800", "01");
+        var field = f.Proposed(f.InnAndKpp(), single: false);
+        f.Repo.SaveAutoRelationField(field, f.Repo.PreviewAutoRelation(field));
+        Assert.Equal([head], f.Links(first));
+        // Стороннюю правку без события обнаружит только общий пересчет.
+        f.Database.Context.DbFieldValues.Where(v => v.RecordId == untouched && v.FieldId == f.OrderInn)
+            .ExecuteUpdate(s => s.SetProperty(v => v.Value, "9900"));
+        f.Repo.SetFieldValue(head, f.Kpp, "");
+        Assert.Empty(f.Links(first));
+        Assert.Equal([head], f.Links(next));
+        Assert.Equal([other], f.Links(untouched));
+        f.Repo.SetFieldValue(next, f.OrderInn, "");
+        Assert.Empty(f.Links(next));
+        Assert.Equal([other], f.Links(untouched));
+        Assert.True(f.Repo.ApplyAutoRelation(f.Relation).Applied);
+        Assert.Empty(f.Links(untouched));
+    }
+
+    [Fact]
     public void Branches_with_the_same_inn_are_told_apart_by_kpp()
     {
         using var f = new Fixture();

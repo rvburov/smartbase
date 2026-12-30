@@ -233,6 +233,7 @@ public partial class ListView : UserControl
 
         if (fresh)
         {
+            _list?.Cancel();
             _list = null;
             EmptyHint.IsVisible = false;
             EventsList.IsHitTestVisible = false;
@@ -289,8 +290,9 @@ public partial class ListView : UserControl
         int gen, List<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
         DateTime dayStart, DateTime dayEnd, bool isPast,
         bool fresh, CalendarRecord? anchorRecord, double oldOffset,
-        HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection)
+        HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection, SectionRead.Batch? recovery = null)
     {
+        var batch = recovery ?? new SectionRead.Batch();
         CalendarDayVirtualList list;
         try
         {
@@ -299,13 +301,14 @@ public partial class ListView : UserControl
             if (!_dayCountsCache.TryGetValue(dayStart, out var counts))
             {
                 counts = await Task.WhenAll(dbs.Select(d => d.active is { Count: 0 } ? Task.FromResult(0)
-                    : d.repo.CountCalendarDayEventsAsync(dayStart, dayEnd, d.active)));
+                    : batch.CountAsync(d.repo, $"База {d.dbId}",
+                        () => d.repo.CountCalendarDayEventsAsync(dayStart, dayEnd, d.active))));
                 if (gen != _loadGeneration) return;   // пока считали — открыли другой день
-                _dayCountsCache[dayStart] = counts;
+                if (!batch.Missed) _dayCountsCache[dayStart] = counts;
             }
             var total = counts.Sum();
             List<CalendarRecord> rows = total is > 0 and <= CalendarDayVirtualList.MemCap
-                ? await CalendarDayPager.ReadWindowAsync(dbs, dayStart, dayEnd, total, counts) : [];
+                ? await CalendarDayPager.ReadWindowAsync(dbs, dayStart, dayEnd, total, counts, batch) : [];
             if (gen != _loadGeneration) return;
             list = new CalendarDayVirtualList(dbs, counts, dayStart, dayEnd, isPast, preserveSelection, rows);
         }
@@ -322,12 +325,16 @@ public partial class ListView : UserControl
             return;
         }
         if (gen != _loadGeneration) return;
+        _list?.Cancel();
         _list = list;
         EventsList.IsHitTestVisible = true;
         EventsList.ItemsSource = list;
-        EmptyHint.Text      = "Нет записей";
+        EmptyHint.Text      = batch.Missed ? "Часть баз пока недоступна" : "Нет записей";
         EmptyHint.IsVisible = list.Count == 0;
         ApplyPosition(gen, list, fresh, anchorRecord, oldOffset);
+        if (await batch.RetryAsync(() => gen == _loadGeneration && IsEffectivelyVisible))
+            await LoadCountsThenBuildAsync(gen, dbs, dayStart, dayEnd, isPast,
+                false, null, ListScroll.Offset.Y, preserveSelection, batch);
     }
 
     // Позиция после подмены списка (после отрисовки — нужен Extent): свежая загрузка — наверх;
@@ -497,6 +504,7 @@ public partial class EventListItem : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsEvent))]
     private bool _isLoadingPlaceholder;
+    [ObservableProperty] private string _loadingText = "Загрузка…";
 
     public bool IsEvent => !IsLoadingPlaceholder;
 

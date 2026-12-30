@@ -25,6 +25,28 @@ public static class AppLog
     private const int SelfLogLimit = 20;
     private static int _selfLogCount;
 
+    // Приемник SQLite присылает в SelfLog и обычные сообщения о каждой порции.
+    // За первые секунды они расходовали все 20 записей резерва для реальных сбоев.
+    // Пропускаем только известные полные строки. Неизвестный формат оставляем.
+    internal static bool IsSinkActivity(string message)
+    {
+        var line = message.AsSpan().TrimEnd();
+        int space = line.IndexOf(' ');
+        if (space < 0 || !DateTime.TryParseExact(line[..space], "O", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind, out _)) return false;
+        var body = line[(space + 1)..];
+        const string send = "Sending batch of ", logs = " logs", deleted = " records deleted";
+        const string cleanup = "Deleting log entries older than ";
+        if (body.StartsWith(send, StringComparison.Ordinal) && body.EndsWith(logs, StringComparison.Ordinal)
+            && body.Length > send.Length + logs.Length)
+            return uint.TryParse(body[send.Length..^logs.Length], out _);
+        if (body.EndsWith(deleted, StringComparison.Ordinal))
+            return uint.TryParse(body[..^deleted.Length], out _);
+        return body.StartsWith(cleanup, StringComparison.Ordinal)
+            && DateTimeOffset.TryParse(body[cleanup.Length..], System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out _);
+    }
+
     /// <summary>Настроить и запустить глобальный логгер. Вызывать один раз на старте
     /// (Program.Main), после создания папки данных (AppSettings.EnsureCreated).</summary>
     public static void Init()
@@ -34,6 +56,7 @@ public static class AppLog
         // независимый crash.log (см. CrashLog), чтобы отказ приемника был виден хоть где-то.
         Serilog.Debugging.SelfLog.Enable(message =>
         {
+            if (Volatile.Read(ref _selfLogCount) >= SelfLogLimit || IsSinkActivity(message)) return;
             if (Interlocked.Increment(ref _selfLogCount) <= SelfLogLimit)
                 CrashLog.Append("serilog", message);
         });

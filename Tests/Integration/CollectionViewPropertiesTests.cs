@@ -40,6 +40,34 @@ public sealed class CollectionViewPropertiesTests
         CheckFirstWindow(db.Constructor);
     }
 
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public void Hidden_rows_have_a_partial_index_and_restoring_visibility_keeps_the_style(string provider)
+    {
+        using var fixture = new MultiUserTestDatabase(provider);
+        var repo = fixture.Repo;
+        var col = SampleData.AddCollection(repo, "С оформлением").Id!.Value;
+        var other = SampleData.AddCollection(repo, "Другая").Id!.Value;
+        var id = SampleData.AddRecord(repo, col, "Строка").Id!.Value;
+        repo.SetRowStyle(col, [id], StyleAspect.Background, "#FF0000");
+        Assert.False(repo.HasHiddenRecords(col));
+        repo.SaveRecordDisplay(col, [(id, false, 1)]);
+        Assert.True(repo.HasHiddenRecords(col));
+        Assert.False(repo.HasHiddenRecords(other));
+        repo.SaveRecordDisplay(col, [(id, true, 1)]);
+        Assert.False(repo.HasHiddenRecords(col));
+        Assert.Equal("#FF0000", repo.GetRowStyles(col)[id].Bg);
+
+        using var read = fixture.OpenContext();
+        var definition = read.IsPostgres
+            ? read.Database.SqlQueryRaw<string>(
+                """SELECT indexdef AS "Value" FROM pg_indexes WHERE tablename = 'record_display' AND indexname = 'IX_record_display_hidden'""")
+            : read.Database.SqlQueryRaw<string>(
+                """SELECT sql AS "Value" FROM sqlite_master WHERE tbl_name = 'record_display' AND name = 'IX_record_display_hidden'""");
+        Assert.Matches(@"(?i)WHERE\s+\(?visible\s*=\s*0", Assert.Single(definition));
+    }
+
     private static void CheckFirstWindow(ConstructorRepository repo)
     {
         var (_, col, a, b, c) = Seed(repo);
@@ -54,6 +82,31 @@ public sealed class CollectionViewPropertiesTests
         Assert.Equal("#FF0000", Assert.Single(styles).Value.Bg);
         Assert.Equal(repo.GetRowStyles(col)[last], styles[last]);
         Assert.Empty(repo.GetRowStyles(col, []));
+
+        // Цвета и метки сброса страницы совпадают с точечным чтением EF.
+        repo.SetColumnStyle(col, [b], StyleAspect.Background, "#008000");
+        repo.SetRowStyle(col, [last], StyleAspect.Background, null);
+        repo.SetRowStyle(col, [first], StyleAspect.VAlign, "bottom");
+        repo.SetCellStyle(col, [(first, b), (last, a)], StyleAspect.Background, "#4080FF");
+        repo.SetCellStyle(col, [(last, c)], StyleAspect.HAlign, "right");
+        var target = repo.ReadPageStyles(col, [last]);
+        Assert.Equal(last, Assert.Single(target.Rows).Key);
+        Assert.Equal(repo.GetRowStyles(col)[last], target.Rows[last]);
+        Assert.Null(target.Rows[last].Bg);
+        Assert.True(target.Rows[last].At.Bg > 0);
+        Assert.Equal(last, Assert.Single(target.Cells).Key);
+        Assert.Equal(repo.GetCellStylesBatch(col, [last])[last], target.Cells[last]);
+        var pages = repo.ReadPageStyles(col, [first, .. Enumerable.Repeat(-1, 199), last, first]);
+        Assert.Equal(repo.GetRowStyles(col), pages.Rows);
+        Assert.Equal(2, pages.Cells.Count);
+        Assert.Equal(repo.GetCellStylesBatch(col, [first])[first], pages.Cells[first]);
+        Assert.Equal(target.Cells[last], pages.Cells[last]);
+        var empty = repo.ReadPageStyles(col, []);
+        Assert.Empty(empty.Cells);
+        Assert.Empty(empty.Rows);
+        var other = repo.ReadPageStyles(-1, [first, last]);
+        Assert.Empty(other.Cells);
+        Assert.Empty(other.Rows);
 
         Choose(repo, col, a, b, c);
         repo.SetSystemFieldName(col, Title, "Заголовок", "Название");

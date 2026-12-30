@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using SmartBase.ViewModels.ConstructorDb;
 
 namespace SmartBase.Tests.Integration;
@@ -10,6 +11,48 @@ namespace SmartBase.Tests.Integration;
 /// </summary>
 public sealed class RecordPageTitleTests
 {
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public void Saving_the_same_title_keeps_the_author_and_timestamp(string provider)
+    {
+        using var db = new MultiUserTestDatabase(provider);
+        var col = SampleData.AddCollection(db.Repo, "Проекты").Id!.Value;
+        var record = SampleData.AddRecord(db.Repo, col, "Заказ").Id!.Value;
+        using var read = db.OpenContext();
+        const string stamp = "2020-02-01T13:27:48.0000000+00:00";
+        read.DbRecords.Where(r => r.Id == record).ExecuteUpdate(s => s
+            .SetProperty(r => r.UpdatedBy, "Сотрудник").SetProperty(r => r.UpdatedAt, stamp));
+        var count = read.ChangeLog.Count();
+        db.Repo.SetRecordTitle(record, "Заказ");
+        var same = read.DbRecords.AsNoTracking().Single(r => r.Id == record);
+        Assert.Equal(stamp, same.UpdatedAt);
+        Assert.Equal("Сотрудник", same.UpdatedBy);
+        Assert.Equal(count, read.ChangeLog.Count());
+    }
+
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public void Reopening_the_record_reads_a_committed_title_without_tracking_visited_rows(string provider)
+    {
+        using var db = new MultiUserTestDatabase(provider);
+        var col = SampleData.AddCollection(db.Repo, "Заказы").Id!.Value;
+        var record = SampleData.AddRecord(db.Repo, col, "Исходное").Id!.Value;
+        using var reader = db.OpenContext();
+        var repo = new Database.Repositories.ConstructorRepository(reader);
+        Assert.Equal("Исходное", repo.GetRecord(record)?.Title);
+        var tracked = reader.ChangeTracker.Entries<Database.Entities.DbRecordEntity>().Count();
+        // В этом контексте до открытия карточки могла быть правка этой же строки.
+        _ = reader.DbRecords.Find(record);
+        db.Repo.SetRecordTitle(record, "Название из соседнего окна");
+        var card = new RecordPageViewModel(repo, record, col);
+        Assert.Equal("Название из соседнего окна", card.EditableTitle);
+        db.Repo.DeleteRecord(record);
+        Assert.Null(repo.GetRecord(record));
+        Assert.Equal(0, tracked);
+    }
+
     private static List<string> Order(RecordPageViewModel vm) =>
         vm.OrderedItems.Select(i => i switch
         {

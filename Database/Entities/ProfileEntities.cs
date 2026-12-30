@@ -68,6 +68,8 @@ public class ChangeLogEntity
     public string TargetType { get; set; } = "";  // collection/group/field/record/records
     public string TargetName { get; set; } = "";  // снапшот имени объекта
     public string? CollectionName { get; set; }   // контекст для записей/свойств
+    // Только номера, без самих значений. NULL — старая версия или широкая операция.
+    public string? ScopeJson { get; set; }
     public long?  Count     { get; set; }         // для пакетных операций
     // Готовый короткий текст «до → после» (Utils/ChangeDetail): переименования и правки
     // значений; длинные тексты свернуты до изменившегося фрагмента еще при записи —

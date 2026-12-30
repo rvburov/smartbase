@@ -16,6 +16,12 @@ public sealed record RelationComputedConfig(int RelationFieldId, string TargetFi
     /// <summary>Итог по числам — нужен числовой тип свойства цели.</summary>
     public static bool IsNumberAggregate(string? aggregate) => aggregate is "sum" or "avg" or "min" or "max";
 
+    // Сохранение свойства и обе проверки целостности должны одинаково
+    // определять, подходит ли тип цели для выбранного итога.
+    internal bool AcceptsTargetType(string fieldType) =>
+        IsNumberAggregate(Aggregate) ? fieldType is "number" or "rollup" or "date_period"
+        : !IsDateAggregate(Aggregate) || FieldTypeInfo.IsDateLike(fieldType);
+
     public static RelationComputedConfig? FromConfig(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;

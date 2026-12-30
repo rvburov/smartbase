@@ -384,6 +384,8 @@ public sealed class DatePeriodScalingTests
             _all = DiagnosticListener.AllListeners.Subscribe(this);
         }
 
+        internal string[] Snapshot => _commands.ToArray();
+
         internal void AssertBounded()
         {
             Assert.NotEmpty(_commands);

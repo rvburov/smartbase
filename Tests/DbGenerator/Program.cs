@@ -67,6 +67,9 @@ internal static class Program
         SQLitePCL.Batteries_V2.Init();
         Console.OutputEncoding = System.Text.Encoding.UTF8;   // вывод в файл (> log) читаем как UTF-8
 
+        if (args.Contains("--mirror-wide"))
+            return WideMirror.Run(ArgStr(args, "--mirror-wide"), ArgStr(args, "--pg"));
+
         var force  = args.Contains("--force");
         var total  = ArgLong(args, "--count") ?? DefaultTotal;
         var dbPath = ArgStr(args, "--out") ?? Path.Combine("Tests", "test_database.db");

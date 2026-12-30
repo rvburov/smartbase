@@ -82,7 +82,8 @@ public partial class ConstructorRepository
                     ConfigJson:   rdr.IsDBNull(6) ? null : rdr.GetString(6)));
         }
         finally { if (opened) conn.Close(); }
-        result.RemoveAll(f => !CanView(f.CollectionId));
+        var hidden = VanishingCollectionIds();
+        result.RemoveAll(f => !CanView(f.CollectionId) || hidden?.Contains(f.CollectionId) == true);
         return result;
     }
 
@@ -166,14 +167,18 @@ public partial class ConstructorRepository
     /// <summary>
     /// Коллекции с включенным полем-исполнителем — те, что участвуют в задачах. Ими боковая
     /// панель задач ограничивает список, когда включена настройка «Только коллекции с
-    /// исполнителем». Один запрос на базу.
+    /// исполнителем». Незаконченные копии не участвуют.
     /// </summary>
-    public HashSet<int> GetTaskCollectionIds() =>
-        db.DbFields.AsNoTracking()
-          .Where(f => f.FieldType == "user" && f.IsTaskExec)
-          .Select(f => f.CollectionId)
-          .Distinct().AsEnumerable().Where(CanView)
-          .ToHashSet();
+    public HashSet<int> GetTaskCollectionIds()
+    {
+        var ids = db.DbFields.AsNoTracking()
+            .Where(f => f.FieldType == "user" && f.IsTaskExec)
+            .Select(f => f.CollectionId)
+            .Distinct().AsEnumerable().Where(CanView)
+            .ToHashSet();
+        if (VanishingCollectionIds() is { } hidden) ids.ExceptWith(hidden);
+        return ids;
+    }
 
     // ── Стадии ────────────────────────────────────────────────────────────────
 
@@ -465,8 +470,12 @@ public partial class ConstructorRepository
     /// </summary>
     public List<TaskRecord> GetTaskRecords(ISet<int>? activeIds = null, int limit = 1000)
     {
-        if (Permissions is { IsAdmin: false })
-            activeIds = activeIds is null ? GetTaskCollectionIds() : activeIds.Where(CanView).ToHashSet();
+        if (activeIds is null) activeIds = GetTaskCollectionIds();
+        else
+        {
+            var hidden = VanishingCollectionIds();
+            activeIds = activeIds.Where(id => CanView(id) && hidden?.Contains(id) != true).ToHashSet();
+        }
         var result = new List<TaskRecord>();
         if (activeIds is { Count: 0 }) return result;
 
@@ -559,7 +568,7 @@ public partial class ConstructorRepository
     public Task<List<TaskRecord>> LoadTasksAsync(ISet<int>? activeIds = null, int limit = 1000) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx).GetTaskRecords(activeIds, limit);
         });
@@ -581,13 +590,14 @@ public partial class ConstructorRepository
     /// стоило 3 с на коллекции в полмиллиона при каждом открытии раздела.
     /// </summary>
     public Dictionary<int, (int Total, int Done)> CountTasksByCollection(ISet<int>? activeIds = null) =>
-        CountTasksWithFirstId(activeIds, ReadTaskRoleFields())
+        ReadTaskCounts(activeIds, ReadTaskRoleFields(), includeFirstId: false)
             .ToDictionary(kv => kv.Key, kv => (kv.Value.Total, kv.Value.Done));
 
-    // То же плюс наименьший Id записи коллекции — нижняя граница прохода страниц «без срока»
-    // в порядке Id (см. TasksPaging.ViewParts). MIN берется тем же проходом по индексу, что COUNT.
-    private Dictionary<int, (int Total, int Done, int FirstId)> CountTasksWithFirstId(ISet<int>? activeIds,
-                                                                                    List<TaskRoleField> roles)
+    // В SQLite индекс (CollectionId, Position) содержит также rowid. В PostgreSQL в нем нет Id,
+    // поэтому добавление MIN(Id) вынуждало читать таблицу записей вместо подсчета по индексу.
+    // Нижняя граница прохода страниц «без срока» нужна только SQLite (см. TasksPaging.ViewParts).
+    private Dictionary<int, (int Total, int Done, int FirstId)> ReadTaskCounts(
+        ISet<int>? activeIds, List<TaskRoleField> roles, bool includeFirstId)
     {
         var result = new Dictionary<int, (int Total, int Done, int FirstId)>();
         if (activeIds is { Count: 0 }) return result;
@@ -620,7 +630,7 @@ public partial class ConstructorRepository
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText = $@"
-                    SELECT CollectionId, COUNT(*), MIN(Id)
+                    SELECT CollectionId, COUNT(*), {(includeFirstId ? "MIN(Id)" : "0")}
                     FROM db_records
                     WHERE CollectionId IN ({string.Join(",", taskCollections)})
                     GROUP BY CollectionId";
@@ -656,7 +666,7 @@ public partial class ConstructorRepository
     public Task<Dictionary<int, (int Total, int Done)>> CountTasksByCollectionAsync(ISet<int>? activeIds = null) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx).CountTasksByCollection(activeIds);
         });

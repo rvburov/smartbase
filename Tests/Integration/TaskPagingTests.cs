@@ -19,6 +19,45 @@ namespace SmartBase.Tests.Integration;
 /// </summary>
 public sealed class TaskPagingTests
 {
+    [SkippableTheory]
+    [InlineData("sqlite", false)]
+    [InlineData("postgres", false)]
+    [InlineData("sqlite", true)]
+    [InlineData("postgres", true)]
+    public void Pending_copies_are_absent_in_calendar_tasks_and_notices_even_with_a_stale_selection(
+        string provider, bool branch)
+    {
+        using var f = new RelationIntegrityFixture(provider);
+        var db = f.Source;
+        var repo = db.Constructor;
+        int group = repo.AddGroup(new DbGroup { Name = "Копия группы" }).Id!.Value;
+        int col = SampleData.AddCollection(repo, "Копия", group).Id!.Value;
+        EnableTasks(repo, col);
+        int id = SampleData.AddRecord(repo, col, "Задача с датой").Id!.Value;
+        SetDue(repo, id, DueFieldOf(repo, col), AllView.Now);
+        var selected = new HashSet<int> { col };
+        var day = AllView.Now.Date;
+        var end = day.AddDays(1);
+        void Verify(int expected)
+        {
+            Assert.Equal(expected, repo.GetTaskRecords(selected).Count);
+            Assert.Equal(expected, repo.GetTaskRecords().Count);
+            Assert.Equal(expected, repo.GetTaskCollectionStats(selected).Count);
+            Assert.Equal(expected, repo.GetTaskRecordsByIds(col, [id]).Count);
+            Assert.Equal(expected, repo.GetCalendarRecordsByRange(day, end, selected).Count);
+            Assert.Equal(expected, repo.GetCalendarRecordsByRange(day, end).Count);
+            Assert.Equal(expected, repo.CountCalendarDayEvents(day, end, selected));
+            Assert.Equal(expected, repo.ReadNotificationStartsIsolated(db.DbId, day, end, 5).Count);
+        }
+        Verify(1);
+        var pending = ConstructorRepository.BeginPending(db.Context,
+            branch ? ConstructorRepository.PendingKind.DuplicateGroup : ConstructorRepository.PendingKind.DuplicateCollection,
+            branch ? group : col);
+        Verify(0);
+        ConstructorRepository.FinishPending(db.Context, pending);
+        Verify(1);
+    }
+
     // Коллекция с задачами: user-поле-исполнитель + авто-роли («Назначил», «Статус», «Дата»,
     // «Описание») — то же, что делает тумблер в сайдбаре.
     private static int EnableTasks(ConstructorRepository repo, int collectionId)
@@ -221,6 +260,50 @@ public sealed class TaskPagingTests
     }
 
     // ── Размеры и форма коллекции ────────────────────────────────────────────
+
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public void Day_totals_and_pills_follow_date_changes_without_double_counting_two_deadlines(string provider)
+    {
+        using var fixture = new RelationIntegrityFixture(provider);
+        var repo = fixture.Source.Constructor;
+        var col = SampleData.AddCollection(repo, "Проверка сроков").Id!.Value;
+        EnableTasks(repo, col);
+        var due = DueFieldOf(repo, col);
+        var a = SampleData.AddRecord(repo, col, "А").Id!.Value;
+        var b = SampleData.AddRecord(repo, col, "Б").Id!.Value;
+        var c = SampleData.AddRecord(repo, col, "В").Id!.Value;
+        var day = AllView.Now;
+        void Verify(int dated, int undone)
+        {
+            var stats = repo.GetTaskCollectionStats(new HashSet<int> { col });
+            var size = repo.CountTaskView(col, stats[col], AllView);
+            Assert.Equal(dated, size.Dated);
+            var noDue = AllView with { Kind = "NoDue" };
+            var counts = repo.CountTaskViews(stats, [AllView, noDue], 1000);
+            Assert.Equal(size.Total, counts["All"]);
+            Assert.Equal(size.Total - dated, counts["NoDue"]);
+            var active = repo.CountTaskViews(stats, [AllView with { HideDone = true }], 1000);
+            Assert.Equal(undone, active["All"]);
+        }
+        Verify(0, 3);
+        SetDue(repo, a, due, day);
+        SetDue(repo, b, due, day);
+        Verify(2, 3);
+        SetDue(repo, b, due, day.AddDays(1));
+        repo.SetFieldValue(c, repo.TaskRoleFields(col).StatusId!.Value, ConstructorRepository.TaskStatusDone);
+        Verify(2, 2);
+        repo.SetFieldValue(b, due, "");
+        Verify(1, 2);
+        var other = SampleData.AddField(repo, col, "Вторая дата", "date").Id!.Value;
+        repo.SetDateFieldVisible(other, true);
+        SetDue(repo, a, other, day);
+        SetDue(repo, c, other, day);
+        Verify(2, 2);
+        repo.DeleteRecord(a);
+        Verify(1, 1);
+    }
 
     [Fact]
     public void Stats_report_total_done_and_dated()

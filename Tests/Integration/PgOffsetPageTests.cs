@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using SmartBase.Database;
 
@@ -14,6 +15,43 @@ namespace SmartBase.Tests.Integration;
 public sealed class PgOffsetPageTests
 {
     private const int DbId = 134;
+
+    [SkippableFact]
+    public void First_and_last_page_let_the_planner_see_a_zero_offset()
+    {
+        using var fixture = new MultiUserTestDatabase("postgres");
+        var repo = fixture.Repo;
+        var collection = SampleData.AddCollection(repo, "Границы").Id!.Value;
+        SampleData.AddRecords(repo, collection, 3);
+
+        // Проверяем запрос, полученный PostgreSQL. Стоимость и время JIT
+        // на маленьком стенде не соответствуют базе с миллионами записей.
+        var database = fixture.Manager.Context.Database;
+        database.OpenConnection();
+        try
+        {
+            var reader = (NpgsqlConnection)database.GetDbConnection();
+            using var observer = new NpgsqlConnection(fixture.Path);
+            observer.Open();
+            using var last = new NpgsqlCommand("SELECT query FROM pg_stat_activity WHERE pid = @reader", observer);
+            last.Parameters.AddWithValue("reader", reader.ProcessID);
+            string Page(int skip, int? total = null)
+            {
+                var rows = repo.GetRecordsPage(collection, skip, 1, total: total);
+                Assert.Equal(skip < 3 ? 1 : 0, rows.Count);
+                var sql = Assert.IsType<string>(last.ExecuteScalar()).ToLowerInvariant();
+                Assert.Contains("db_records", sql);
+                Assert.Contains("offset", sql);
+                return sql;
+            }
+
+            const string hiddenOffset = @"offset\s*\(\s*select\b";
+            Assert.DoesNotMatch(hiddenOffset, Page(0));
+            Assert.DoesNotMatch(hiddenOffset, Page(2, 3));
+            Assert.Matches(hiddenOffset, Page(1_200));
+        }
+        finally { database.CloseConnection(); }
+    }
 
     [SkippableFact]
     public void Deep_offset_pages_match_the_full_order_with_ties_and_hidden_records()
@@ -42,7 +80,8 @@ public sealed class PgOffsetPageTests
                                  {(hidden ? "AND NOT EXISTS (SELECT 1 FROM record_display d WHERE d.collectionid = r.collectionid AND d.recordid = r.id AND d.visible = 0)" : "")}
                                  ORDER BY r.position, r.id");
             Assert.True(all.Count > 20_000);
-            var skips = new[] { 9_999, 10_000, 10_001, 10_002, all.Count / 2, all.Count / 2 + 1, all.Count - 10_001,
+            var skips = new[] { 0, 1, 200, 1_200, 2_400, 9_600, 9_999, 10_000, 10_001, 10_002,
+                                all.Count / 2, all.Count / 2 + 1, all.Count - 10_001, all.Count - 2_425,
                                 all.Count - 26, all.Count - 25, all.Count - 1, all.Count, all.Count + 5 };
             foreach (var total in new int?[] { null, all.Count })
                 foreach (var skip in skips)
@@ -53,6 +92,18 @@ public sealed class PgOffsetPageTests
                         $"skip {skip}, скрытые {hidden}, число {total?.ToString() ?? "нет"}: " +
                         $"ждали {string.Join(",", expected.Take(5))}…, пришло {string.Join(",", page.Take(5))}… ({page.Count})");
                 }
+        }
+        // Между позициями зазоры, нули и отрицательные значения. При разных
+        // позициях на границе второй проход индекса не требуется. В конце
+        // у пары остается только одна строка — она уже за пределами запроса.
+        Exec(cs, $"UPDATE db_records SET Position = (15000 - Id) * 10 WHERE CollectionId = {col}");
+        var distinct = Ids(cs, $"SELECT Id FROM db_records WHERE CollectionId = {col} ORDER BY Position, Id");
+        foreach (var skip in new[] { 10_000, distinct.Count / 2, distinct.Count - 10_001,
+                   distinct.Count - 1, distinct.Count, distinct.Count + 1 })
+        {
+            var expected = distinct.Skip(skip).Take(1).ToArray();
+            Assert.Equal(expected, repo.GetRecordsPage(col, skip, 1).Select(r => r.Id!.Value));
+            Assert.Equal(expected, repo.GetRecordsPage(col, skip, 1, total: distinct.Count).Select(r => r.Id!.Value));
         }
     }
 

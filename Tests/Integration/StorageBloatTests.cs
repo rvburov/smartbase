@@ -16,6 +16,144 @@ namespace SmartBase.Tests.Integration;
 /// </summary>
 public sealed class StorageBloatTests
 {
+    [Fact]
+    public void A_queued_compaction_cannot_work_on_a_different_file_at_the_same_path()
+    {
+        using var db = new MultiUserTestDatabase("sqlite");
+        db.Manager.WaitMaintenance();
+        int id = db.Repo.EnsureRelationBaseId();
+        var col = SampleData.AddCollection(db.Repo, "Проверка").Id!.Value;
+        SampleData.AddRecord(db.Repo, col, "Осталась");
+        Assert.Throws<IOException>(() => DatabaseManager.CompactFile(db.Path, "Проверка", null,
+            expectedBaseId: id == int.MaxValue ? id - 1 : id + 1));
+        Assert.Equal(1, db.Repo.CountRecords(col));
+    }
+
+    [Fact]
+    public void Queued_compaction_rechecks_the_administrator_after_waiting()
+    {
+        using var db = new MultiUserTestDatabase("sqlite");
+        db.Manager.WaitMaintenance();
+        int id = db.Repo.EnsureRelationBaseId();
+        using var other = db.OpenContext();
+        Assert.Equal(1, other.DbUsers.Where(u => u.IsAdmin).ExecuteUpdate(s => s.SetProperty(u => u.IsAdmin, false)));
+        var failure = Assert.Throws<InvalidOperationException>(() =>
+            DatabaseManager.CompactFile(db.Path, "Проверка", null, expectedBaseId: id));
+        Assert.Contains("администратор", failure.Message);
+    }
+
+    [Fact]
+    public async Task A_queued_selection_is_cancelled_if_even_one_database_has_been_replaced()
+    {
+        using var first = new TempDatabase(dbId: 1, name: "Первая");
+        using var other = new TempDatabase(dbId: 2, name: "Вторая");
+        using var slot = await Core.HeavyWorkQueue.Shared.EnterAsync("Занято", "Проверка", publish: false);
+        Assert.NotNull(slot);
+        var databases = new List<(int DbId, string Name, ConstructorRepository Repo)>
+            { (1, "Первая", first.Constructor), (2, "Вторая", other.Constructor) };
+        var title = $"Проверка {Guid.NewGuid():N}";
+        var started = false;
+        var work = Views.SectionBatch.RunAsync(title, databases, [(1, "Один"), (2, "Два")], (_, _) => started = true);
+        var waiting = Assert.Single(Core.BackgroundJobs.All, j => j.Title == title);
+        try
+        {
+            Assert.True(waiting.Waiting);
+            Assert.Contains("Первая · Один", waiting.Detail);
+            Assert.Contains("Вторая · Два", waiting.Detail);
+            databases[1] = (2, "Вторая", first.Constructor);
+            slot.Dispose();
+            Assert.False(await work.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.False(started);
+        }
+        finally { Core.BackgroundJobs.Finish(waiting.Id); }
+    }
+
+    [Fact]
+    public void Closing_one_of_two_connections_does_not_remove_the_file_watcher()
+    {
+        using var db = new TempDatabase();
+        db.Manager.WaitMaintenance();
+        using (var second = DatabaseManager.Open(2, "other", db.Path)) second.WaitMaintenance();
+        db.Context.Database.OpenConnection();
+        db.Context.Database.ExecuteSqlRaw("CREATE TABLE wal_watchers AS SELECT zeroblob(65536) AS b");
+        Assert.True(WalCheckpointer.CheckSize(db.Path, 4096));
+        Assert.True(WalCheckpointer.WaitIdle(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public void A_failed_registration_leaves_no_wal_watcher()
+    {
+        var path = TempDatabase.NewTempPath();
+        try
+        {
+            using (var seed = DatabaseManager.Open(1, "seed", path))
+            {
+                seed.WaitMaintenance();
+                seed.Context.Database.ExecuteSqlRaw("""
+                    UPDATE db_users SET DisplayName = 'old-test-name';
+                    CREATE TRIGGER reject_login BEFORE UPDATE ON db_users
+                    BEGIN SELECT RAISE(ABORT, 'test registration failure'); END;
+                    """);
+            }
+            Assert.Throws<DbUpdateException>(() =>
+            {
+                using var rejected = DatabaseManager.Open(2, "rejected", path);
+            });
+            using var probe = new AppDbContext(path);
+            probe.Database.OpenConnection();
+            probe.Database.ExecuteSqlRaw("CREATE TABLE wal_rejected AS SELECT zeroblob(65536) AS b");
+            Assert.True(new FileInfo(path + "-wal").Length > 4096);
+            Assert.False(WalCheckpointer.CheckSize(path, 4096));
+        }
+        finally
+        {
+            WalCheckpointer.Unwatch(path);
+            TempDatabase.Cleanup(path);
+        }
+    }
+
+    [Fact]
+    public void Unchanged_wal_after_passive_checkpoint_is_not_scheduled_again()
+    {
+        using var db = new TempDatabase();
+        db.Manager.WaitMaintenance();
+        // Держим файл открытым, иначе само закрытие последнего соединения
+        // удалит журнал и проверка ничего не обнаружит.
+        db.Context.Database.OpenConnection();
+        db.Context.Database.ExecuteSqlRaw("CREATE TABLE chunk_test AS SELECT zeroblob(1048576) AS b");
+        var journal = db.Path + "-wal";
+        var before = new FileInfo(db.Path).Length;
+        const int threshold = 4096;
+        Assert.True(WalCheckpointer.CheckSize(db.Path, threshold));
+        Assert.True(WalCheckpointer.WaitIdle(TimeSpan.FromSeconds(30)));
+        Assert.True(new FileInfo(db.Path).Length > before);
+        Assert.True(new FileInfo(journal).Length > threshold);
+        for (var i = 0; i < 5; i++) Assert.False(WalCheckpointer.CheckSize(db.Path, threshold));
+        // Запись другого подключения видна и при грубой точности времени файла.
+        WalCheckpointer.Changed(db.Path);
+        Assert.True(WalCheckpointer.CheckSize(db.Path, threshold));
+        Assert.True(WalCheckpointer.WaitIdle(TimeSpan.FromSeconds(30)));
+        Assert.False(WalCheckpointer.CheckSize(db.Path, threshold));
+        db.Context.Database.ExecuteSqlRaw("INSERT INTO chunk_test VALUES(zeroblob(2097152))");
+        Assert.True(WalCheckpointer.CheckSize(db.Path, threshold));
+        Assert.True(WalCheckpointer.WaitIdle(TimeSpan.FromSeconds(30)));
+        Assert.Equal(2, db.Context.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM chunk_test").Single());
+    }
+
+    [Fact]
+    public async Task Closing_a_database_cancels_a_waiting_checkpoint_without_waiting_for_another_job()
+    {
+        using var db = new TempDatabase();
+        using var busy = await Core.HeavyWorkQueue.Shared.EnterAsync("Проверка очереди", "", publish: false);
+        WalCheckpointer.Schedule(db.Path);
+        Assert.True(SpinWait.SpinUntil(() => Core.BackgroundJobs.All.Any(j =>
+            j.Title == "Перенос журнала SQLite" && j.Waiting && j.Stop is null), TimeSpan.FromSeconds(5)));
+        Assert.DoesNotContain("перенос журнала базы", Logging.Diag.ActiveOperations);
+        await Task.Run(() => WalCheckpointer.Unwatch(db.Path)).WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.False(WalCheckpointer.Busy);
+        Assert.DoesNotContain(Core.BackgroundJobs.All, j => j.Title == "Перенос журнала SQLite");
+    }
+
     // ── 1. Пустые ячейки не хранятся ──────────────────────────────────────────
 
     /// <summary>Импорт таблицы: строк в db_field_values ровно столько, сколько НЕПУСТЫХ ячеек

@@ -290,7 +290,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         _rowStyles     = snapshot.RowStyles;
         _colStyles     = snapshot.ColumnStyles;
         _rowHeights    = rowResize ? new Dictionary<int, int>(snapshot.RowHeights) : [];
-        _hiddenRecords = snapshot.RecordDisplay.Any(kv => !kv.Value.Visible);
+        _hiddenRecords = snapshot.HasHidden ?? snapshot.RecordDisplay.Any(kv => !kv.Value.Visible);
         _filters       = filters ?? new Dictionary<string, HashSet<string>>();
         _sortKey       = sortKey;
         _sortAsc       = sortAsc;
@@ -473,7 +473,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
 
     // ── Оформление строк и колонок (меню «Изменить цвет», «Форматирование текста») ──
 
-    public RowStyle RowStyleOf(int recordId)    => _rowStyles.GetValueOrDefault(recordId);
+    public RowStyle RowStyleOf(int recordId) => _rowStyles.TryGetValue(recordId, out var local)
+        ? local : _rows?.StyleOf(recordId) ?? default;
     public RowStyle ColumnStyleOf(string key)   => _colStyles.GetValueOrDefault(key);
 
     /// <summary>Оформление строк уже записано в базу фасадом — обновить словарь и перерисовать:
@@ -485,7 +486,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         foreach (var id in recordIds)
         {
             var next = WithChanges(RowStyleOf(id), changes, at);
-            if (next.IsEmpty) _rowStyles.Remove(id); else _rowStyles[id] = next;
+            // Сброс цвета тоже перекрывает значение страницы, прочитанной до записи.
+            _rowStyles[id] = next;
         }
         Surface.RefreshSelectionVisuals();
     }
@@ -559,6 +561,11 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         RowSource source;
         try
         {
+            // Оставляем текущие строки на месте до завершения записи. Иначе
+            // при подмене строк ее подтверждение попадет только в старый список.
+            if (repo.UsesQueuedCellEdits)
+                await SharedCellEdits.BeforeRead(repo, _collectionId).WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
             source = await RowSourcePlanner.BuildAsync(repo, _collectionId, _snapshot!.Fields, filters, sortKey, sortAsc,
                                                        _hiddenRecords, ct);
         }
@@ -655,17 +662,13 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         try
         {
             var data = await repo.StructureReadAsync(r =>
-            {
-                var display = r.GetRecordDisplay(collection);
-                return (Display: display, Hidden: display.Any(kv => !kv.Value.Visible),
-                    Heights: manual ? r.GetRowHeights(collection) : [], Styles: r.GetRowStyles(collection));
-            }, request.Token);
+                (Hidden: r.HasHiddenRecords(collection), Heights: manual ? r.GetRowHeights(collection) : []), request.Token);
             if (!ReferenceEquals(_rowSettings, request) || _snapshot is null || !repo.CanReadRelationCollection(collection)) return;
             _rowSettings = null;
             _hiddenRecords = data.Hidden;
             if (generation == _layoutGeneration) _rowHeights = data.Heights;
-            _rowStyles = data.Styles;
-            ApplyRowSettings(data.Display, keepY);
+            _rowStyles = [];
+            ApplyRowSettings(keepY);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -680,12 +683,12 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         }
     }
 
-    private void ApplyRowSettings(Dictionary<int, (bool Visible, int Level)> display, bool keepY)
+    private void ApplyRowSettings(bool keepY)
     {
         if (_snapshot is null) return;
         var lastKnown  = _exactCount ?? _snapshot.VisibleRecordCount;
         _exactCount    = null;
-        _snapshot      = _snapshot with { RecordDisplay = display, RowHeights = _rowHeights, RowStyles = _rowStyles,
+        _snapshot      = _snapshot with { RecordDisplay = [], HasHidden = _hiddenRecords, RowHeights = _rowHeights, RowStyles = _rowStyles,
                                           CountIsEstimate = true, RecordCount = lastKnown, VisibleRecordCount = lastKnown };
         RefineCount();
         StartQuery(keepY, _rowsAttempt > 0 ? CanReplaceRows : null);
@@ -699,6 +702,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     /// мог уже учесть ее, и поправка посчитала бы записи дважды — тогда число уточняется.</summary>
     /// <summary>Обновление строк пересчитает весь список (отбор, сортировка, список еще считается),
     /// а не поправит загруженные страницы на месте.</summary>
+    [System.Diagnostics.CodeAnalysis.MemberNotNullWhen(false, nameof(_rows))]
     internal bool ReloadsAllRows => _rows is null || _rows.Source is not PlainRowSource || QueryPending;
 
     public void ReloadRowsStructural(int? countDelta = null, int? counted = null)
@@ -782,10 +786,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         var estimate = idList is null && _exactCount is null && snapshot.CountIsEstimate;
         var rows = new VirtualRowList(_repo!, _collectionId, snapshot.Fields,
                                       excludeHidden: _hiddenRecords, relLinks: _relLinks,
-                                      knownCount: known, source: source, countIsEstimate: estimate)
-        {
-            FirstFilled = SmartBase.Views.OpeningTimer.TakeTable(),
-        };
+                                      knownCount: known, source: source, countIsEstimate: estimate);
+        rows.MeasureOpening(SmartBase.Views.OpeningTimer.TakeTable());
         if (_rows is not null)
         {
             _rows.StopLoading();
@@ -799,7 +801,7 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         var (x, y) = (Surface.OffsetX, Surface.OffsetY);
         Surface.SetRowLayout(BuildRowLayout());
         Surface.Attach(rows, BuildLayout(),
-                       rid => _rowStyles.GetValueOrDefault(rid),
+                       RowStyleOf,
                        key => _colStyles.GetValueOrDefault(key),
                        _relLinks);
         Surface.OffsetX = keepX ? x : 0;
@@ -908,13 +910,24 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         if (!_manualRow || _rowHeights.Count == 0 || _rows is null || _repo is null) return;
 
         var rows = _rows;
-        if (rows.Source is IdListRowSource list)
+        var listed = (rows.Source as IdListRowSource)?.Ids;
+        var manual = _rowHeights.Keys.ToArray();
+        Dictionary<int, int> InList(IReadOnlyList<int> ids, CancellationToken token)
         {
-            var wanted = new HashSet<int>(_rowHeights.Keys);
+            var wanted = new HashSet<int>(manual);
             var found  = new Dictionary<int, int>();
-            for (var i = 0; i < list.Ids.Count && found.Count < wanted.Count; i++)
-                if (wanted.Contains(list.Ids[i])) found[list.Ids[i]] = i;
-            _rowIndexes = found;
+            for (var i = 0; i < ids.Count && found.Count < wanted.Count; i++)
+            {
+                if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+                if (wanted.Contains(ids[i])) found[ids[i]] = i;
+            }
+            return found;
+        }
+        // Отбор уже дает готовый неизменяемый порядок. На миллионах записей даже
+        // поиск редких ручных высот в таком списке не должен задержать первый кадр.
+        if (listed is { Count: <= 4096 } && manual.Length <= 4096)
+        {
+            _rowIndexes = InList(listed, default);
             Surface.SetRowLayout(BuildRowLayout());
             return;
         }
@@ -928,8 +941,10 @@ public sealed class GridPanel : Avalonia.Controls.Grid
             Dictionary<int, int> ranks;
             try
             {
-                ranks = await _repo.RankRecordsAsync(_collectionId, _rowHeights.Keys.ToList(), _hiddenRecords,
-                                                     sorted?.FieldId, sorted?.Asc ?? true, cts.Token);
+                ranks = listed is not null
+                    ? await Task.Run(() => InList(listed, cts.Token), cts.Token)
+                    : await _repo.RankRecordsAsync(_collectionId, manual, _hiddenRecords,
+                                                   sorted?.FieldId, sorted?.Asc ?? true, cts.Token);
             }
             catch (OperationCanceledException) { return; }
             catch (Exception ex) { DbErrors.HandleRead(ex, _repo?.DbPath); return; }
@@ -1058,9 +1073,8 @@ public sealed class GridPanel : Avalonia.Controls.Grid
         // доезжает до края, без поправки граница отлипает от курсора.
         var scrolled = Surface.OffsetX - _resizeStartOffsetX;
         var raw      = _resizeStartWidth + dx + scrolled;
-        var q        = Quant();
-        var next     = ColumnResize.Apply(MovableKeys(), _resizeBase, key, raw, _resizeFill);
-        foreach (var (k, w) in next) _widths[k] = Math.Max(q, Math.Round(w / q) * q);
+        var next     = ColumnResize.Apply(MovableKeys(), _resizeBase, key, raw, _resizeFill, Quant());
+        foreach (var (k, w) in next) _widths[k] = w;
         Surface.SetColumns(BuildLayout());
     }
 
@@ -1155,9 +1169,10 @@ public sealed class GridPanel : Avalonia.Controls.Grid
     public TableViewportRange VisibleRowRange()
     {
         var total = Math.Max(0, (_rows?.Count ?? 0) - 1);   // Count у списка = записи + строка «+»
-        if (total == 0) return TableViewportRange.Empty;
+        var pending = _rows?.CountIsEstimate == true;
+        if (total == 0) return pending ? TableViewportRange.Loading : TableViewportRange.Empty;
         var (first, last) = Surface.VisibleRows();
-        return TableViewportRange.FromSlots(first, last, total);
+        return TableViewportRange.FromSlots(first, last, total) with { Pending = pending };
     }
 
     // Наверх — только на изменение диапазона.

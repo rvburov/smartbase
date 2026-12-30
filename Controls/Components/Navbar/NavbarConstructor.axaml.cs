@@ -23,6 +23,7 @@ public partial class NavbarConstructor : UserControl
     public event EventHandler<Control>? ViewPropertiesRequested;
 
     private string _committedTitle = "";
+    internal string CurrentTitle => _committedTitle;
 
     public NavbarConstructor()
     {

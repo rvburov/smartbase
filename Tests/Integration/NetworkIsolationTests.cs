@@ -10,6 +10,66 @@ namespace SmartBase.Tests.Integration;
 public sealed class NetworkIsolationTests
 {
     [Fact]
+    public async Task Virtual_page_retries_transient_errors_releases_slots_and_respects_replacement()
+    {
+        using var gate = new SemaphoreSlim(1);
+        int reads = 0, fails = 0;
+        bool current = true;
+        await SectionRead.FillPageAsync(gate, () => current, () =>
+            ++reads < 2 ? throw new TimeoutException() : Task.CompletedTask, () => fails++);
+        Assert.Equal(2, reads);
+        Assert.Equal(0, fails);
+        await SectionRead.FillPageAsync(gate, () => current,
+            () => throw new InvalidOperationException(), () => fails++);
+        Assert.Equal(1, fails);
+        var obsolete = SectionRead.FillPageAsync(gate, () => current,
+            () => { reads++; throw new TimeoutException(); }, () => fails++);
+        Assert.Equal(1, gate.CurrentCount);
+        current = false;
+        await obsolete;
+        Assert.Equal(3, reads);
+        Assert.Equal(1, fails);
+    }
+
+    [Fact]
+    public async Task Recovery_reuses_a_late_answer_without_rerunning_slow_or_successful_reads()
+    {
+        using var slow = new TempDatabase();
+        using var healthy = new TempDatabase(2);
+        var batch = new SectionRead.Batch(retries: 0);
+        var finish = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int starts = 0, healthyStarts = 0;
+        Task<string?> Read() => batch.ReadAsync(slow.Constructor, "медленная", "день", () =>
+        {
+            starts++;
+            return finish.Task;
+        }, TimeSpan.FromMilliseconds(60));
+        Task<string?> Other() => batch.ReadAsync(healthy.Constructor, "другая", "день", () =>
+        {
+            healthyStarts++;
+            return Task.FromResult("первая");
+        });
+        DbHealthMonitor.ProbeOverride = path => path == slow.Path ? (false, true) : null;
+        try
+        {
+            Assert.Equal("первая", await Other());
+            Assert.Null(await Read());
+            Assert.True(batch.Missed);
+            Assert.Null(await Read());
+            Assert.False(await batch.RetryAsync(() => false));
+            var final = batch.RetryAsync(() => true);
+            Assert.False(final.IsCompleted);
+            finish.SetResult("вторая");
+            Assert.True(await final.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Equal("вторая", await Read());
+            Assert.Equal("первая", await Other());
+            Assert.Equal(1, starts);
+            Assert.Equal(1, healthyStarts);
+        }
+        finally { DbHealthMonitor.ProbeOverride = null; finish.TrySetResult("освободить"); }
+    }
+
+    [Fact]
     public async Task Record_panel_opens_off_thread_and_edits_after_snapshot_connection_closes()
     {
         var path = TempDatabase.NewTempPath();

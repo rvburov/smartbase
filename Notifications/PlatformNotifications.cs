@@ -4,20 +4,17 @@ using SmartBase.Notifications.Platforms;
 namespace SmartBase.Notifications;
 
 /// <summary>
-/// Фабрика платформенных бэкендов. Баннер: macOS — свой код (<see cref="MacNotifier"/>,
-/// UserNotifications), Windows/Linux — библиотека DesktopNotifications
-/// (<see cref="LibraryNotifier"/>, менеджер приходит из Program.BuildAvaloniaApp).
-/// Значок: платформенный per-OS. Неподдержанная среда — тихие no-op заглушки.
+/// Баннер и значок по ОС. Менеджер Windows создает Program.BuildAvaloniaApp.
+/// Linux подключается к пользовательской шине только для показа баннера.
 /// </summary>
 public static class PlatformNotifications
 {
-    /// <param name="libManager">Менеджер библиотеки DesktopNotifications для Windows/Linux
-    /// (на macOS не используется — там свой бэкенд; может быть null, если не создан).</param>
+    /// <param name="libManager">Менеджер Windows. При ошибке создания передается null.</param>
     public static INativeNotifier CreateNotifier(INotificationManager? libManager)
     {
         if (OperatingSystem.IsMacOS()) return new MacNotifier();
-        if ((OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) && libManager is not null)
-            return new LibraryNotifier(libManager);
+        if (OperatingSystem.IsLinux()) return new LinuxNotifier();
+        if (OperatingSystem.IsWindows() && libManager is not null) return new LibraryNotifier(libManager);
         return new NullNotifier();
     }
 

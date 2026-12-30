@@ -13,6 +13,7 @@
         <Grid Grid.Row="1">
             <con:TableView          x:Name="TableViewCtrl"    IsVisible="True" />
             <con:ConstructorListView x:Name="ListViewCtrl"    IsVisible="False" />
+            <con:OpeningTable x:Name="TablePreview" IsVisible="False" IsHitTestVisible="False" ClipToBounds="True" />
 
             <!-- Подсказка пустого состояния: видна, когда коллекция не выбрана -->
             <StackPanel x:Name="EmptyStateHint"

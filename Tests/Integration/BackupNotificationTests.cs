@@ -24,6 +24,23 @@ public sealed class BackupNotificationTests
         Assert.Equal(42, activated);
     }
 
+    [Fact]
+    public void Only_the_oldest_target_expires_at_the_banner_limit()
+    {
+        var notifier = new Notifier();
+        using var service = new NotificationService(notifier, new Badge(), (_, _) => [], _ => { });
+        service.SetBackupEnabled(true);
+        var clicked = new List<int>();
+        service.BackupActivated += clicked.Add;
+
+        for (var id = 1; id <= 201; id++) service.NotifyBackupResult(id, "База", true, "");
+        notifier.Click(notifier.Shown[0].Tag);
+        notifier.Click(notifier.Shown[1].Tag);
+        notifier.Click(notifier.Shown[200].Tag);
+
+        Assert.Equal([2, 201], clicked);
+    }
+
     private sealed class Notifier : INativeNotifier
     {
         public List<(string Title, string Body, string Tag)> Shown { get; } = [];

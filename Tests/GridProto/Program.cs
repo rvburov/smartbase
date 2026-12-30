@@ -657,7 +657,11 @@ int RunGestures()
     Expect(Near(s.RowLayout.Top(rowIdx + 1), pitch0 * (rowIdx + 1) + 40), "строки ниже сдвинулись на 40");
     Expect(Near(s.RowLayout.Top(rowIdx), pitch0 * rowIdx), "строки выше на месте");
     var range1 = p.VisibleRowRange();
-    Expect(range1.Last == range0.Last - 1, $"индикатор: было {range0.Label}, стало {range1.Label}");
+    // Высота окна зависит от темы и масштаба. Частично видимая строка тоже
+    // считается, поэтому при сдвиге на 40 точек могут исчезнуть одна или две.
+    var expectedLast = (int)Math.Ceiling((s.OffsetY + s.ViewportHeight - 40 - 1e-6) / pitch0);
+    Expect(range1.First == range0.First && range1.Last == expectedLast,
+           $"индикатор: было {range0.Label}, стало {range1.Label}, ожидаем до {expectedLast}");
     var rid = rows[rowIdx].RecordId;
     Expect(WaitUntil(() => p.LayoutSave.IsCompletedSuccessfully, TimeSpan.FromSeconds(12)), "завершена запись размеров");
     var heights = repo2.GetRowHeights(cid2);
@@ -2002,8 +2006,32 @@ int RunEdit()
     OpenBySecondClick(11, K(fText));
     Key(Avalonia.Input.Key.A, RawInputModifiers.Control);
     Type("до перезагрузки");
-    table.ReloadRows(); Reload();
+    // Другой клиент держит строку. Без ожидания своей записи таблица
+    // успевала показать прежнюю ячейку и следующий ввод уходил в черновик.
+    using (var blocker = onPg ? new Npgsql.NpgsqlConnection(repo4.DbPath) : null)
+    {
+        blocker?.Open();
+        using var tx = blocker?.BeginTransaction();
+        if (blocker is not null)
+        {
+            using var cmd = new Npgsql.NpgsqlCommand("SELECT Id FROM db_records WHERE Id = @id FOR UPDATE", blocker, tx);
+            cmd.Parameters.AddWithValue("id", rid11);
+            Expect(Equals(cmd.ExecuteScalar(), rid11), "сосед удерживает редактируемую запись");
+        }
+        var shown = p.Rows;
+        table.ReloadRows();
+        if (tx is not null)
+        {
+            Pause(350);
+            Expect(SharedCellEdits.Busy(repo4) && ReferenceEquals(p.Rows, shown) && Row(11)[K(fText)] == "до перезагрузки",
+                "пока запись занята, введенное значение и текущие строки видны");
+            tx.Commit();
+        }
+    }
+    Reload();
     Expect(Db(rid11, fText) == "до перезагрузки" && !table.IsCellEditing, "подмена строк — набранное записано, редактор закрыт");
+    Expect(Row(11).RecordId == rid11 && Row(11)[K(fText)] == "до перезагрузки",
+        "после обновления видим подтвержденное значение той же ячейки");
     OpenBySecondClick(11, K(fText));
     Key(Avalonia.Input.Key.A, RawInputModifiers.Control);
     Type("перед закрытием окна");

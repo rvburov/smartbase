@@ -1,7 +1,9 @@
 using System.Data.Common;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using SmartBase.Core.Models;
 using SmartBase.Database;
+using SmartBase.Database.Repositories;
 
 namespace SmartBase.Tests.Integration;
 
@@ -13,6 +15,86 @@ namespace SmartBase.Tests.Integration;
 /// </summary>
 public sealed class NumberRepairTests
 {
+    private const string Money = """{"numberFormat":"currency","decimals":2,"thousands":true}""";
+
+    [Fact]
+    public void Concurrent_cell_edits_and_changed_format_are_not_overwritten_by_the_repair()
+    {
+        using var db = new TempDatabase();
+        db.Manager.WaitMaintenance();
+        var repo = db.Constructor;
+        var col = SampleData.AddCollection(repo).Id!.Value;
+        var field = repo.AddField(new DbField
+        {
+            CollectionId = col, Name = "Сумма", FieldType = "number", ConfigJson = Money,
+        }).Id!.Value;
+        var record = SampleData.AddRecord(repo, col, "А").Id!.Value;
+        repo.SetFieldValue(record, field, "15");
+        using var worker = new AppDbContext(db.Path);
+        var config = worker.DbFields.AsNoTracking().Single(f => f.Id == field).ConfigJson;
+        // В другом подключении цифры успели поменять до записи кандидата.
+        var edit = new DatabaseManager.NumberEdit(record, "15", "15,00");
+        repo.SetFieldValue(record, field, "19");
+        Assert.Equal(0, DatabaseManager.SaveRepairedNumbers(worker, field, config, [edit]));
+        Assert.Equal("19", worker.DbFieldValues.AsNoTracking().Single(v => v.FieldId == field).Value);
+        db.Context.DbFields.Where(f => f.Id == field).ExecuteUpdate(s => s.SetProperty(f => f.ConfigJson, "{}"));
+        Assert.Throws<InvalidOperationException>(() => DatabaseManager.SaveRepairedNumbers(
+            worker, field, config, [edit with { Original = "19" }]));
+        Assert.Equal("19", worker.DbFieldValues.AsNoTracking().Single(v => v.FieldId == field).Value);
+    }
+
+    [Fact]
+    public async Task Failed_second_batch_is_resumed_on_another_mount_only_after_the_queue_is_free()
+    {
+        var path = TempDatabase.NewTempPath();
+        try
+        {
+            int amount;
+            using (var seed = DatabaseManager.Open(1, "old", path))
+            {
+                seed.WaitMaintenance();
+                var repo = seed.Constructor;
+                var col = SampleData.AddCollection(repo).Id!.Value;
+                amount = repo.AddField(new DbField
+                {
+                    CollectionId = col, Name = "Сумма", FieldType = "number", ConfigJson = Money,
+                }).Id!.Value;
+                repo.BulkAddRecords(col, [amount],
+                    Enumerable.Range(0, 1050).Select(i => new BulkRecordRow($"Номер {i}", ["25"])), 1050, default);
+                var sql = seed.Context.Database;
+                sql.ExecuteSqlInterpolated($"UPDATE db_field_values SET Value = '1 234,50 ₽' WHERE FieldId = {amount}");
+                sql.ExecuteSqlRaw("DELETE FROM db_meta WHERE Key = 'repair.number-display'");
+                sql.ExecuteSqlRaw("""
+                    CREATE TRIGGER fail_batch BEFORE UPDATE ON db_field_values WHEN OLD.RecordId =
+                        (SELECT Id FROM db_records ORDER BY Id LIMIT 1 OFFSET 529)
+                    BEGIN SELECT RAISE(ABORT, 'test interrupted'); END;
+                    """);
+            }
+            static bool Marked(AppDbContext ctx) => ctx.DbMeta.AsNoTracking().Any(m => m.Key == "repair.number-display");
+            int Corrected(AppDbContext ctx) => ctx.DbFieldValues.AsNoTracking()
+                .Count(v => v.FieldId == amount && v.Value == "1234,50");
+            using (var failed = DatabaseManager.Open(1, "old", path))
+            {
+                failed.WaitMaintenance();
+                Assert.Equal(512, Corrected(failed.Context));
+                Assert.False(Marked(failed.Context));
+                Assert.True(failed.Context.DbMeta.AsNoTracking().Any(m => m.Key == ChangeScope.UnloggedKey));
+                failed.Context.Database.ExecuteSqlRaw("DROP TRIGGER fail_batch");
+            }
+            using var lease = await Core.HeavyWorkQueue.Shared.EnterAsync("Занято", "Проверка", publish: false);
+            using var next = DatabaseManager.Open(1, "old", path);
+            Assert.True(SpinWait.SpinUntil(() => Core.BackgroundJobs.All.Any(j =>
+                j.Title == "Исправление старых значений" && j.Waiting), TimeSpan.FromSeconds(5)));
+            Assert.False(Marked(next.Context));
+            Assert.Equal(512, Corrected(next.Context));
+            lease!.Dispose();
+            next.WaitMaintenance();
+            Assert.True(Marked(next.Context));
+            Assert.Equal(1050, Corrected(next.Context));
+        }
+        finally { TempDatabase.Cleanup(path); }
+    }
+
     [Fact]
     public void Values_written_as_display_are_repaired_on_mount()
     {

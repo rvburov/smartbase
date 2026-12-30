@@ -1,56 +1,96 @@
+using SmartBase.Core.Models;
+
 namespace SmartBase.ViewModels.ConstructorDb;
 
 /// <summary>
-/// Табличный кеш связей-relation на время жизни таблицы: батч-префетч ВИДИМОЙ СТРАНИЦЫ одним
-/// <c>GetLinksBatch</c> вместо N точечных <c>GetLinks</c> по каждой строке (проблема N+1 — заметна
-/// на больших таблицах и PG по сети). Ключ — (поле-связь, запись-источник). Хранит и ПУСТЫЕ наборы
-/// (чтобы «связей нет» не перезапрашивалось).
-///
-/// Пишет <see cref="VirtualRowList"/> при наполнении страницы, читают ячейки (RelationSelectBox) при
-/// установке RecordId. Правка ячейки инвалидирует свою запись (следующее чтение — свежее из БД);
-/// повторный показ ячейки (AttachedToVisualTree после выхода из правки) читает мимо кеша. Только
-/// UI-поток — без блокировок.
+/// Владелец кеша — список видимых страниц. Храним и пустые наборы, чтобы
+/// не отличать отсутствие связи повторным запросом к базе. Только поток окна.
 /// </summary>
 public sealed class RelationLinksCache
 {
-    // Предохранитель от роста на огромных таблицах: кеш страниц таблицы держит от 11 до 50
-    // страниц по 200 строк (предел считается от числа колонок, см. VirtualRowList), здесь даем
-    // запас под несколько колонок-связей. Переполнение → чистим целиком (ячейки просто упадут
-    // на GetLinks — корректность не страдает).
-    private const int MaxEntries = 20000;
+    // Номер записи уникален лишь внутри базы. Сохраняем все цели в порядке поля.
+    // Граница памяти задается страницами VirtualRowList. Нельзя очищать словарь
+    // посреди загрузки страницы, иначе сетка потеряет подписи уже видимых ячеек.
+    private readonly Dictionary<int, Dictionary<int, List<(RelationTarget Target, string Display)>?>> _rows = [];
 
-    private readonly Dictionary<(int Field, int Record), List<(int Id, string Title)>> _map = new();
-    private readonly Dictionary<(int Field, int Record), List<(SmartBase.Core.Models.RelationTarget Target, string Display)>> _targets = new();
-
-    public bool TryGetTargets(int fieldId, int recordId,
-        out List<(SmartBase.Core.Models.RelationTarget Target, string Display)> links) =>
-        _targets.TryGetValue((fieldId, recordId), out links!);
-
-    public void PrimeTargets(int fieldId, IReadOnlyList<int> recordIds,
-        IReadOnlyDictionary<int, List<(SmartBase.Core.Models.RelationTarget Target, string Display)>> batch)
+    public bool TryGetTargets(int fieldId, int recordId, out List<(RelationTarget Target, string Display)> links)
     {
-        if (_targets.Count > MaxEntries) _targets.Clear();
-        foreach (var rid in recordIds)
-            _targets[(fieldId, rid)] = batch.TryGetValue(rid, out var links) ? links : [];
+        if (_rows.TryGetValue(recordId, out var row) && row.TryGetValue(fieldId, out var batch))
+        {
+            links = batch ?? [];
+            return true;
+        }
+        links = null!;
+        return false;
     }
 
-    public bool TryGet(int fieldId, int recordId, out List<(int Id, string Title)> links)
-        => _map.TryGetValue((fieldId, recordId), out links!);
+    // Рисование и поиск по загруженным целям не выделяют список на каждую пустую ячейку.
+    internal List<(RelationTarget Target, string Display)>? Targets(int fieldId, int recordId) =>
+        _rows.TryGetValue(recordId, out var row) ? row.GetValueOrDefault(fieldId) : null;
 
-    /// <summary>Сохранить результат батча по набору строк — включая отсутствующие (нет ребра → пустой список).</summary>
+    private void Set(int fieldId, int id, List<(RelationTarget Target, string Display)>? links)
+    {
+        if (!_rows.TryGetValue(id, out var row)) _rows[id] = row = [];
+        row[fieldId] = links;
+    }
+
+    public void PrimeTargets(int fieldId, IReadOnlyList<int> recordIds,
+        IReadOnlyDictionary<int, List<(RelationTarget Target, string Display)>> batch)
+    {
+        foreach (var rid in recordIds) Set(fieldId, rid, batch.GetValueOrDefault(rid));
+    }
+
+    // Совместимость для операций в одной базе без второй постоянной копии подписей.
+    public bool TryGet(int fieldId, int recordId, out List<(int Id, string Title)> links)
+    {
+        links = null!;
+        if (!_rows.TryGetValue(recordId, out var row) || !row.TryGetValue(fieldId, out var batch)) return false;
+        links = [];
+        if (batch is not null)
+            foreach (var (target, title) in batch)
+                if (target.DbId == 0) links.Add((target.RecordId, title));
+        return true;
+    }
+
     public void Prime(int fieldId, IReadOnlyList<int> recordIds,
                       IReadOnlyDictionary<int, List<(int Id, string Title)>> batch)
     {
-        if (_map.Count > MaxEntries) _map.Clear();
         foreach (var rid in recordIds)
-            _map[(fieldId, rid)] = batch.TryGetValue(rid, out var l) ? l : [];
+            Set(fieldId, rid, batch.GetValueOrDefault(rid)?.ConvertAll(l => (new RelationTarget(0, l.Id), l.Title)));
     }
 
     public void Invalidate(int fieldId, int recordId)
     {
-        _map.Remove((fieldId, recordId));
-        _targets.Remove((fieldId, recordId));
+        if (_rows.TryGetValue(recordId, out var row) && row.Remove(fieldId) && row.Count == 0)
+            _rows.Remove(recordId);
     }
 
-    public void Clear() { _map.Clear(); _targets.Clear(); }
+    // Связи уже загруженных колонок, включая ранее видимые. Номера записей
+    // разных баз могут совпадать. Для текущей базы старые файлы иногда
+    // содержат ее постоянный номер вместо нуля.
+    internal bool References(int recordId, int targetDb, IReadOnlySet<int> ids, int ownDb = 0)
+    {
+        if (!_rows.TryGetValue(recordId, out var fields)) return false;
+        foreach (var links in fields.Values)
+        {
+            if (links is null) continue;
+            foreach (var (target, _) in links)
+                if ((target.DbId == targetDb || targetDb == 0 && ownDb > 0 && target.DbId == ownDb)
+                    && ids.Contains(target.RecordId)) return true;
+        }
+        return false;
+    }
+
+    internal int[]? LoadedFields(int recordId) =>
+        _rows.TryGetValue(recordId, out var row) ? row.Keys.ToArray() : null;
+
+    internal void ForgetRecord(int recordId) => _rows.Remove(recordId);
+
+    internal void ForgetField(int fieldId)
+    {
+        foreach (var (id, row) in _rows)
+            if (row.Remove(fieldId) && row.Count == 0) _rows.Remove(id);
+    }
+
+    public void Clear() => _rows.Clear();
 }

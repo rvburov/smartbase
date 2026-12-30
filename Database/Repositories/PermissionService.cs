@@ -50,6 +50,7 @@ public sealed partial class PermissionService(AppDbContext db)
             Action     = action,
             TargetType = "user",
             TargetName = targetName,
+            ScopeJson  = ChangeScope.Unscoped,
             Detail     = detail,
         });
 
@@ -174,9 +175,15 @@ public sealed partial class PermissionService(AppDbContext db)
             // последний раз. Пишется КАЖДОЕ монтирование (поэтому SaveChanges безусловный),
             // но НЕ идет в журнал — иначе каждое открытие базы будило бы поллеры соседей
             // строкой без содержания.
+            onlySeen = onlySeen && _db.Database.CurrentTransaction is null && !_db.ChangeTracker.HasChanges();
             me.LastSeenAt = now;
-            try { _db.SaveChanges(); }
-            catch (Exception ex) when (onlySeen && DbHealthMonitor.IsBusyError(ex))
+            try
+            {
+                if (onlySeen && !_db.IsPostgres) SaveSqliteLastSeen();
+                else _db.SaveChanges();
+            }
+            catch (Exception ex) when (onlySeen && (DbHealthMonitor.IsBusyError(ex) ||
+                       (!_db.IsPostgres && ex.GetBaseException() is TimeoutException)))
             {
                 // Одна отметка активности не стоит подключения базы: общий файл, занятый чужой
                 // записью дольше ожидания, ронял монтирование целиком (журнал 18.12.2026, SQLite
@@ -191,6 +198,45 @@ public sealed partial class PermissionService(AppDbContext db)
         }
 
         Reload(notify: false);
+    }
+
+    // Для справочной отметки не держим монтирование 10–15 секунд. В EF очередь записи,
+    // BEGIN/COMMIT провайдера и обработчик BUSY самой SQLite используют разные таймауты.
+    // Меняем их только на время одной записи и до возврата подключения в пул восстанавливаем.
+    private void SaveSqliteLastSeen()
+    {
+        _db.Database.OpenConnection();
+        try
+        {
+            var connection = (Microsoft.Data.Sqlite.SqliteConnection)_db.Database.GetDbConnection();
+            var commandTimeout = _db.Database.GetCommandTimeout();
+            var defaultTimeout = connection.DefaultTimeout;
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA busy_timeout;";
+            int busy = Convert.ToInt32(command.ExecuteScalar());
+            try
+            {
+                if (busy > 1000)
+                {
+                    command.CommandText = "PRAGMA busy_timeout=1000;";
+                    command.ExecuteNonQuery();
+                }
+                _db.Database.SetCommandTimeout(1);
+                connection.DefaultTimeout = 1;
+                _db.SaveChanges();
+            }
+            finally
+            {
+                connection.DefaultTimeout = defaultTimeout;
+                _db.Database.SetCommandTimeout(commandTimeout);
+                if (busy > 1000)
+                {
+                    command.CommandText = $"PRAGMA busy_timeout={busy};";
+                    command.ExecuteNonQuery();
+                }
+            }
+        }
+        finally { _db.Database.CloseConnection(); }
     }
 
     /// <summary>
@@ -449,8 +495,8 @@ public sealed partial class PermissionService(AppDbContext db)
     // Политика автоочистки журнала — в db_meta самой базы (как пароль): ее видят все
     // машины, открывающие файл, и чистят одинаково. Применяет ConstructorRepository
     // при монтировании (DatabaseManager). Задает только администратор.
-    private const string MetaRetentionEnabled   = "changelog.retention.enabled";
-    private const string MetaRetentionMonths    = "changelog.retention.months";
+    internal const string MetaRetentionEnabled   = "changelog.retention.enabled";
+    internal const string MetaRetentionMonths    = "changelog.retention.months";
     public  const int    DefaultRetentionMonths = 12;
 
     /// <summary>Включить/выключить автоочистку журнала и задать срок хранения (месяцев).

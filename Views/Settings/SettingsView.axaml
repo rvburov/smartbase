@@ -1587,11 +1587,15 @@
                  колонки и строки задает code-behind (SettingsLogsTable.cs).
                  Деталь строки — отдельной панелью справа (Column 2 корневой сетки). -->
             <Grid x:Name="LogsPanel" IsVisible="False" RowDefinitions="Auto,*">
+                <Grid ColumnDefinitions="*,Auto">
                 <TextBlock x:Name="OpeningTimesText" IsVisible="False"
                            Margin="12,6" TextWrapping="Wrap"
                            FontSize="{DynamicResource FontSizeSmall}"
                            Foreground="{StaticResource BrushSecondaryText}"
                            ToolTip.Tip="Последние завершенные открытия за этот запуск программы. Подсчет всех записей идет отдельно." />
+                <Button Grid.Column="1" Margin="8,6,12,6" VerticalAlignment="Center"
+                        Content="Фоновые работы" Click="ShowBackgroundMetrics" />
+                </Grid>
                 <grid:ServiceGrid Grid.Row="1" x:Name="LogsGrid" />
                 <TextBlock Grid.Row="1" x:Name="LogsEmptyText"
                            Text="Записей пока нет."

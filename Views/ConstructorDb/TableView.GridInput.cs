@@ -449,7 +449,7 @@ public partial class TableView
         if (editor is RelationSelectBox relation)
         {
             var rid = vm.RecordId;
-            relation.Changed += (_, _) => RecordsGrid.Rows?.RefreshLinks(rid);
+            relation.Changed += (_, _) => RecordsGrid.Rows?.RefreshLinks(rid, def.Tag as int?);
         }
         if (editor is TextBox { TextAlignment: TextAlignment.Right } rightAligned) KeepRightTextInPlace(rightAligned);
         OpenEditor(row, column, vm, editor);

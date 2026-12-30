@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
@@ -15,7 +16,7 @@ public partial class ConstructorRepository
         IProgress<RelationIntegrityProgress>? progress = null, CancellationToken ct = default)
     {
         var settings = new RelationIntegrityScanOptions(Math.Clamp(options?.PageSize ?? 500, 50, 2000),
-            Math.Clamp(options?.MaxIssues ?? 2000, 1, 10000), options?.FieldId);
+            Math.Clamp(options?.MaxIssues ?? 2000, 1, 10000), options?.FieldId, options?.Gentle ?? false);
         var connections = CaptureIntegrityConnections();
         return Task.Run(() => WithIntegrityConnections(connections,
             repo => repo.ScanRelationIntegrityCore(settings, progress, ct)));
@@ -42,7 +43,7 @@ public partial class ConstructorRepository
                         return null;
                 }
                 catch (Exception ex) when (ex is DbException or IOException) { /* штатный отчет о недоступности */ }
-                return repo.ScanRelationIntegrityCore(new(Gentle: true), null, ct);
+                return repo.ScanRelationIntegrityCore(new() { CatalogOnly = true }, null, ct);
             }), ct);
         };
     }
@@ -67,7 +68,7 @@ public partial class ConstructorRepository
             if (!visited.Add(current.Path)) continue;
             try
             {
-                using var catalog = NewIntegrityContext(current.Path, false);
+                using var catalog = NewIntegrityContext(current, false);
                 var ids = catalog.DbRecordLinks.AsNoTracking().Where(e => e.TargetDbId > 0)
                     .Select(e => e.TargetDbId).Distinct().Take(256).ToList();
                 ids.AddRange(catalog.DbFields.AsNoTracking().Where(f => f.FieldType == "relation")
@@ -86,9 +87,12 @@ public partial class ConstructorRepository
         return new(source, targets);
     }
 
-    private static AppDbContext NewIntegrityContext(string path, bool writable)
+    private static AppDbContext NewIntegrityContext(AutoConnection connection, bool writable)
+        => NewIntegrityContext(connection.Path, writable, connection.Permissions?.ExpectedBaseId ?? 0);
+
+    private static AppDbContext NewIntegrityContext(string path, bool writable, int expectedBaseId = 0)
     {
-        var context = new AppDbContext(path);
+        var context = new AppDbContext(path) { ExpectedBaseId = expectedBaseId };
         if (!context.IsPostgres)
         {
             var settings = new SqliteConnectionStringBuilder(context.Database.GetConnectionString())
@@ -101,7 +105,7 @@ public partial class ConstructorRepository
     private static T WithIntegrityConnections<T>(AutoConnections connections,
         Func<ConstructorRepository, T> action, bool writable = false)
     {
-        using var source = NewIntegrityContext(connections.Source.Path, writable);
+        using var source = NewIntegrityContext(connections.Source, writable);
         var repo = new ConstructorRepository(source) { Permissions = connections.Source.Permissions };
         var contexts = new List<AppDbContext>();
         var repositories = new Dictionary<int, ConstructorRepository>();
@@ -111,7 +115,7 @@ public partial class ConstructorRepository
             if (repositories.TryGetValue(id, out var ready)) return ready;
             if (!connections.Targets.TryGetValue(id, out var target)) return null;
             if (target.Path == connections.Source.Path) return repo;
-            var context = NewIntegrityContext(target.Path, writable);
+            var context = NewIntegrityContext(target, writable);
             contexts.Add(context);
             return repositories[id] = new ConstructorRepository(context) { Permissions = target.Permissions };
         }
@@ -124,6 +128,9 @@ public partial class ConstructorRepository
     private RelationIntegrityReport ScanRelationIntegrityCore(RelationIntegrityScanOptions options,
         IProgress<RelationIntegrityProgress>? progress, CancellationToken ct, IntegrityLocks? locks = null)
     {
+        // Полный проход измеряется в месте чтения. При исправлении отчет
+        // перепроверяется, а при подключении работаем только со структурой.
+        using var measure = options.CatalogOnly ? null : Core.BackgroundMetrics.Check.Measure();
         var scan = new IntegrityScan(this, options, progress, ct, locks);
         try { return scan.Run(); }
         catch (OperationCanceledException) { return scan.Failure(RelationIntegrityStatus.Cancelled, "Проверка отменена. Данные не изменялись."); }
@@ -185,6 +192,11 @@ public partial class ConstructorRepository
                 _fields++;
                 CheckField(field);
             }
+            // При подключении проверяем схему и зависимости, без обхода связей. Если
+            // свойств-связей вообще нет, существование даже одного ребра означает повреждение.
+            // Для этого случая достаточно одного примера. По частичному отчету ремонт запрещен.
+            if (options.CatalogOnly && _source.Fields.Values.Any(f => f.FieldType == "relation"))
+                return CatalogResult();
             // Проверка одного свойства начинается с его первой связи, а не с начала таблицы.
             int lastField = options.FieldId ?? int.MinValue, lastRecord = int.MinValue, lastPosition = int.MinValue, lastId = int.MinValue;
             var pageClock = new System.Diagnostics.Stopwatch();
@@ -192,40 +204,46 @@ public partial class ConstructorRepository
             {
                 ct.ThrowIfCancellationRequested();
                 pageClock.Restart();
-                // Следующая страница — сравнением строк по ключу индекса (FieldId, FromRecordId,
-                // Position; Id у SQLite в индексе неявно): база идет по индексу с нужного места. Прежнее
-                // условие из четырех «ИЛИ» индекс не сужало, и каждая страница проходила связи с начала —
-                // работа росла с квадратом числа связей: на 10 млн связей стартовая проверка не кончалась
-                // часами и держала диск и процессор (аудит 28.12.2026). Сравнение строк LINQ не выражает —
-                // одно это условие сырым SQL, остальное запросом EF поверх него.
-                var edges = owner.AutoContext.DbRecordLinks.FromSqlInterpolated(
-                    $"SELECT * FROM db_record_links WHERE (FieldId, FromRecordId, Position, Id) > ({lastField}, {lastRecord}, {lastPosition}, {lastId})")
-                    .AsNoTracking();
+                // Порядок ключа сохранен и при совпадении позиции у нескольких связей.
+                // В SQLite Id входит в индекс (FieldId, FromRecordId, Position) неявно.
+                // Если все связи одного поля, PostgreSQL по первому числу кортежа может
+                // оценить остаток в одну строку и читать всю таблицу для каждой страницы.
+                // В общем отчете подзапрос оставляет первый ключ параметром плана.
+                // В отчете одного поля равенство задается ниже, достаточно остальных ключей.
+                FormattableString cursor;
+                if (!owner.AutoContext.IsPostgres)
+                    cursor = $"SELECT * FROM db_record_links WHERE (FieldId, FromRecordId, Position, Id) > ({lastField}, {lastRecord}, {lastPosition}, {lastId})";
+                else if (options.FieldId.HasValue)
+                    cursor = $"SELECT * FROM db_record_links WHERE (FromRecordId, Position, Id) > ({lastRecord}, {lastPosition}, {lastId})";
+                else
+                    cursor = $"SELECT * FROM db_record_links WHERE (FieldId, FromRecordId, Position, Id) > ((SELECT {lastField}), {lastRecord}, {lastPosition}, {lastId})";
+                var edges = owner.AutoContext.DbRecordLinks.FromSqlInterpolated(cursor).AsNoTracking();
                 if (options.FieldId is int fieldId) edges = edges.Where(e => e.FieldId == fieldId);
                 var page = edges
                     .OrderBy(e => e.FieldId).ThenBy(e => e.FromRecordId).ThenBy(e => e.Position).ThenBy(e => e.Id)
-                    .Take(options.PageSize).ToList();
+                    .Take(options.CatalogOnly ? 1 : options.PageSize).ToList();
                 if (page.Count == 0) break;
                 var sourceIds = page.Select(e => e.FromRecordId).Distinct().ToList();
                 var sources = owner.AutoContext.DbRecords.AsNoTracking().Where(r => sourceIds.Contains(r.Id))
-                    .ToList().ToDictionary(r => r.Id);
+                    .Select(r => new SourceProof(r.Id, r.CollectionId, r.Title)).ToList().ToDictionary(r => r.Id);
                 var targets = ReadTargets(page);
                 var conditions = ReadConditionVerdicts(page);
                 foreach (var edge in page)
                 {
                     ct.ThrowIfCancellationRequested();
-                    AddHash(JsonSerializer.Serialize(new { edge.Id, edge.FieldId, edge.FromRecordId,
-                        edge.TargetDbId, edge.ToRecordId, edge.Position }));
+                    AddJson(new { edge.Id, edge.FieldId, edge.FromRecordId,
+                        edge.TargetDbId, edge.ToRecordId, edge.Position });
                     sources.TryGetValue(edge.FromRecordId, out var source);
                     _source.Fields.TryGetValue(edge.FieldId, out var field);
-                    AddHash(source is null ? "missing-source" : JsonSerializer.Serialize(new { source.Id, source.CollectionId,
-                        Title = _source.Can(PermAction.ViewCollection, source.CollectionId) ? source.Title : "" }));
+                    if (source is null) AddHash("missing-source");
+                    else AddJson(new { source.Id, source.CollectionId,
+                        Title = _source.Can(PermAction.ViewCollection, source.CollectionId) ? source.Title : "" });
                     CheckEdge(edge, field, source, targets, conditions);
                 }
                 var last = page[^1];
                 (lastField, lastRecord, lastPosition, lastId) = (last.FieldId, last.FromRecordId, last.Position, last.Id);
                 progress?.Report(new(_edges, _fields, _confirmed + _unverified));
-                if (page.Count < options.PageSize) break;
+                if (options.CatalogOnly || page.Count < options.PageSize) break;
                 // Бережный темп: процессор и диск заняты не больше половины времени, проверка идет
                 // примерно вдвое дольше. Отмена прерывает и паузу.
                 if (options.Gentle && ct.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(Math.Min(pageClock.Elapsed.TotalMilliseconds, 250))))
@@ -233,9 +251,13 @@ public partial class ConstructorRepository
             }
             EndCell();
             progress?.Report(new(_edges, _fields, _confirmed + _unverified));
+            if (options.CatalogOnly) return CatalogResult();
             return Result(RelationIntegrityStatus.Completed, "Проверка завершена. Данные не изменялись.",
                 Convert.ToHexString(_hash.GetHashAndReset()));
         }
+
+        private RelationIntegrityReport CatalogResult() => Result(RelationIntegrityStatus.Completed,
+            "Проверена структура свойств. Для проверки всех записей нажмите «Проверить связи».", "");
 
         private IntegrityCatalog? Catalog(ConstructorRepository repository)
         {
@@ -374,9 +396,11 @@ public partial class ConstructorRepository
                 if (target is null) return;
                 if (computed.Aggregate != "count" && !Property(target, relation.TargetCollectionId, computed.TargetField))
                     FieldIssue(field, RelationIntegrityIssueKind.MissingDependency, "Вычисляемое свойство ссылается на отсутствующий столбец.");
-                else if (field.FieldType == "rollup" && computed.Aggregate != "count"
-                    && PropertyType(target, computed.TargetField) is not ("number" or "rollup"))
-                    FieldIssue(field, RelationIntegrityIssueKind.InvalidDependency, "Числовой итог ссылается на свойство другого типа.");
+                else if (!computed.AcceptsTargetType(PropertyType(target, computed.TargetField)))
+                    FieldIssue(field, RelationIntegrityIssueKind.InvalidDependency,
+                        RelationComputedConfig.IsDateAggregate(computed.Aggregate)
+                            ? "Для самой ранней или поздней даты выбрано свойство другого типа."
+                            : "Числовой итог ссылается на свойство другого типа.");
             }
             if (HasCycle(field, out var incomplete)) FieldIssue(field, RelationIntegrityIssueKind.DependencyCycle,
                 "Свойства образуют циклическую зависимость. Исправьте настройки вручную.");
@@ -454,6 +478,7 @@ public partial class ConstructorRepository
             return result;
         }
 
+        private sealed record SourceProof(int Id, int CollectionId, string Title);
         private sealed record TargetProof(IntegrityCatalog? Catalog, Dictionary<int, int> Collections, bool Failed);
         private Dictionary<int, TargetProof> ReadTargets(IReadOnlyList<DbRecordLinkEntity> page)
         {
@@ -473,8 +498,9 @@ public partial class ConstructorRepository
                     var ids = group.Select(e => e.ToRecordId).Distinct().ToList();
                     var records = target.Owner.AutoContext.DbRecords.AsNoTracking().Where(r => ids.Contains(r.Id))
                         .Select(r => new { r.Id, r.CollectionId }).ToList().ToDictionary(r => r.Id, r => r.CollectionId);
+                    var identity = target.Owner.RelationDatabaseIdentity;
                     foreach (var id in ids.Order())
-                        AddHash($"target:{group.Key}:{target.Owner.RelationDatabaseIdentity}:{id}:{records.GetValueOrDefault(id)}");
+                        AddHash($"target:{group.Key}:{identity}:{id}:{records.GetValueOrDefault(id)}");
                     result[group.Key] = new(target, records, false);
                 }
                 catch (Exception ex) when (ex is DbException or IOException)
@@ -512,7 +538,7 @@ public partial class ConstructorRepository
             return result;
         }
 
-        private void CheckEdge(DbRecordLinkEntity edge, DbFieldEntity? field, DbRecordEntity? source,
+        private void CheckEdge(DbRecordLinkEntity edge, DbFieldEntity? field, SourceProof? source,
             IReadOnlyDictionary<int, TargetProof> targets,
             IReadOnlyDictionary<int, (IReadOnlySet<int> Allowed, string Condition)> conditions)
         {
@@ -623,10 +649,33 @@ public partial class ConstructorRepository
             if (_issues.Count < options.MaxIssues) _issues.Add(issue);
         }
 
-        private void AddHash(string value)
+        // На каждое ребро и его источник приходятся два фрагмента JSON. Пишем
+        // их сразу в UTF-8 без промежуточных строк. Буфер живет в одном отчете.
+        private ArrayBufferWriter<byte>? _json;
+        private Utf8JsonWriter? _writer;
+
+        private void AddJson<T>(T item)
         {
-            var bytes = Encoding.UTF8.GetBytes(value);
-            _hash.AppendData(BitConverter.GetBytes(bytes.Length));
+            _json ??= new(512);
+            _json.ResetWrittenCount();
+            if (_writer is null) _writer = new(_json);
+            else _writer.Reset(_json);
+            JsonSerializer.Serialize(_writer, item);
+            _writer.Flush();
+            AddBytes(_json.WrittenSpan);
+            if (_json.Capacity <= 65536) return;
+            _writer.Dispose();
+            _writer = null;
+            _json = null;
+        }
+
+        private void AddHash(string value) => AddBytes(Encoding.UTF8.GetBytes(value));
+
+        private void AddBytes(ReadOnlySpan<byte> bytes)
+        {
+            Span<byte> length = stackalloc byte[sizeof(int)];
+            BitConverter.TryWriteBytes(length, bytes.Length);
+            _hash.AppendData(length);
             _hash.AppendData(bytes);
         }
 
@@ -634,7 +683,11 @@ public partial class ConstructorRepository
         private RelationIntegrityReport Result(RelationIntegrityStatus status, string message, string fingerprint) =>
             new(status, _dbId, _identity, _edges, _fields, _confirmed, _unverified, [.. _issues, .. _information], _counts,
                 _confirmed + _unverified > _issues.Count, message, fingerprint, options);
-        public void Dispose() => _hash.Dispose();
+        public void Dispose()
+        {
+            _writer?.Dispose();
+            _hash.Dispose();
+        }
     }
 
     private static RelationConfig? StrictConfig(string? json, out bool malformed)

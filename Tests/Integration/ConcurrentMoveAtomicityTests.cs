@@ -1,10 +1,62 @@
 using Microsoft.EntityFrameworkCore;
+using SmartBase.Database;
 using SmartBase.Database.Repositories;
 
 namespace SmartBase.Tests.Integration;
 
 public sealed class ConcurrentMoveAtomicityTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_move_from_a_shared_file_requires_its_actual_number(bool missing)
+    {
+        using var source = new MultiUserTestDatabase("sqlite-shared");
+        using var target = new MultiUserTestDatabase("sqlite");
+        int from = SampleData.AddCollection(source.Repo, "Источник").Id!.Value;
+        int to = SampleData.AddCollection(target.Repo, "Приемник").Id!.Value;
+        int id = SampleData.AddRecord(source.Repo, from, "Оставить").Id!.Value;
+        int wrong = missing ? 0 : (source.Repo.MountedBaseId == 1 ? 2 : 1);
+        Assert.Throws<IOException>(() =>
+            target.Repo.MoveRecordsToCollectionIsolated(source.Path, from, [id], to, false,
+                wrong, target.Repo.MountedBaseId));
+        using var check = source.OpenContext();
+        Assert.Equal("Оставить", Assert.Single(check.DbRecords.AsNoTracking()).Title);
+        using var other = target.OpenContext();
+        Assert.Empty(other.DbRecords);
+    }
+
+    [Fact]
+    public void Moving_from_two_different_files_whose_names_differ_only_in_case_uses_the_chosen_source()
+    {
+        var dir = Directory.CreateTempSubdirectory("sb-move-case-");
+        try
+        {
+            var fromPath = Path.Combine(dir.FullName, "orders.db");
+            var toPath = Path.Combine(dir.FullName, "ORDERS.db");
+            using var source = DatabaseManager.Open(1, "Источник", fromPath);
+            var from = SampleData.AddCollection(source.Constructor, "Вход").Id!.Value;
+            var id = SampleData.AddRecord(source.Constructor, from, "Забрать").Id!.Value;
+            // На файловой системе без различия регистра это один файл.
+            if (File.Exists(toPath)) toPath = Path.Combine(dir.FullName, "other.db");
+            using var target = DatabaseManager.Open(2, "Назначение", toPath);
+            var another = SampleData.AddCollection(target.Constructor, "Сосед").Id!.Value;
+            var other = SampleData.AddRecord(target.Constructor, another, "Не трогать").Id!.Value;
+            var into = SampleData.AddCollection(target.Constructor, "Выход").Id!.Value;
+            Assert.Equal((from, id), (another, other));
+            var moved = Assert.Single(target.Constructor.MoveRecordsToCollectionIsolated(
+                fromPath, from, [id], into, false, source.Constructor.MountedBaseId, target.Constructor.MountedBaseId));
+            Assert.Empty(source.Context.DbRecords.AsNoTracking());
+            Assert.Equal("Не трогать", target.Constructor.GetRecord(other)!.Title);
+            Assert.Equal("Забрать", target.Constructor.GetRecord(moved)!.Title);
+        }
+        finally
+        {
+            SqliteGate.ClearAllPools();
+            dir.Delete(recursive: true);
+        }
+    }
+
     [SkippableTheory]
     [InlineData("sqlite")]
     [InlineData("sqlite-shared")]
@@ -82,10 +134,14 @@ public sealed class ConcurrentMoveAtomicityTests
         var id = SampleData.AddRecord(source.Repo, sourceCollection, "Один источник").Id!.Value;
         source.Repo.SetFieldValue(id, sourceField, "Единственный полный экземпляр");
         var results = new List<int>[2];
+        // На диске лежит постоянный номер базы, локальный номер в реестре не подходит.
+        var sourceId = source.Repo.MountedBaseId;
+        var targetId = target.Repo.MountedBaseId;
+        Assert.True(sourceId > 0 && targetId > 0);
 
         MultiUserTestDatabase.RunClients(target, 2, (repository, _, client) =>
             results[client] = repository.MoveRecordsToCollectionIsolated(source.Path, sourceCollection,
-                [id], targetCollection, createMissingFields: false, sourceDbId: 1, targetDbId: 2));
+                [id], targetCollection, createMissingFields: false, sourceDbId: sourceId, targetDbId: targetId));
 
         using var sourceCheck = source.OpenContext();
         using var targetCheck = target.OpenContext();

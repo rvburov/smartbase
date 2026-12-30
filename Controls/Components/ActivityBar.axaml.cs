@@ -12,6 +12,7 @@ public partial class ActivityBar : UserControl
     public event EventHandler<string>? ModuleChanged;
     private Action? _backgroundJobsChanged;
     private int _backgroundAttachment;
+    private double _arcPart = -1;
 
     public ActivityBar()
     {
@@ -77,7 +78,7 @@ public partial class ActivityBar : UserControl
     {
         var any = BackgroundJobs.Any;
         WorkBtn.IsVisible = any;
-        if (!any) { BackgroundJobsPanel.Close(); return; }
+        if (!any) { _arcPart = -1; BackgroundJobsPanel.Close(); return; }
 
         var failed = BackgroundJobs.AnyFailed;
         WorkFailedDot.IsVisible = failed;
@@ -97,6 +98,12 @@ public partial class ActivityBar : UserControl
         var part = BackgroundJobs.Progress() ?? 1.0;
         part = Math.Clamp(part, 0, 1);
 
+        // Круг диаметром 29 точек. При закрытом меню изменение дуги на
+        // долю точки может стоить целого кадра окна X11. Начало, уменьшение
+        // и завершение показываем сразу. В самом меню процент всегда точный.
+        if (part == _arcPart || _arcPart > 0 && part > _arcPart && part < 1 &&
+            (part - _arcPart) * units * Thickness < 3) return;
+        _arcPart = part;
         WorkArc.StrokeDashArray = [units * part, units * (1 - part)];
     }
 

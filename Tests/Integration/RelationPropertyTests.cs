@@ -34,7 +34,7 @@ public sealed class RelationPropertyTests
             repo.SearchRelationRecordsAsync(col, key, "target", ct: cancelled.Token));
 
         using var duringSearch = new CancellationTokenSource();
-        using var pageObserver = new CancelAfterFirstRecordPage(db.Path, duringSearch);
+        using var pageObserver = new RecordCommandObserver(db.Path, duringSearch);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             repo.SearchRelationRecordsAsync(col, key, "target", ct: duringSearch.Token));
         Assert.Equal(1, pageObserver.PagesRead);
@@ -244,18 +244,79 @@ public sealed class RelationPropertyTests
         Assert.Empty(repo.GetLinkEdges(field.Id!.Value, unrelated));
     }
 
-    /// <summary>Отмена происходит по факту чтения первой страницы, без ожидания условного числа миллисекунд.</summary>
-    private sealed class CancelAfterFirstRecordPage : IObserver<DiagnosticListener>,
+    [SkippableFact]
+    public void Postgres_page_filters_both_links_and_source_records_by_visible_ids()
+    {
+        using var pg = new MultiUserTestDatabase("postgres");
+        var repo = pg.Repo;
+        var orders = SampleData.AddCollection(repo, "Заказы").Id!.Value;
+        var clients = SampleData.AddCollection(repo, "Клиенты").Id!.Value;
+        var field = Relation(repo, orders, clients).Id!.Value;
+        var row = SampleData.AddRecord(repo, orders, "Показать").Id!.Value;
+        var offscreen = SampleData.AddRecord(repo, orders, "Вне страницы").Id!.Value;
+        var a = SampleData.AddRecord(repo, clients, "А").Id!.Value;
+        var b = SampleData.AddRecord(repo, clients, "Б").Id!.Value;
+        repo.SetLinkEdges(field, row, [new(0, b), new(0, a)]);
+        repo.SetLinkEdges(field, offscreen, [new(0, a)]);
+
+        // Устаревшее ребро с существующей записью другой коллекции не должно
+        // попасть на страницу. Проверка принадлежности источника остается в SQL.
+        using (var setup = pg.OpenContext())
+        {
+            setup.DbRecordLinks.Add(new DbRecordLinkEntity { FieldId = field, FromRecordId = b, ToRecordId = a });
+            setup.SaveChanges();
+        }
+        var database = new Npgsql.NpgsqlConnectionStringBuilder(pg.Path).Database!;
+        using var observer = new RecordCommandObserver(database);
+        using var read = pg.OpenContext();
+        var reader = new ConstructorRepository(read) { Permissions = repo.Permissions };
+        var page = reader.GetRelationLinksBatch(field, [row, b, row, int.MaxValue]);
+        Assert.Equal(row, Assert.Single(page).Key);
+        Assert.Equal(["Б", "А"], page[row].Select(link => link.Display));
+
+        // Проверяем команды провайдера. На маленькой тестовой базе оптимизатор
+        // может прочитать всю таблицу даже с подходящим индексом.
+        Assert.NotNull(observer.LinkQuery);
+        Assert.Matches(@"\.fromrecordid\s*=\s*any\s*\(", observer.LinkQuery);
+        Assert.Matches(@"\.id\s*=\s*any\s*\(", observer.LinkQuery);
+        Assert.Contains("limit", observer.LinkQuery);
+    }
+
+    [Fact]
+    public void Title_labels_for_different_collections_need_one_read_with_unrestricted_access()
+    {
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        var a = SampleData.AddCollection(repo, "Клиенты").Id!.Value;
+        var b = SampleData.AddCollection(repo, "Заказы").Id!.Value;
+        var client = SampleData.AddRecord(repo, a, "Иван").Id!.Value;
+        var order = SampleData.AddRecord(repo, b, "Заказ").Id!.Value;
+
+        using var observer = new RecordCommandObserver(db.Path);
+        // На уже открытом контексте EF кеширует отсутствие слушателя команд.
+        using var read = new AppDbContext(db.Path);
+        var reader = new ConstructorRepository(read) { Permissions = db.Permissions };
+        var labels = reader.GetRecordPropertyValues([client, order, client, int.MaxValue], RelationConfig.TitleField);
+        Assert.Equal(2, labels.Count);
+        Assert.Equal("Иван", labels[client]);
+        Assert.Equal("Заказ", labels[order]);
+        Assert.Equal(1, observer.PagesRead);
+    }
+
+    /// <summary>Считает чтения записей. При проверке отмены поиска останавливает его
+    /// по факту чтения первой страницы, без ожидания условного числа миллисекунд.</summary>
+    private sealed class RecordCommandObserver : IObserver<DiagnosticListener>,
         IObserver<KeyValuePair<string, object?>>, IDisposable
     {
         private readonly string _path;
-        private readonly CancellationTokenSource _cancel;
+        private readonly CancellationTokenSource? _cancel;
         private readonly List<IDisposable> _subscriptions = [];
         private readonly IDisposable _all;
         private int _pages;
         public int PagesRead => Volatile.Read(ref _pages);
+        public string? LinkQuery { get; private set; }
 
-        public CancelAfterFirstRecordPage(string path, CancellationTokenSource cancel)
+        public RecordCommandObserver(string path, CancellationTokenSource? cancel = null)
         {
             _path = path;
             _cancel = cancel;
@@ -274,8 +335,10 @@ public sealed class RelationPropertyTests
             if (value.Value is not CommandExecutedEventData data
                 || !(data.Command.Connection?.ConnectionString.Contains(_path, StringComparison.Ordinal) ?? false)
                 || !data.Command.CommandText.Contains("db_records", StringComparison.Ordinal)
-                || !data.Command.CommandText.Contains("LIMIT", StringComparison.OrdinalIgnoreCase)) return;
-            if (Interlocked.Increment(ref _pages) == 1) _cancel.Cancel();
+                || (_cancel is not null && !data.Command.CommandText.Contains("LIMIT", StringComparison.OrdinalIgnoreCase))) return;
+            if (data.Command.CommandText.Contains("db_record_links", StringComparison.Ordinal))
+                LinkQuery = data.Command.CommandText.Replace("\"", "").ToLowerInvariant();
+            if (Interlocked.Increment(ref _pages) == 1) _cancel?.Cancel();
         }
 
         public void OnError(Exception error) { }

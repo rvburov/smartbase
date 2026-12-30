@@ -295,9 +295,10 @@ public sealed partial class ConstructorRepository
             ["@rid", "@at", "@by"]);
         var name = CollectionNameOf(collectionId) ?? "";
         Log("update", "record", name, name, count: changed,
-            detail: LinkBatchDetail(operation, changes, fields.ToDictionary(f => f.Key, f => f.Value.Name), changed));
+            detail: LinkBatchDetail(operation, changes, fields.ToDictionary(f => f.Key, f => f.Value.Name), changed),
+            scope: ChangeScope.Batch(collectionId, touched));
         db.SaveChanges();
-        NotifyRelationDataChanged(collectionId);
+        NotifyRelationDataChanged(collectionId, affected: touched);
         ownedTx?.Commit();
         foreach (var id in touched)
             if (db.DbRecords.Local.FirstOrDefault(x => x.Id == id) is { } tracked)

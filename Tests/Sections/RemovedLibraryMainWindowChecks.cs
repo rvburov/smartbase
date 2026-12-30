@@ -254,6 +254,30 @@ internal static class RemovedLibraryMainWindowChecks
                 "Markdown-описание записи сохранено после повторного открытия окна");
             var setup = new SmartBase.Views.Settings.SettingsView();
             setup.Initialize(registry, _ => false);
+            var holder = new Border { Child = setup };
+            var shortcutWindow = new Window { Content = holder, Width = 1100, Height = 800 };
+            try
+            {
+                shortcutWindow.Show();
+                setup.ShowCategory("shortcuts");
+                var rows = setup.FindControl<StackPanel>("ShortcutsList")!.Children;
+                var initial = rows[0];
+                holder.Child = null;
+                var custom = ShortcutGesture.Parse("Ctrl+Shift+C")!.Value;
+                ShortcutSettings.SetGesture("table.copy", custom);
+                Expect(ReferenceEquals(initial, rows[0]), "отсоединенные настройки не перестраивают список сочетаний");
+                holder.Child = setup;
+                Expect(!ReferenceEquals(initial, rows[0]), "при возврате настройки подхватывают изменения сочетаний");
+                var rebound = rows[0];
+                ShortcutSettings.Reset("table.copy");
+                Expect(!ReferenceEquals(rebound, rows[0]), "сброс сочетания обновил открытый список");
+            }
+            finally
+            {
+                holder.Child = null;
+                shortcutWindow.Close();
+                ShortcutSettings.Reset("table.copy");
+            }
             foreach (var close in new[] { false, true })
             {
                 var path = Path.Combine(directory, close ? "closed.db" : "hidden.db");

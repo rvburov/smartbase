@@ -236,7 +236,7 @@ public partial class ConstructorRepository
                     if (cfg.Aggregate == "count") return;
                     if (cfg.TargetField == TitleKey)
                     {
-                        if (current.FieldType == "rollup")
+                        if (!cfg.AcceptsTargetType("text"))
                             throw new InvalidOperationException(RelationComputedConfig.IsDateAggregate(cfg.Aggregate)
                                 ? "Для самой ранней или поздней даты выберите свойство-дату."
                                 : "Для числового итога выберите числовое свойство.");
@@ -248,11 +248,10 @@ public partial class ConstructorRepository
                             .ToList().Select(ToDbField).FirstOrDefault();
                     if (targetField is null || targetField.CollectionId != relationCfg.TargetCollectionId)
                         throw new InvalidOperationException("Выбранное свойство отсутствует в целевой коллекции.");
-                    if (current.FieldType == "rollup" && RelationComputedConfig.IsNumberAggregate(cfg.Aggregate)
-                        && targetField.FieldType is not ("number" or "rollup" or "date_period"))
-                        throw new InvalidOperationException("Для числового итога выберите числовое свойство.");
-                    if (RelationComputedConfig.IsDateAggregate(cfg.Aggregate) && !FieldTypeInfo.IsDateLike(targetField.FieldType))
-                        throw new InvalidOperationException("Для самой ранней или поздней даты выберите свойство-дату.");
+                    if (!cfg.AcceptsTargetType(targetField.FieldType))
+                        throw new InvalidOperationException(RelationComputedConfig.IsDateAggregate(cfg.Aggregate)
+                            ? "Для самой ранней или поздней даты выберите свойство-дату."
+                            : "Для числового итога выберите числовое свойство.");
                     Visit(target, targetField, depth + 1);
                 }
                 else if (current.FieldType == "relation")

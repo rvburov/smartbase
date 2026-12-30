@@ -79,6 +79,41 @@ public partial class SettingsView
 
     // ── Панель ────────────────────────────────────────────────────────────────
 
+    private Core.BackgroundMetrics.ProcessSample? _lastProcessSample;
+    private static readonly long SampleStart = System.Diagnostics.Stopwatch.GetTimestamp();
+
+    private void ShowBackgroundMetrics(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (owner.OwnedWindows.OfType<BackgroundMetricsDialog>().FirstOrDefault(d => d.IsVisible) is { } open)
+        {
+            if (open.WindowState == WindowState.Minimized) open.WindowState = WindowState.Normal;
+            open.Activate();
+            return;
+        }
+        new BackgroundMetricsDialog(ReadProcessSample).Show(owner);
+    }
+
+    private string ReadProcessSample()
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetCurrentProcess();
+            var now = new Core.BackgroundMetrics.ProcessSample(
+                System.Diagnostics.Stopwatch.GetElapsedTime(SampleStart), p.TotalProcessorTime, p.WorkingSet64);
+            var text = now.Describe(_lastProcessSample);
+            // При двойном нажатии не начинаем измерение заново.
+            if (_lastProcessSample is null || now.PercentFrom(_lastProcessSample) is not null)
+                _lastProcessSample = now;
+            return text;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException
+            or NotSupportedException or IOException)
+        {
+            return "Операционная система не предоставила показатели процесса.";
+        }
+    }
+
     internal void UpdateOpeningTimes()
     {
         if (!LogsPanel.IsVisible) return;

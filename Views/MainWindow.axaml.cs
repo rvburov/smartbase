@@ -134,8 +134,9 @@ public partial class MainWindow : Window
 
         // Служба уведомлений: события собираем по видимым БД (CollectDueEvents), баннеры и
         // значок — нативные (фабрика по ОС; хэндл окна нужен только Windows для overlay-иконки).
+        var nativeNotifier = PlatformNotifications.CreateNotifier(Program.NotificationManager);
         _notifications = new NotificationService(
-            PlatformNotifications.CreateNotifier(Program.NotificationManager),
+            nativeNotifier,
             PlatformNotifications.CreateBadge(() => TryGetPlatformHandle()?.Handle ?? nint.Zero),
             CollectDueEvents,
             AppSettings.SaveNotifyWatermark,
@@ -453,8 +454,8 @@ public partial class MainWindow : Window
         // ВНИМАНИЕ: Opened приходит не только на старте. В фоновом режиме «крестик» скрывает
         // окно (Hide), а возврат из трея — это снова Window.Show(), который заново поднимает
         // Opened. Поэтому все здесь обязано быть идемпотентным: очередь монтирования сама
-        // отсеивает уже смонтированные/ждущие БД (MountQueue.Enqueue), мониторы просто
-        // переставляют период таймера, служба уведомлений выходит на повторном Start, а
+        // отсеивает уже смонтированные/ждущие БД (MountQueue.Enqueue), мониторы
+        // и служба уведомлений выходят на повторном Start, а
         // автопроверка обновления держит флаг _updateChecked.
         Opened += async (_, _) =>
         {
@@ -541,6 +542,7 @@ public partial class MainWindow : Window
             _health.Dispose();
             _mountQueue.Dispose();
             _notifications.Dispose();
+            (nativeNotifier as IDisposable)?.Dispose();
             _backup.Dispose();
             _sectionTimer.Cancel();
             _watchdog.Dispose();
@@ -664,7 +666,7 @@ public partial class MainWindow : Window
     {
         var db    = _workspace.Get(dbId);
         var entry = _workspace.Registry.GetAll().FirstOrDefault(d => d.Id == dbId);
-        if (db is null || entry is null || db.Provider != "sqlite") return;
+        if (db is null || entry is null || db.Provider != "sqlite" || !db.Permissions.IsAdmin) return;
         if (entry.IsDefault)
         {
             await RequestDefaultCompactAsync(db);
@@ -688,9 +690,20 @@ public partial class MainWindow : Window
                     "По завершении база подключится сама.";
         var ok = await new ConfirmDialog(text, confirmText: "Сжать").ShowDialog<bool>(this);
         if (!ok) return;
+        await CompactConfirmedAsync(db, entry);
+    }
 
-        var detached = _workspace.Detach(dbId);
-        if (detached is null) return;
+    private async Task CompactConfirmedAsync(DatabaseManager db, DatabaseRefEntity entry)
+    {
+        // Во время ожидания база остается доступной. За это время могли
+        // переподключить файл или отменить операцию из меню.
+        using var job = await Core.HeavyWorkQueue.Shared.EnterAsync("Сжатие файла", db.Name);
+        if (job is null) return;
+        if (!db.Permissions.IsAdmin) { job.Complete("Отменено, изменились права"); return; }
+        int dbId = db.DbId;
+        var detached = _workspace.Detach(dbId, db);
+        if (detached is null) { job.Complete("Отменено, подключение изменилось"); return; }
+        using var measure = Core.BackgroundMetrics.Compact.Measure();
         if (_currentConstructorDbId == dbId)
         {
             _currentConstructorDbId = _workspace.Default.DbId;
@@ -698,24 +711,31 @@ public partial class MainWindow : Window
         }
 
         var name = db.Name;
-        var path = entry.Path;
-        var started = _mountQueue.RunMaintenance(entry, stage =>
+        var path = db.Path;
+        int expectedId = db.Constructor.MountedBaseId;
+        var work = _mountQueue.RunMaintenance(entry, stage =>
         {
             // Закрыть контекст и пул подключений к файлу — иначе они мешают VACUUM. Здесь же,
             // в фоне: Dispose ждет фоновые чистки до 5 с.
             Workspace.Release(detached);
             var before = new FileInfo(path).Length;
-            DatabaseManager.CompactFile(path, name, stage);
+            DatabaseManager.CompactFile(path, name, (text, fraction) =>
+            {
+                stage(text, fraction);
+                if (fraction.HasValue) job.Report(text, (int)(Math.Clamp(fraction.Value, 0, 0.99) * 100), 100);
+                else job.Report(text);
+            }, expectedId);
             _compactSizes[dbId] = (before, new FileInfo(path).Length);
             return null;
         });
-        if (!started)
+        if (work is null)
         {
             // База уже в очереди/монтируется (гонка с переподключением) — просто вернем ее.
             _ = Task.Run(() => Workspace.Release(detached));
             _mountQueue.Enqueue(entry);
         }
         SyncMountedToUi();   // узел базы становится заглушкой «сжимаю файл…»
+        if (work is not null && await work.ConfigureAwait(false)) job.Complete();
     }
 
     // Основную базу не отцепить, пока программа работает (на ней держится окно), поэтому ее
@@ -857,11 +877,19 @@ public partial class MainWindow : Window
     {
         var dbId = changedDb.DbId;
         if (_workspace.Get(dbId) != changedDb) return;
-        // Автосвязи: журнал не несет id свойств и записей, поэтому пересчитываются правила,
-        // зависящие от любой коллекции ЭТОЙ базы, — а не все правила всех баз, как раньше.
-        if (changes.Any(c => c.TargetType is "record" or "records" or "field" or "collection" or "group"))
-            QueueRelationChange(new RelationDataChange(changedDb.Constructor.DbPath,
-                RelationDbResolver.DbIdFor(changedDb.Constructor), RelationDataChange.AnyCollection));
+        // Номера не зависят от переименований и одинаковых названий в разных группах.
+        // Для старых журналов и структурных правок оставляем безопасную область всей базы.
+        var related = changes.Where(c => c.Action != "export" &&
+            c.TargetType is "record" or "records" or "field" or "collection" or "group").ToArray();
+        if (related.Length != 0)
+        {
+            var path = changedDb.Constructor.DbPath;
+            var linkId = RelationDbResolver.DbIdFor(changedDb.Constructor);
+            if (related.Any(c => c.Scope is null))
+                QueueRelationChange(new RelationDataChange(path, linkId, RelationDataChange.AnyCollection));
+            else foreach (var item in related)
+                foreach (var change in item.Scope!.ToChanges(path, linkId)) QueueRelationChange(change);
+        }
 
         // Скрытый раздел перечитает данные при показе, если читал их раньше этого момента
         // (ShowModule → «Задачи»); календарь и конструктор при показе перечитывают всегда.
@@ -889,10 +917,9 @@ public partial class MainWindow : Window
         // Данные и структура — в копилку. Ввод в ячейке и в панели записи правило бережет само
         // (RefreshPlan.Steps.Retry): перечитывание ждет, остальные части обновляются сразу.
         var data = changes.Where(c => c.TargetType != "user")
-            .Select(c => new ChangeBus.Change(c.Action, c.TargetType, c.CollectionName)).ToList();
+            .Select(c => new ChangeBus.Change(c.Action, c.TargetType, c.CollectionName) { Scope = c.Scope }).ToList();
         if (data.Count == 0) return;
-        _localChanges.Add(changedDb.Path, data, ChangeBus.Now(), remote: true);
-        RestartLocalFlush();
+        if (_localChanges.Add(changedDb.Path, data, ChangeBus.Now(), remote: true)) ScheduleLocalFlush();
     }
 
     // ── Свои изменения: единая шина ───────────────────────────────────────────
@@ -908,13 +935,10 @@ public partial class MainWindow : Window
     // последнего коммита (ее DataStamp против момента коммита). Кто сам правил — уже
     // обновился после записи, его отметка новее, и лишней перезагрузки у него нет.
     //
-    // Коммиты копятся LocalFlushDelay после последнего из них: задача — это запись плюс
-    // несколько значений, панель записи пишет на каждую букву, массовая операция коммитит
-    // порциями, — а обновление нужно одно на пачку и после ее конца (обновление посреди
-    // порций читало бы базу под следующим коммитом).
+    // На пачку правок приходится одна отправка в диспетчер. Ждем 300 мс тишины,
+    // максимум 1,5 с от первого коммита. Редактируемые поля защищает RefreshPlan.
     private readonly ChangeBatch _localChanges = new();
     private DispatcherTimer? _localFlushTimer;
-    private static readonly TimeSpan LocalFlushDelay = TimeSpan.FromMilliseconds(300);
     // Пока человек печатает в ячейке таблицы или в панели записи, их перечитывание ждет.
     private static readonly TimeSpan LocalRetryDelay = TimeSpan.FromSeconds(2);
     // Момент последнего коммита по базе — своего (шина) или чужого (поллер). Раздел, читавший
@@ -940,15 +964,19 @@ public partial class MainWindow : Window
         // поля, перечитывается сам, раньше, чем до него дойдет общее обновление.
         if (changes.Any(c => ChangeBus.IsStructural(c.TargetType))) _calendarView?.ForgetCalendarDates();
         NoteDataChanged(dbPath);
-        _localChanges.Add(dbPath, changes, ChangeBus.Now());
-        Dispatcher.UIThread.Post(RestartLocalFlush, DispatcherPriority.Background);
+        if (_localChanges.Add(dbPath, changes, ChangeBus.Now()))
+            Dispatcher.UIThread.Post(ScheduleLocalFlush, DispatcherPriority.Background);
     }
 
-    private void RestartLocalFlush()
+    private void ScheduleLocalFlush()
     {
-        _localFlushTimer ??= new DispatcherTimer(LocalFlushDelay, DispatcherPriority.Background,
-                                                 (_, _) => FlushLocalChanges());
-        _localFlushTimer.Stop();
+        _localFlushTimer?.Stop();
+        if (_relationChangesClosed || _localChanges.RefreshDelay(ChangeBus.Now()) is not { } delay) return;
+        if (WindowAway) { _flushOnShow = true; return; }
+        if (delay.TotalMilliseconds < 1) { FlushLocalChanges(); return; }
+        if (_localFlushTimer is null)
+            _localFlushTimer = new DispatcherTimer(delay, DispatcherPriority.Background, (_, _) => ScheduleLocalFlush());
+        else _localFlushTimer.Interval = delay;
         _localFlushTimer.Start();
     }
 
@@ -980,7 +1008,16 @@ public partial class MainWindow : Window
             ApplyLocalChanges(db.DbId, entry.Structural, entry.Stamp, remote: entry.Remote,
                 hasRemote: entry.HasRemote, changed: changed, round: round);
         }
-        RunRefresh(round, changed);
+        var records = batch.Count == 1 && changed.Count == 1 ? batch[0].EditedRecords : null;
+        var changedDb = 0;
+        if (records is not null && !changed.Contains(_currentConstructorDbId))
+        {
+            // Здесь нужен постоянный номер базы для связей, а не номер в реестре.
+            var origin = _workspace.Get(changed.Single());
+            if (origin is null || (changedDb = RelationDbResolver.DbIdFor(origin.Constructor)) <= 0)
+                records = null;
+        }
+        RunRefresh(round, changed, records, changedDb);
     }
 
     // Перечитать то, что читало данные раньше коммита stamp. Само правило — RefreshPlan (чистое,
@@ -1059,14 +1096,17 @@ public partial class MainWindow : Window
     }
 
     // Разделы, таблица и панель записи — один раз на пачку, после боковых панелей всех ее баз.
-    private void RunRefresh(RefreshPlan.Round round, IReadOnlySet<int>? changed)
+    private void RunRefresh(RefreshPlan.Round round, IReadOnlySet<int>? changed, IReadOnlySet<int>? records = null,
+                            int changedDb = 0)
     {
         var steps = round.Run;
         if (steps.Has(RefreshPlan.Steps.Calendar)) _calendarView?.RefreshAfterCommit(CalendarSidebar.GetActiveIds());
         if (steps.Has(RefreshPlan.Steps.Tasks))    _tasksView?.SetActiveIds(TasksSidebar.GetActiveIds(), force: true, changed: changed);
 
         if (steps.Has(RefreshPlan.Steps.ConstructorFull))      ConstructorModule.Refresh();
-        else if (steps.Has(RefreshPlan.Steps.ConstructorRows)) RefreshConstructorRows(round.RowsRemote);
+        else if (steps.Has(RefreshPlan.Steps.ConstructorRows) &&
+                 (records is null || !ConstructorModule.TryRefreshCells(records, changedDb)))
+            RefreshConstructorRows(round.RowsRemote);
 
         if (steps.Has(RefreshPlan.Steps.RecordPanel)) RecordPanel.ReloadFromDb();
         if (steps.Has(RefreshPlan.Steps.RecordPanelBacklinks)) RecordPanel.RefreshBacklinks();
@@ -1189,29 +1229,14 @@ public partial class MainWindow : Window
     private List<DatabaseManager> GrantedDbs() =>
         _workspace.Mounted.Where(m => m.Permissions.AccessGranted).ToList();
 
-    // Источник событий для службы уведомлений: события со стартом в окне [from, to) по всем
-    // допущенным БД (то же, что показывает календарь: activeIds=null → все видимые поля-даты,
-    // без учета временных галок сайдбара). Зовется из ФОНОВОГО потока (NotificationService.
-    // TickBackground), поэтому читает КАЖДУЮ БД на свежем подключении
-    // (GetCalendarRecordsByRangeIsolated), а не общий однопоточный контекст. GrantedDbs()
-    // безопасен вне UI-потока: Workspace.Mounted отдает снимок под локом.
-    // Прочитанное по базе держит DueEventCache: база без правок перечитывается раз в 5 минут,
-    // а не на каждом проходе службы (раз в 30 с).
-    private IReadOnlyList<Core.Models.CalendarRecord> CollectDueEvents(DateTime from, DateTime to)
+    // Метку и доступ сверяем на каждом тике. По неизменным базам берем из кеша
+    // только начала событий, без временных галок боковой панели календаря.
+    private NotificationScheduler.Decision CollectDueEvents(DateTime from, DateTime now, int maxBanners)
     {
-        var list = new List<Core.Models.CalendarRecord>();
-        var granted = GrantedDbs();
-        _dueEvents.Keep(granted);
-        foreach (var m in granted)
-        {
-            try
-            {
-                list.AddRange(_dueEvents.Get(m, DataVersion(m), from, to,
-                    (f, t) => m.Constructor.GetCalendarRecordsByRangeIsolated(f, t, null)));
-            }
-            catch { /* БД могла отвалиться на ходу — пропускаем, монитор переподключит */ }
-        }
-        return list;
+        // Сначала очередь, затем смонтированные базы. Завершившееся между этими
+        // двумя снимками подключение будет обработано уже в этом проходе.
+        var pending = _mountQueue.Pending().Select(m => m.DbId).ToArray();
+        return _dueEvents.Decide(GrantedDbs(), DataVersion, from, now, maxBanners, pending);
     }
 
     // Счет правок базы — свои коммиты (шина) и чужие правки (поллер); с любого потока. По нему
@@ -1504,7 +1529,9 @@ public partial class MainWindow : Window
             db.Permissions.Changed += (_, _) =>
                 Dispatcher.UIThread.Post(() =>
                 {
-                    if (!_relationBaseClosed && _workspace.Get(dbId) == db) OnDbUsersChanged(dbId);
+                    if (_relationBaseClosed || _workspace.Get(dbId) != db) return;
+                    NoteDataChanged(db.Path);
+                    OnDbUsersChanged(dbId);
                 });
         }
     }

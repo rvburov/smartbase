@@ -58,9 +58,9 @@ Linux) с наименованием и деталями (время · колл
 - Интерфейсы: [INativeNotifier.cs](../../../Notifications/INativeNotifier.cs), [IAppBadge.cs](../../../Notifications/IAppBadge.cs)
 - Фабрика по ОС: [PlatformNotifications.cs](../../../Notifications/PlatformNotifications.cs)
 - Платформенные бэкенды: [Notifications/Platforms/](../../../Notifications/Platforms/) —
-  `MacNotifier` (свой код), `LibraryNotifier` (обертка DesktopNotifications), значки.
-- Менеджер библиотеки (Windows/Linux) создается в [Program.cs](../../../Program.cs)
-  (`BuildAvaloniaApp` → `NotificationManager`); окно записи —
+  `MacNotifier`, `LibraryNotifier` (Windows), `LinuxNotifier` и значки.
+- Менеджер Windows создается в [Program.cs](../../../Program.cs) при запуске.
+  При нажатии открывается
   [NotificationRecordDialog](../../../Controls/Dialogs/NotificationRecordDialog.axaml.cs)
 - Тумблер: раздел «Общее» в [SettingsView.axaml](../../../Views/Settings/SettingsView.axaml) +
   [SettingsRegistry.cs](../../../Settings/SettingsRegistry.cs); подключение службы —
@@ -89,27 +89,22 @@ Linux) с наименованием и деталями (время · колл
 
 **Проход** (`TickBackground`, раз в 30 с и один раз на старте):
 
-1. Собрать кандидатов за окно `(watermark, now]` по всем допущенным БД — **вне UI-потока**
-   (`Task.Run`), каждая БД читается на свежем подключении
-   `ConstructorRepository.GetCalendarRecordsByRangeIsolated(from, to, activeIds: null)`. `null` =
-   все видимые поля-даты (то же, что показывает календарь; временные галки сайдбара не учитываем —
-   напоминания не должны пропадать оттого, что коллекцию убрали из вида). Показ плашек, значок и
-   запись метки затем возвращаются в UI-поток (`Dispatcher.UIThread.Post`).
-   Прочитанное по базе держит [DueEventCache](../../../Notifications/DueEventCache.cs): чтение
-   берет 5 минут вперед, и следующие проходы берут события из памяти, пока в базе не было правок
-   (свой коммит или чужая правка — счет `MainWindow.NoteDataChanged`) и запрошенное лежит внутри
-   прочитанного. Без правок база перечитывается раз в 5 минут, а не каждые 30 с: раньше каждый
-   проход открывал каждую подключенную базу, у сетевой — файл по сети.
-2. `NotificationScheduler.Decide` делает **точную отсечку** по `StartDt ∈ (watermark, now]`
-   (источник намеренно отдает лишнее — буфер многодневных ±62 дня), дедуп по `(БД, Id, поле)`,
-   и решает: показать по плашке на событие или, если наступивших больше порога (5, обычно —
-   догон после закрытия), одну сводку «Пропущенные события / Наступило событий: N».
+1. На отдельном подключении прочитать начала событий в доступных коллекциях.
+   `ReadNotificationStartsIsolated` учитывает видимые календарные поля. Убранная
+   временно галочка в боковом меню не отменяет напоминание. Кеш на каждое
+   подключение хранит до 64 карточек при стандартных настройках. Время чтения
+   включает пять минут запаса. Своя или чужая правка меняет версию кеша.
+2. Для обычного объема `NotificationScheduler.Decide` отбирает начала в
+   `(watermark, now]` и исключает повторы по базе, записи и полю. Если в чтение
+   попало слишком много строк, [DueEventCache](../../../Notifications/DueEventCache.cs)
+   повторяет запрос без запаса. Для сводки считает события на стороне самой базы.
+   При ошибке один источник догоняет свою пропущенную часть на следующем проходе.
 3. Показать баннеры (`INativeNotifier`), увеличить значок на число наступивших (`IAppBadge`),
    сдвинуть метку в `now`. В плашку кладется метка записи `db:id:field`, а сама запись
    запоминается в `NotificationService` — чтобы по клику открыть окно без запроса в БД.
 
 **Клик по баннеру** приходит колбэком `INativeNotifier.Activated(tag)` (macOS — из делегата
-Cocoa, Windows/Linux — из события библиотеки). `NotificationService` находит запись по метке и
+Cocoa, Windows — из события библиотеки, Linux — по сигналу D-Bus). `NotificationService` находит запись по метке и
 поднимает `RecordActivated(record)`; `MainWindow` маршалит в UI-поток, активирует окно и
 открывает `NotificationRecordDialog` с кнопкой «Принято». Сводка (догон) метки не несет —
 клик по ней только активирует приложение.
@@ -135,14 +130,28 @@ Cocoa, Windows/Linux — из события библиотеки). `Notificatio
 |---------|-------------------------------------------------------------|----------------------------------------------------|
 | macOS   | свой код `MacNotifier`: `NSUserNotificationCenter` (libobjc, делегат клика) | Dock badge (`NSApp.dockTile.badgeLabel`, libobjc)  |
 | Windows | `LibraryNotifier` → DesktopNotifications (WinRT-тост)        | overlay-иконка таскбара (`ITaskbarList3`, GDI)      |
-| Linux   | `LibraryNotifier` → DesktopNotifications (freedesktop D-Bus) | Unity LauncherEntry через `gdbus` (best-effort)    |
+| Linux   | `LinuxNotifier` через Tmds.DBus | Unity LauncherEntry через `gdbus` (best-effort) |
 
-Библиотека [**DesktopNotifications**](https://github.com/pr8x/DesktopNotifications) (пакеты
-`DesktopNotifications` + `.Windows` + `.FreeDesktop`) дает нативные баннеры с иконкой и колбэк
-клика для Windows/Linux; ее менеджер создается в `Program.BuildAvaloniaApp`. Пакет `.Avalonia`
-НЕ подключен (завязан на Avalonia 0.10, у нас 11.2.3) — менеджеры создаем вручную. Apple-бэкенд
-библиотеки — нефункциональная заглушка, поэтому **macOS реализован своим кодом**. Все бэкенды
-никогда не бросают; фабрика `PlatformNotifications` выбирает по ОС, неподдержанная среда — no-op.
+В Windows менеджер [DesktopNotifications](https://github.com/pr8x/DesktopNotifications)
+создается в `Program.BuildAvaloniaApp`. Метка запоминается перед показом, чтобы
+обработать немедленный клик. `LibraryNotifier` проверяет и асинхронный результат.
+В случае отказа удаляет метку именно этого баннера.
+
+В Linux `LinuxNotifier` использует контекст приложения из
+`DesktopNotifications.FreeDesktop` и уже подключенную библиотеку Tmds.DBus.
+Соединение открывается при первом баннере. Для обоих сигналов
+[протокола freedesktop](https://specifications.freedesktop.org/notification/latest/protocol.html)
+заданы обработчики разрыва соединения. Если ответ задерживается на пять секунд,
+закрывается только соединение баннеров. При обрыве следующий баннер
+открывает новое подключение. Старые номера при этом теряют силу.
+Уведомления с действием используют [ключ default](https://specifications.freedesktop.org/notification/latest/basic-design.html).
+Текст экранируется при поддержке разметки. Закрытие баннера освобождает метку.
+При проверке в `LinuxNotificationsTests` используется отдельная служба с уникальным именем.
+
+В журнал попадает тип ошибки, не чаще раза за десять минут. Содержимое записи
+в сообщение о сбое не включается. Хранится до 200 меток. При достижении предела
+освобождается самая старая. Если система не поддерживает баннеры, фабрика
+`PlatformNotifications` возвращает пустой обработчик.
 
 > ⚠️ **Windows требует своего таргета сборки** — `net10.0-windows10.0.17763`. NuGet выбирает
 > файлы пакета по таргету: под голым `net10.0` от `DesktopNotifications.Windows` и
@@ -169,19 +178,14 @@ Cocoa, Windows/Linux — из события библиотеки). `Notificatio
 
 ### Производительность
 
-Окно `(watermark, now]` крошечное, но источник намеренно отдает буфер многодневных событий
-(±62 дня), поэтому timed-ветка **сканирует StartIso-диапазон в 62 дня** по `calendar_index`
-(на плотных данных — десятки тысяч строк, десятки мс) и отбрасывает лишнее residual-фильтром
-`EndIso`. На UI-потоке это давало микро-подвисание («колесико») раз в 30 с и на старте, тем
-заметнее, чем больше БД и плотнее данные. Поэтому **чтение уведен с UI-потока** (`TickBackground`
-→ `Task.Run` + `GetCalendarRecordsByRangeIsolated` на свежем `AppDbContext`), а на UI-поток
-возвращается только показ плашек, значок и метка. Общий однопоточный контекст при этом не
-трогается — правило «общий контекст только из UI-потока» соблюдено, см.
-[../architecture/performance.md](../architecture/performance/overview.md).
+Чтение по индексу начала события выполняется в фоне. Для напоминания достаточно
+начал в интервале проверки. Сканировать 62 дня в поисках многодневных событий
+при каждом проходе больше не нужно. Результат поступает в интерфейс через
+`Dispatcher.UIThread.Post`. Порядок и ограничения описаны в
+[обзоре фоновых служб](../architecture/performance/service-load.md).
 
-Число баннеров ОС ограничено `NotificationScheduler.Decide`: при более чем 5 наступивших разом
-показывается **одна сводка** «Наступило событий: N», а не N плашек — сколько бы событий (сотни,
-тысячи) ни совпало по времени, нативный вызов ОС происходит не больше 5 раз за проход.
+При пяти и менее наступивших событиях возвращаются отдельные баннеры.
+При превышении порога показывается одна сводка с количеством событий.
 
 ## Уведомления по задачам
 

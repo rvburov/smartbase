@@ -48,7 +48,8 @@ internal static class IdleLoadChecks
                                       List<double> FileOpens, double HeapMib, double RssMib, int Threads, int Fds,
                                       long Timers, int UiTimers);
     // Опрос журнала PostgreSQL (ChangePoller): последний номер change_log.
-    private const string PollSql = "SELECT COALESCE(MAX(id), 0) FROM change_log;";
+    private static readonly string[] PgNames = ["sb_idle_a", "sb_idle_b"];
+    private const string PollLabel = " | poll " + ChangePoller.PollSql;
 
     public static int Run(int minutes, int network, bool postgres, bool notifications)
     {
@@ -99,10 +100,11 @@ internal static class IdleLoadChecks
             {
                 var password = Environment.GetEnvironmentVariable("SMARTBASE_BENCH_PG")
                     ?? throw new InvalidOperationException("Для стенда нужен отдельный тестовый сервер.");
-                foreach (var name in new[] { "sb_idle_a", "sb_idle_b" })
+                foreach (var name in PgNames)
                 {
                     var info = new PgConnectionInfo("localhost", 5455, name, "postgres", password, "Disable");
                     var address = info.ToConnectionString();
+                    DesktopChecks.RequireEmptyPostgres(address);
                     var entry = registry.AddPostgres(name, info);
                     using var db = DatabaseManager.Open(entry.Id, name, address, "postgres");
                     filled[name] = Fill(db, address, postgres: true);
@@ -118,13 +120,18 @@ internal static class IdleLoadChecks
             using var subscription = DiagnosticListener.AllListeners.Subscribe(counter);
             // Все команды PostgreSQL — и мимо EF (опрос журнала, проба доступности): база и текст.
             var pgCommands = new Dictionary<string, int>(StringComparer.Ordinal);
+            var rates = new Dictionary<(string Phase, string Db), List<double>>();
             using var pgListener = new ActivityListener
             {
                 ShouldListenTo = s => s.Name == "Npgsql",
                 Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
                 ActivityStopped = a =>
                 {
-                    var key = (a.GetTagItem("db.name") as string ?? "?") + " | " + Statement(a.GetTagItem("db.statement") as string);
+                    // Statement сокращает запрос и меняет пробелы. Отличаем настоящий опрос от
+                    // похожего запроса при подключении до форматирования текста для отчета.
+                    var db = a.GetTagItem("db.name") as string ?? "?";
+                    var sql = a.GetTagItem("db.statement") as string;
+                    var key = db + (sql == ChangePoller.PollSql ? PollLabel : " | " + Statement(sql));
                     lock (pgCommands) pgCommands[key] = pgCommands.GetValueOrDefault(key) + 1;
                 },
             };
@@ -225,12 +232,13 @@ internal static class IdleLoadChecks
                     foreach (var (phase, seconds) in new[] { ("idle_table", ConstructorSettings.PollSeconds),
                                  ("idle_inactive", ConstructorSettings.BackgroundPollSeconds),
                                  ("idle_minimized", ConstructorSettings.BackgroundPollSeconds) })
+                    foreach (var db in PgNames)
                     {
-                        var rate = Settled(phases.Single(p => p.Phase == phase).Polls);
+                        var rate = Settled(rates[(phase, db)]);
                         var want = 60.0 / seconds;
                         var ok = minutes < 2 || Math.Abs(rate - want) <= Math.Max(1.5, want * 0.25);
                         Console.WriteLine(FormattableString.Invariant(
-                            $"poll_check phase={phase} per_min={rate:F1} expected={want:F1} {(ok ? "ok" : "НЕ ПРОШЛО")}"));
+                            $"poll_check phase={phase} db={db} per_min={rate:F1} expected={want:F1} {(ok ? "ok" : "НЕ ПРОШЛО")}"));
                         if (!ok) faults++;
                     }
                 if (ws.Mounted.Count != expected)
@@ -356,7 +364,17 @@ internal static class IdleLoadChecks
                 var uiMs = deltas.Where(p => p.Key.EndsWith(uiThread, StringComparison.Ordinal)).Sum(p => p.Ms);
                 var pct = (now - cpu) * 100 / elapsed;
                 var uiPct = uiMs * 100 / elapsed;
-                var polls = postgres ? pg.Where(p => p.Key.EndsWith(PollSql, StringComparison.Ordinal)).Sum(p => p.Value) / 2.0 * 60_000 / elapsed : 0;
+                double polls = 0;
+                if (postgres)
+                    foreach (var db in PgNames)
+                    {
+                        var count = pg.FirstOrDefault(p => p.Key == db + PollLabel).Value;
+                        var rate = count * 60_000.0 / elapsed;
+                        if (!rates.TryGetValue((phase, db), out var series))
+                            rates[(phase, db)] = series = [];
+                        series.Add(rate);
+                        polls += rate / PgNames.Length;
+                    }
                 var heap = GC.GetGCMemoryInfo().HeapSizeBytes / 1048576.0;
                 Console.WriteLine(FormattableString.Invariant(
                     $"sample phase={phase} minute={minute} cpu_pct={pct:F2} ui_pct={uiPct:F2} cpu_ms={now - cpu:F0} wall_ms={elapsed:F0} jobs_ms={jobsMs:F0} render_ms={renderMs:F0} layout_ms={layoutMs:F0} layout_passes={passes} layout_items={measured} max_dispatch_ms={longest:F0} writes={writes}"));

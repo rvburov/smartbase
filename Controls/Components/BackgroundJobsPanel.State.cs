@@ -150,7 +150,7 @@ public static partial class BackgroundJobsPanel
                 e.Handled = true;
                 var current = _job;
                 if (current is null) return;
-                if (current.Failed) BackgroundJobs.Finish(current.Id);
+                if (current.Failed || current.Finished) BackgroundJobs.Finish(current.Id);
                 else current.Stop?.Invoke();
             };
             _bar.Children.Add(_filled);
@@ -189,15 +189,17 @@ public static partial class BackgroundJobsPanel
             }
             _icon.IsVisible = job.Icon is not null;
             _label.ColumnDefinitions[1].Width = new GridLength(job.Icon is null ? 0 : 8);
-            _link.Text = job.Failed ? "Убрать" : job.Stop is not null ? "Остановить" : null;
-            _link.IsVisible = job.Failed || job.Stop is not null;
+            _link.Text = job.Failed || job.Finished ? "Убрать" : job.Waiting ? "Отменить" : job.Stop is not null ? "Остановить" : null;
+            _link.IsVisible = job.Failed || job.Finished || job.Stop is not null;
             _link.Foreground = style.Accent;
             _link.FontWeight = style.Bold;
             _detail.Text = job.Detail;
+            ToolTip.SetTip(_detail, job.Detail);
             _detail.FontSize = style.Small;
             _detail.Foreground = style.Secondary;
             _detail.TextTrimming = job.Failed ? TextTrimming.None : TextTrimming.CharacterEllipsis;
-            _detail.TextWrapping = job.Failed ? TextWrapping.Wrap : TextWrapping.NoWrap;
+            _detail.TextWrapping = TextWrapping.Wrap;
+            _detail.MaxLines = job.Failed ? 0 : 3;
             _bar.IsVisible = job.Total > 0;
             _percent.IsVisible = job.Total > 0;
             _percent.Foreground = style.Secondary;

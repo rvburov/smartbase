@@ -4,6 +4,7 @@ using Avalonia.Controls.Notifications;
 using Avalonia.Controls.Primitives;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using SmartBase.Utils;
 
 namespace SmartBase.Controls.Widgets;
 
@@ -58,15 +59,36 @@ public static class AppNotifications
             Position = NotificationPosition.TopRight,
             MaxItems = MaxVisible,
         };
-        // Слой оверлея лежит ВНЕ зума приложения (ScaleHost — содержимое окна), поэтому
-        // менеджер, как и попапы, живет в обертке с живым трансформом зума: карточки
-        // масштабируются вместе с остальным интерфейсом.
-        var host = Behaviors.WindowZoom.WrapPopupContent(manager);
-        host.Margin = _windowInset;
+        // AdornerLayer назначает свою матрицу непосредственно дочернему
+        // контролу. Для масштаба сообщения нужен отдельный внутренний слой.
+        var zoom = new LayoutTransformControl { Child = manager, UseRenderTransform = false, ClipToBounds = true };
+        var host = new Border { Child = zoom, Margin = _windowInset };
+        void ApplyZoom(double scale)
+        {
+            // Отступ менеджера не входит в матрицу его содержимого. Панель
+            // раздела (56) увеличиваем вместе с интерфейсом, зазор (8) постоянный.
+            host.Padding = new Thickness(0, 56 * scale, 0, 0);
+            zoom.LayoutTransform = Math.Abs(scale - 1) < 0.001
+                ? null : new Avalonia.Media.ScaleTransform(scale, scale);
+        }
+        ApplyZoom(Scaling.Current);
+        // Граница обрезки находится снаружи трансформации масштаба. Даже
+        // последний кадр свертывания карточки не рисует поверх заголовка.
+        host.ClipToBounds = true;
         adorner.Children.Add(host);
         AdornerLayer.SetAdornedElement(host, adorner);
         _manager = manager;
         _host = host;
+        Scaling.ScaleChanged += ApplyZoom;
+        window.Closed += (_, _) =>
+        {
+            Scaling.ScaleChanged -= ApplyZoom;
+            // Скрытие в область уведомлений окно не закрывает. При настоящем
+            // закрытии не удерживаем дерево и подключения через статический слой.
+            if (!ReferenceEquals(_host, host)) return;
+            _host = null;
+            _manager = null;
+        };
 
         foreach (var (kind, text) in _pending) Show(kind, text);
         _pending.Clear();
@@ -76,8 +98,8 @@ public static class AppNotifications
     /// развернутого окна Windows. Слой оверлея покрывает все окно, а полоса и кнопки окна лежат
     /// в его верхних 40 пикселях. С отступом только 8 карточка закрывала поиск, тему и кнопки
     /// окна, а у развернутого окна уходила за край экрана. Отступ стоит на обертке вне зума:
-    /// полоса тоже вне зума, и пересчитывать его при смене масштаба не нужно. Зазор 8 у самого
-    /// менеджера (стиль) остается.</summary>
+    /// полоса тоже вне зума, и пересчитывать его при смене масштаба не нужно. Высоту панели раздела
+    /// учитывает ApplyZoom. Зазор задает стиль WindowNotificationManager.</summary>
     public static void SetWindowInset(Thickness inset)
     {
         _windowInset = inset;

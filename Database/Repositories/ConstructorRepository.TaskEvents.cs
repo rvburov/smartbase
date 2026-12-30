@@ -147,7 +147,7 @@ public partial class ConstructorRepository
     /// Обратный скан PK, микросекунды.</summary>
     public long MaxTaskEventIdIsolated()
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         return ctx.TaskEvents.Max(e => (long?)e.Id) ?? 0;
     }
@@ -163,7 +163,7 @@ public partial class ConstructorRepository
     public (List<TaskEvent> Events, long Cursor) ReadTaskEventsAfterIsolated(
         long cursor, string recipientKey, string recipientName, int limit = 200)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
 
         var max = ctx.TaskEvents.Max(e => (long?)e.Id) ?? 0;
@@ -217,19 +217,6 @@ public partial class ConstructorRepository
     /// в <see cref="ApplyChangeLogRetention"/>). В отличие от журнальной, эта запускается
     /// всегда, поэтому именно она и держала файл в большинстве случаев.
     /// </summary>
-    public Task ApplyTaskEventsRetention()
-    {
-        var cutoff = DateTime.UtcNow.AddDays(-TaskEventsRetentionDays).ToString("o");
-        var path   = db.DbPath;
-        return Task.Run(() =>
-        {
-            try
-            {
-                using var ctx = new AppDbContext(path);
-                ctx.ApplyPerformancePragmas();
-                ctx.TaskEvents.Where(e => string.Compare(e.Ts, cutoff) < 0).ExecuteDelete();
-            }
-            catch { /* не критично: повторится при следующем монтировании */ }
-        });
-    }
+    public Task ApplyTaskEventsRetention(string name = "Уведомления", CancellationToken ct = default)
+        => TrimExpired(DateTime.UtcNow.AddDays(-TaskEventsRetentionDays), null, name, ct);
 }

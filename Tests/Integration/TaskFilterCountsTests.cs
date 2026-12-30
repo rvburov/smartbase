@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using SmartBase.Core.Models;
 using SmartBase.Database.Repositories;
 using SmartBase.Views.Tasks;
@@ -61,8 +62,7 @@ public sealed class TaskFilterCountsTests
         foreach (var rules in AllRules)
         {
             var inMemory = TaskFilters.Counts(tasks, filters, now, Me, rules);
-            // Пилюли считаются своим заходом (одна гистограмма статуса на все пункты) — под
-            // крышкой, которой здесь не достать, они обязаны сказать то же самое.
+            // Запас до предела большой. Все пункты панели должны показать точные числа.
             var pills = repo.CountTaskViews(stats, [.. filters.Select(f => ViewOf(f, search, now, rules))], cap: 1_000_000);
             foreach (var f in filters)
             {
@@ -73,6 +73,50 @@ public sealed class TaskFilterCountsTests
                 Assert.True(inMemory[f] == pills[view.Key],
                             $"{f.Key} при {rules}: в памяти {inMemory[f]}, в пилюле {pills[view.Key]}");
             }
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public void Stage_and_assignee_counters_stop_at_the_display_limit_but_group_sizes_remain_exact(string provider)
+    {
+        using var db = new MultiUserTestDatabase(provider);
+        var repo = db.Repo;
+        var planned = ConstructorRepository.TaskStatusPlanned;
+        var active = ConstructorRepository.TaskStatusActive;
+        var done = ConstructorRepository.TaskStatusDone;
+        foreach (var name in new[] { "Первая", "Вторая" })
+        {
+            var id = SampleData.AddCollection(repo, name).Id!.Value;
+            var exec = EnableTasks(repo, id);
+            var status = repo.TaskRoleFields(id).StatusId!.Value;
+            var states = new string?[] { done, done, planned, null, "", active, active, active };
+            for (var i = 0; i < states.Length; i++)
+            {
+                var record = SampleData.AddRecord(repo, id, i.ToString()).Id!.Value;
+                if (i < 6) repo.SetFieldValue(record, exec, i == 5 ? "Второе имя" : Me);
+                if (states[i] is string stage)
+                    db.Manager.Context.Database.ExecuteSqlInterpolated($"""
+                        INSERT INTO db_field_values (RecordId, FieldId, Value) VALUES ({record}, {status}, {stage})
+                        ON CONFLICT (RecordId, FieldId) DO UPDATE SET Value = excluded.Value
+                        """);
+            }
+        }
+        var stats = repo.GetTaskCollectionStats();
+        foreach (var hideDone in new[] { false, true })
+        {
+            var stages = new[] { planned, active, done, "Нет такой стадии" };
+            var views = stages.Select(s => new ConstructorRepository.TaskView("Stage", "", [], DateTime.Today,
+                s, HideDone: hideDone)).ToList();
+            views.Add(new("AssignedToMe", "", [Me, "Второе имя", Me], DateTime.Today, HideDone: hideDone));
+            int[] expected = [6, 6, 4, 0, hideDone ? 8 : 12];
+            foreach (var cap in new[] { 1, 2, 5, 9, 1000 })
+            {
+                var counts = repo.CountTaskViews(stats, views, cap);
+                Assert.Equal(expected.Select(n => Math.Min(cap, n)), views.Select(v => counts[v.Key]));
+            }
+            Assert.Equal(expected, views.Select(v => stats.Sum(p => repo.CountTaskView(p.Key, p.Value, v).Total)));
         }
     }
 
@@ -131,7 +175,7 @@ public sealed class TaskFilterCountsTests
 
     /// <summary>
     /// Коллекция без календарной даты: весь раздел — один поток «без срока», и «Все задачи»,
-    /// стадии и «Назначено мне» считаются от индекса значений (гистограмма статуса, исполнитель
+    /// стадии и «Назначено мне» считаются от индекса значений (статус и исполнитель
     /// по индексу), а не проходом по записям. Счет обязан совпасть с памятью во всех правилах.
     /// </summary>
     [Fact]
@@ -148,6 +192,9 @@ public sealed class TaskFilterCountsTests
         repo.SetDateFieldVisible(due, false);
 
         var stats = repo.GetTaskCollectionStats()[col];
+        Assert.True(stats.FirstRecordId > 0);
+        Assert.Equal(stats, Assert.Single(repo.GetTaskPageStats(new HashSet<int> { col })).Value);
+        Assert.Equal((stats.Total, stats.Done), repo.CountTasksByCollection()[col]);
         Assert.Null(stats.DueFieldId);
         Assert.False(stats.MultiDate);
         AssertCountsAgree(repo, now);

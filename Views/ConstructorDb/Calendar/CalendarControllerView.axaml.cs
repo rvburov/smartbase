@@ -598,21 +598,10 @@ public partial class CalendarControllerView : UserControl
     private (int View, DateTime Start, DateTime End)? _shell;
 
     // Окно, для которого повтор уже был: одна попытка на окно, без цикла по недоступной базе.
-    private (int View, DateTime Start, DateTime End)? _retriedShell;
-    private static readonly TimeSpan MissedRetryDelay = TimeSpan.FromSeconds(30);
+    // При неполном окне точечную правку нельзя наложить на старую часть
+    // и затем затереть запоздавшим снимком. Новое поколение прочитает правку.
+    private long _incompleteGrid = -1;
 
-    // База не ответила вовремя (медленное чтение, занятый диск) — ее события пропали из окна
-    // до смены вида или даты: прежде пользователь видел календарь без большой коллекции и не
-    // знал, что ее можно дочитать (аудит 28.12.2026). Перечитываем окно один раз, если человек
-    // его не сменил; скрытый раздел RefreshCurrent откладывает сам. Тихое обновление того же окна
-    // показанные события сохраняет до нового снимка.
-    private async Task RetryMissedLater(long gen)
-    {
-        if (_shell is null || _retriedShell == _shell) return;
-        _retriedShell = _shell;
-        await Task.Delay(MissedRetryDelay);
-        if (gen == _gridGen) RefreshCurrent();
-    }
     private long _gridFinished;
 
     // Плашка «в календаре нечего показывать»: ни в одной смонтированной базе нет поля-даты с
@@ -687,7 +676,7 @@ public partial class CalendarControllerView : UserControl
     private bool TryApplyGridDelta(IReadOnlyList<(CalendarRecord Rec, int Delta)> delta,
                                    DateTime startDt, DateTime endDt, List<CalendarRecord>? select)
     {
-        if (_gridRecords is null || _gridAppliedGen != _gridGen) return false;
+        if (_gridRecords is null || _gridAppliedGen != _gridGen || _incompleteGrid == _gridGen) return false;
         if (_gridViewApplied != _currentViewIndex || _gridStart != startDt || _gridEnd != endDt) return false;
 
         foreach (var (rec, d) in delta)
@@ -753,7 +742,27 @@ public partial class CalendarControllerView : UserControl
                                      DateTime currentDate, bool scrollToNow,
                                      List<CalendarRecord>? selectAfter = null)
     {
-        try { await LoadGridCoreAsync(gen, viewIdx, startDt, endDt, currentDate, scrollToNow, selectAfter); }
+        var batch = new SectionRead.Batch();
+        bool Current()
+        {
+            if (gen != _gridGen) return false;
+            if (IsVisible) return true;
+            _refreshDeferred = true;
+            return false;
+        }
+        try
+        {
+            do
+            {
+                await LoadGridCoreAsync(gen, viewIdx, startDt, endDt, currentDate, scrollToNow, selectAfter, batch);
+                if (gen != _gridGen || !batch.Missed) break;
+                _incompleteGrid = gen;
+                scrollToNow = false;
+                selectAfter = null;
+            }
+            while (await batch.RetryAsync(Current));
+            if (gen == _gridGen && !batch.Missed) _incompleteGrid = -1;
+        }
         finally
         {
             if (gen == _gridGen)
@@ -767,7 +776,8 @@ public partial class CalendarControllerView : UserControl
     }
 
     private async Task LoadGridCoreAsync(long gen, int viewIdx, DateTime startDt, DateTime endDt,
-                                         DateTime currentDate, bool scrollToNow, List<CalendarRecord>? selectAfter)
+                                         DateTime currentDate, bool scrollToNow, List<CalendarRecord>? selectAfter,
+                                         SectionRead.Batch batch)
     {
         var records   = new List<CalendarRecord>();
         // Год ВСЕ события окна не читает: числам достаточно карты счетчиков
@@ -786,10 +796,9 @@ public partial class CalendarControllerView : UserControl
         using var slow = Logging.Diag.Measure("загрузка календаря", Logging.Diag.UiOpen, context);
         var clock = new ReadClock();
         var available = new HashSet<int>();
-        var missed = false;   // база не ответила — окно перечитаем позже (RetryMissedLater)
         var groups = viewIdx == 6 ? StartForAllDbs((repo, active) =>
             SectionRead.Isolated(repo, isolated => isolated.VisibleCollections()
-                .Where(c => active is null || (c.Id is int id && active.Contains(id))).ToList())) : null;
+                .Where(c => active is null || (c.Id is int id && active.Contains(id))).ToList()), batch: batch, part: "коллекции") : null;
         try
         {
             // Диаграмма — свой загрузчик «по коллекциям» (cap на коллекцию, а не на день): ее
@@ -803,7 +812,7 @@ public partial class CalendarControllerView : UserControl
                         ? repo.LoadCalendarGridRangeAsync(startDt, endDt, active, MonthDayCap,
                                                           allDayCap: GridDayCap, multiDayPerDay: MonthDayCap,
                                                           allDayPerDay: MonthDayCap)
-                        : repo.LoadCalendarGridRangeAsync(startDt, endDt, active, GridDayCap), clock);
+                        : repo.LoadCalendarGridRangeAsync(startDt, endDt, active, GridDayCap), clock, batch: batch);
             // Если один источник задержался, один раз покажем готовую часть. Снимок
             // для правок, выделение и переход по поиску применяются только на полном ответе.
             if (_gridRecords is null && (jobs.Count > 1 || groups is not null))
@@ -833,7 +842,7 @@ public partial class CalendarControllerView : UserControl
                 loadingPath = repo.DbPath;
                 var part = await task;
                 if (gen != _gridGen) { slow.Discard(); return; }   // вид/дата уже другие — не применяем
-                if (part is null) { missed = true; continue; }
+                if (part is null) continue;
                 available.Add(dbId);
                 foreach (var r in part) r.DbId = dbId;
                 records.AddRange(part);
@@ -881,7 +890,7 @@ public partial class CalendarControllerView : UserControl
         slow.Context = $"{context}, чтение {slow.Elapsed.TotalMilliseconds:N0} мс (базы {clock.Ms:N0} мс)";
         if (!alreadyEmpty) ApplyGridData(viewIdx, records, null, currentDate, scrollToNow, selectAfter);
         slow.Dispose();
-        if (missed) _ = RetryMissedLater(gen);
+
 
         // Фаза 2 Диаграммы: точные агрегаты групп (счетчик, «+N еще», охват суммарного
         // бара по ВСЕМ событиям окна, а не по обрезанным cap'ом) — индексные сканы,
@@ -893,7 +902,7 @@ public partial class CalendarControllerView : UserControl
             try
             {
                 foreach (var (dbId, _, task) in StartForAllDbs((repo, active) =>
-                             repo.LoadDiagramStatsAsync(startDt, endDt, active), include: available))
+                             repo.LoadDiagramStatsAsync(startDt, endDt, active), include: available, batch: batch, part: "счетчики"))
                 {
                     var data = await task;
                     if (gen != _gridGen) { statsSlow.Discard(); return; }
@@ -920,7 +929,7 @@ public partial class CalendarControllerView : UserControl
         try
         {
             foreach (var (_, _, task) in StartForAllDbs((repo, active) =>
-                         repo.LoadCalendarDayCountsAsync(startDt, endDt, active), include: available))
+                         repo.LoadCalendarDayCountsAsync(startDt, endDt, active), include: available, batch: batch, part: "счетчики"))
             {
                 var data = await task;
                 if (gen != _gridGen) { countsSlow.Discard(); return; }
@@ -949,7 +958,7 @@ public partial class CalendarControllerView : UserControl
     // впустую; их исключения наблюдаются, чтобы не всплыть необработанными.
     private List<(int DbId, ConstructorRepository Repo, Task<T?> Task)> StartForAllDbs<T>(
         Func<ConstructorRepository, ISet<int>?, Task<T>> load, ReadClock? clock = null,
-        HashSet<int>? include = null) where T : class
+        HashSet<int>? include = null, SectionRead.Batch? batch = null, string part = "записи") where T : class
     {
         var jobs = new List<(int, ConstructorRepository, Task<T?>)>();
         foreach (var (dbId, name, repo) in _dbs.ToList())
@@ -957,7 +966,8 @@ public partial class CalendarControllerView : UserControl
             if (include is not null && !include.Contains(dbId)) continue;
             var active = _activeByDb?.GetValueOrDefault(dbId)?.ToHashSet();
             if (active is { Count: 0 }) continue;
-            var task = SectionRead.RunAsync(repo, name, () => load(repo, active));
+            var task = batch is null ? SectionRead.RunAsync(repo, name, () => load(repo, active))
+                : batch.ReadAsync(repo, name, part, () => load(repo, active));
             clock?.Track(task);
             jobs.Add((dbId, repo, task));
         }
@@ -1331,7 +1341,18 @@ public partial class CalendarControllerView : UserControl
             }
         }
         else
-            copies = await BulkDuplicateWithProgress(win, targets);
+        {
+            var before = DataStamp;
+            copies = await BulkDuplicateWithProgress(targets);
+            if (before != DataStamp || copies.Count == 0)
+            {
+                // Пока команда ждала, пользователь мог поменять период или вид.
+                _journalDelta = null;
+                CollectionsMayHaveChanged?.Invoke(this, EventArgs.Empty);
+                RefreshCurrent();
+                return;
+            }
+        }
 
         if (copies.Count > 0)
         {
@@ -1383,8 +1404,11 @@ public partial class CalendarControllerView : UserControl
                 deleted.AddRange(g);
             }
         }
-        else if (!await BulkDeleteWithProgress(win, targets))
-            deleted = [];
+        else
+        {
+            var before = DataStamp;
+            if (!await BulkDeleteWithProgress(targets, byDb) || before != DataStamp) deleted = [];
+        }
 
         if (deleted.Count != targets.Count)
         {
@@ -1401,109 +1425,68 @@ public partial class CalendarControllerView : UserControl
     // Порог «мелкой» операции: до этого числа записи удаляются/дублируются мгновенно без окна.
     private const int SmallOpCap = 100;
 
-    // Массовое удаление: по каждой БД — DeleteRecordsIsolated (bulk-SQL пакетами, мимо EF;
-    // значения и calendar_index уходят каскадом по FK) в фоне с окном прогресса.
-    private Task<bool> BulkDeleteWithProgress(Avalonia.Controls.Window win, List<CalendarRecord> targets) =>
-        RunCalendarBulk(win, "Удаление", "Удаление записей…", targets.Count, report =>
+    // Одна запись с несколькими полями дат считается один раз. Перед началом
+    // ожидания запоминаем номера и подключения, а не текущее выделение окна.
+    private Task<bool> BulkDeleteWithProgress(List<CalendarRecord> targets,
+        IReadOnlyDictionary<int, IReadOnlyCollection<int>> byDb)
+    {
+        long total = byDb.Values.Sum(ids => (long)ids.Count);
+        return RunCalendarBulk("Удаление записей календаря", targets, (repos, progress) =>
         {
             long done = 0;
-            foreach (var g in targets.GroupBy(r => r.DbId))
+            foreach (var (dbId, ids) in byDb)
             {
-                var repo = RepoOf(g.First()) ?? throw new PermissionDeniedException(PermAction.ViewCollection);
-                var ids  = g.Select(r => r.Id!.Value).ToList();
-                var baseDone = done;
-                repo.DeleteRecordsIsolated(ids, new IntProgress(v => report(baseDone + v)));
+                var basis = done;
+                repos[dbId].DeleteRecordsIsolated(ids.ToList(),
+                    new IntProgress(v => progress.Report((basis + v, total))));
                 done += ids.Count;
             }
-            report(targets.Count);
         });
+    }
 
-    // Массовое дублирование: тот же bulk-SQL, что у таблицы (DuplicateRecordsMappedIsolated —
-    // шапка + ВСЕ значения + исходящие связи + проекция календаря), в фоне с окном прогресса.
-    // Группируем по (база, коллекция): bulk считает позиции копий относительно якоря ОДНОЙ
-    // коллекции. Возвращает события-копии (для выделения, дельты Журнала и якоря прокрутки).
-    private async Task<List<CalendarRecord>> BulkDuplicateWithProgress(
-        Avalonia.Controls.Window win, List<CalendarRecord> targets)
+    private async Task<List<CalendarRecord>> BulkDuplicateWithProgress(List<CalendarRecord> targets)
     {
-        var groups = targets
-            .GroupBy(r => (r.DbId, ColId: r.CollectionId ?? 0))
-            .Select(g => (Events: g.ToList(), SrcIds: g.Select(e => e.Id!.Value).Distinct().ToList(), g.Key.ColId))
-            .ToList();
-        var total = groups.Sum(g => g.SrcIds.Count);   // единица прогресса — ЗАПИСЬ, не событие
-
-        var copies = new List<CalendarRecord>();   // наполняется в фоне, читается после await
-        await RunCalendarBulk(win, "Дублирование", "Дублирование записей…", total, report =>
+        var groups = targets.GroupBy(r => (r.DbId, ColId: r.CollectionId ?? 0))
+            .Select(g => (g.Key.DbId, g.Key.ColId, Ids: g.Select(e => e.Id!.Value).Distinct().ToList()))
+            .ToArray();
+        long total = groups.Sum(g => (long)g.Ids.Count);
+        var created = new Dictionary<(int DbId, int Id), int>();
+        var success = await RunCalendarBulk("Дублирование записей календаря", targets, (repos, progress) =>
         {
             long done = 0;
-            foreach (var (events, srcIds, colId) in groups)
+            foreach (var (dbId, colId, ids) in groups)
             {
-                var repo = RepoOf(events[0]) ?? throw new PermissionDeniedException(PermAction.ViewCollection);
-                var baseDone = done;
-                var map = repo.DuplicateRecordsMappedIsolated(
-                    colId, srcIds, new IntProgress(v => report(baseDone + v)));
-                var bySrc = map.ToDictionary(p => p.SrcId, p => p.NewId);
-                // Событий у записи может быть несколько (по полю-дате на каждое) — копия несет все
-                // даты сразу, поэтому на каждое исходное событие отдаем событие-копию с новым Id.
-                foreach (var e in events)
-                    if (bySrc.TryGetValue(e.Id!.Value, out var newId))
-                    {
-                        var copy = CopyOf(e);
-                        copy.Id = newId;
-                        copies.Add(copy);
-                    }
-                done += srcIds.Count;
+                var basis = done;
+                var map = repos[dbId].DuplicateRecordsMappedIsolated(colId, ids,
+                    new IntProgress(v => progress.Report((basis + v, total))));
+                foreach (var item in map) created[(dbId, item.SrcId)] = item.NewId;
+                done += ids.Count;
             }
-            report(total);
         });
+        if (!success) return [];
+        var copies = new List<CalendarRecord>(targets.Count);
+        foreach (var row in targets)
+            if (row.Id is int id && created.TryGetValue((row.DbId, id), out var newId))
+            {
+                var copy = CopyOf(row);
+                copy.Id = newId;
+                copies.Add(copy);
+            }
         return copies;
     }
 
-    // Общий помощник массовых операций календаря: bulk-работа в фоне; окно прогресса
-    // (заголовок, фаза, «Количество записей: N», проценты — как удаление коллекции в сайдбаре)
-    // появляется, только если операция не уложилась в задержку; средние объемы проходят без
-    // окна. В конце — «Сохранение…» (коммит транзакции). report зовется из фона — маршалим сами.
-    // false — работа упала: ошибку показывает DbErrors (занятость, недоступность, запрет), остальное — в журнал.
-    private async Task<bool> RunCalendarBulk(Avalonia.Controls.Window win, string title, string phase,
-                                             int total, Action<Action<long>> work)
+    private async Task<bool> RunCalendarBulk(string title, List<CalendarRecord> targets,
+        Action<IReadOnlyDictionary<int, ConstructorRepository>, Core.HeavyWorkQueue.BatchProgress> work)
     {
-        ProgressDialog? dlg = null;
-        var lastPct = -1;
-
-        void Update(long done)
+        var path = RepoOf(targets[0])?.DbPath;
+        try
         {
-            if (dlg is null) return;
-            var pct = (int)Math.Min(100, done * 100L / total);
-            if (pct == lastPct) return;
-            lastPct = pct;
-            if (pct >= 100) dlg.SetSaving("Сохранение…");
-            else dlg.SetProgress(pct / 100.0, phase);
+            return await SectionBatch.RunAsync(title, _dbs, targets.Select(t => (t.DbId, t.CollectionName)), work);
         }
-
-        // Ошибка фона не роняет UI: запоминается и после окна уходит в DbErrors.
-        Exception? failure = null;
-        var bg = Task.Run(() =>
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            try { work(done => Dispatcher.UIThread.Post(() => Update(done))); }
-            catch (Exception ex) { failure = ex; }
-        });
-
-        // Успело быстро — окна не показываем вовсе.
-        if (await Task.WhenAny(bg, Task.Delay(400)) == bg) { await bg; return Finish(); }
-
-        dlg = new ProgressDialog { Title = title };
-        dlg.SetInfo($"Количество записей: {total}");
-        dlg.SetProgress(0, phase);
-        var closed = dlg.ShowDialog(win);
-        await bg;
-        dlg.Done();
-        await closed;
-        return Finish();
-
-        bool Finish()
-        {
-            if (failure is null) return true;
-            if (!DbErrors.Handle(failure, _dbs.FirstOrDefault().Repo?.DbPath))
-                Serilog.Log.Error(failure, "Массовая операция календаря «{Title:l}» не завершилась", title);
+            if (!DbErrors.Handle(ex, path))
+                Serilog.Log.Error(ex, "Массовая операция календаря «{Title:l}» не завершилась", title);
             return false;
         }
     }

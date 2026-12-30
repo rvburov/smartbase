@@ -152,6 +152,10 @@ namespace SmartBase.Database.Migrations.Pg
                         .HasColumnType("text")
                         .HasColumnName("detail");
 
+                    b.Property<string>("ScopeJson")
+                        .HasColumnType("text")
+                        .HasColumnName("scopejson");
+
                     b.Property<string>("TargetName")
                         .IsRequired()
                         .HasColumnType("text")
@@ -178,6 +182,8 @@ namespace SmartBase.Database.Migrations.Pg
                         .HasColumnName("username");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Ts");
 
                     b.ToTable("change_log", (string)null);
                 });
@@ -683,6 +689,10 @@ namespace SmartBase.Database.Migrations.Pg
 
                     b.HasKey("CollectionId", "RecordId");
 
+                    b.HasIndex("CollectionId")
+                        .HasDatabaseName("IX_record_display_hidden")
+                        .HasFilter("visible = 0");
+
                     b.ToTable("record_display", (string)null);
                 });
 
@@ -762,6 +772,8 @@ namespace SmartBase.Database.Migrations.Pg
                         .HasColumnName("ts");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Ts");
 
                     b.HasIndex("RecipientKey", "Id");
 

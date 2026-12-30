@@ -83,7 +83,7 @@ public sealed class BackupService : IDisposable
 
         // Служба без окна — запуск и число расписаний в журнал: разбор «копия не снялась»
         // начинается с вопроса, была ли служба вообще запущена и что у нее включено.
-        var enabled = _registry.GetAll().Count(d => AppSettings.LoadBackupEnabled(d.Id));
+        var enabled = AppSettings.BackupCandidates(_registry).Count(d => AppSettings.LoadBackupEnabled(d.Id));
         Log.Information("Резервное копирование: служба запущена, расписаний включено: {Count}", enabled);
     }
 
@@ -145,7 +145,7 @@ public sealed class BackupService : IDisposable
         {
             var now = DateTime.Now;
             // Снимок реестра до работы: копия долгая, а реестр могли поменять по ходу.
-            foreach (var entry in _registry.GetAll().ToList())
+            foreach (var entry in AppSettings.BackupCandidates(_registry))
             {
                 if (!AppSettings.LoadBackupEnabled(entry.Id)) continue;
 
@@ -203,7 +203,7 @@ public sealed class BackupService : IDisposable
                 BackgroundJobs.Report(jobId, JobTitle,
                     $"{entry.Name}: {message.Replace('\n', ' ')}",
                     fraction is { } f ? (int)(Math.Clamp(f, 0, 1) * 1000) : 0,
-                    fraction.HasValue ? 1000 : 0, stop: () => Cancel(cancellation), icon: JobIcon);
+                    fraction.HasValue ? 1000 : 0, stop: () => Cancel(cancellation), icon: JobIcon, waiting: !attempt.Started);
                 if (_disposed)
                 {
                     BackgroundJobs.Finish(jobId);
@@ -217,6 +217,10 @@ public sealed class BackupService : IDisposable
             ReportProgress("Ожидаю очереди…", null);
             await _gate.WaitAsync(token);
             acquired = true;
+            // У службы свой индикатор с безопасной отменой до публикации файла.
+            using var slot = await HeavyWorkQueue.Shared.EnterAsync(JobTitle, entry.Name, ct: token, publish: false);
+            using var measure = BackgroundMetrics.Backup.Measure();
+            token.ThrowIfCancellationRequested();
             lock (_runsGate) attempt.Started = true;
             token.ThrowIfCancellationRequested();
             if (_disposed) return;

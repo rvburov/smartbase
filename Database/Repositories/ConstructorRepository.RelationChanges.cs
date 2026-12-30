@@ -11,40 +11,70 @@ public sealed record RelationDataChange(string DbPath, int DbId, int CollectionI
     /// <summary>Чужая правка: журнал называет базу, но не свойства и не записи — подходит любая
     /// коллекция этой базы (пересчитываются правила, зависящие от нее, а не все правила).</summary>
     public const int AnyCollection = -1;
+
+    // Не превращаем две точечные правки в пересчет всей коллекции.
+    internal (int First, int Last)? Range { get; init; }
+    private (int First, int Last)? Bounds => Range ?? (Rows is { Count: > 0 } rows
+        ? (rows.Min(), rows.Max()) : RecordId is > 0 ? (RecordId.Value, RecordId.Value) : null);
+    internal System.Collections.Immutable.ImmutableHashSet<int>? Rows { get; init; }
+    internal IEnumerable<int>? AffectedRows => Rows is not null ? Rows : RecordId is > 0 ? [RecordId.Value] : null;
+
+    internal RelationDataChange Merge(RelationDataChange other)
+    {
+        var same = RecordId is > 0 && RecordId == other.RecordId && Rows is null && other.Rows is null;
+        System.Collections.Immutable.ImmutableHashSet<int>? rows = null;
+        if (!same && AffectedRows is { } first && other.AffectedRows is { } second)
+        {
+            rows = (Rows ?? System.Collections.Immutable.ImmutableHashSet.CreateRange(first)).Union(second);
+            if (rows.Count > ChangeScope.Limit) rows = null;
+        }
+        (int, int)? range = null;
+        if (!same && rows is null && Bounds is { } a && other.Bounds is { } b)
+            range = (Math.Min(a.First, b.First), Math.Max(a.Last, b.Last));
+        return this with
+        {
+            Range = range,
+            ChangedFieldId = ChangedFieldId == other.ChangedFieldId ? ChangedFieldId : null,
+            RecordId = same ? RecordId : null, Rows = rows,
+        };
+    }
 }
 
 public partial class ConstructorRepository
 {
     public static event Action<RelationDataChange>? RelationDataChanged;
 
-    private sealed record PendingRelationChange(RelationDataChange Change,
-        Func<IReadOnlyList<Func<CancellationToken, IReadOnlyList<RelationAutoApplyResult>>>> Capture);
+    private sealed record PendingRelationChange(RelationDataChange Change, ConstructorRepository Owner);
     private sealed class RelationChangesPending
     {
-        internal readonly Dictionary<int, PendingRelationChange> Changes = new();
+        // Две правки разных свойств нельзя заменять сигналом без номера свойства.
+        // Такой сигнал означал бы изменение всех ключей и условий этой коллекции.
+        internal readonly Dictionary<(int Collection, int? Field), PendingRelationChange> Changes = new();
     }
     private static readonly ConditionalWeakTable<AppDbContext, RelationChangesPending> PendingRelationChanges = new();
     private static readonly ConditionalWeakTable<AppDbContext, ConstructorRepository> RelationChangeRepositories = new();
 
     /// <summary>После записи данных: UI сводит уведомления и считает в фоне, API без UI обновляет
     /// связи синхронно. Внутри внешней транзакции событие ждет ее успешного коммита.</summary>
-    internal void NotifyRelationDataChanged(int collectionId, int? changedFieldId = null, int? recordId = null)
+    internal void NotifyRelationDataChanged(int collectionId, int? changedFieldId = null, int? recordId = null,
+        IEnumerable<int>? affected = null)
     {
         if (collectionId <= 0 || _savingAutoRelation || _refreshingAutoRelations) return;
         RelationChangeRepositories.GetValue(db, _ => this);
         try
         {
-            var change = new RelationDataChange(DbPath, RelationDbResolver.DbIdFor(this), collectionId, changedFieldId, recordId);
-            var pending = PendingRelationChanges.GetValue(db, _ => new());
-            if (db.Database.CurrentTransaction is not null && pending.Changes.TryGetValue(collectionId, out var previous))
-                change = change with
-                {
-                    ChangedFieldId = previous.Change.ChangedFieldId == changedFieldId ? changedFieldId : null,
-                    RecordId = previous.Change.RecordId == recordId ? recordId : null,
-                };
-            var entry = new PendingRelationChange(change, () => CaptureRelationChangeWork(change));
-            if (db.Database.CurrentTransaction is not null) pending.Changes[collectionId] = entry;
-            else PublishRelationChange(entry);
+            var scope = affected is null ? ChangeScope.For(collectionId, changedFieldId, recordId)
+                : ChangeScope.Batch(collectionId, affected, changedFieldId);
+            var change = scope.ToChange(DbPath, RelationDbResolver.DbIdFor(this));
+            if (db.Database.CurrentTransaction is null)
+            {
+                PublishRelationChanges([new(change, this)]);
+                return;
+            }
+            var pending = PendingRelationChanges.GetValue(db, _ => new()).Changes;
+            var key = (collectionId, changedFieldId);
+            if (pending.TryGetValue(key, out var previous)) change = previous.Change.Merge(change);
+            pending[key] = new(change, this);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -53,15 +83,17 @@ public partial class ConstructorRepository
         }
     }
 
-    private IReadOnlyList<Func<CancellationToken, IReadOnlyList<RelationAutoApplyResult>>> CaptureRelationChangeWork(RelationDataChange change)
+    private Func<CancellationToken, IReadOnlyList<RelationAutoApplyResult>> CaptureRelationChangeWork(
+        RelationDataChange[] changes)
     {
+        var change = changes[0];
         var repositories = new List<ConstructorRepository> { this };
 
         // Без окна межбазовые тесты/API могут использовать scoped resolver. Не смешиваем
         // одинаковые реестровые id независимых рабочих пространств и временных тестовых баз.
         if (change.DbId <= 0 || RelationDbResolver.MountedRepoFor(change.DbId) is not { } changed
             || !string.Equals(changed.DbPath, change.DbPath, StringComparison.Ordinal))
-            return [CaptureAutoRefreshGraph(repositories, [change], captureScopedTargets: true)];
+            return CaptureAutoRefreshGraph(repositories, changes, captureScopedTargets: true);
         foreach (var pair in RelationChangeRepositories)
         {
             var repo = pair.Value;
@@ -70,19 +102,31 @@ public partial class ConstructorRepository
             if (id <= 0 || RelationDbResolver.MountedRepoFor(id)?.DbPath != repo.DbPath) continue;
             repositories.Add(repo);
         }
-        return [CaptureAutoRefreshGraph(repositories, [change], captureScopedTargets: true)];
+        return CaptureAutoRefreshGraph(repositories, changes, captureScopedTargets: true);
     }
 
-    private static void PublishRelationChange(PendingRelationChange entry)
+    private static void PublishRelationChanges(PendingRelationChange[] entries)
     {
-        try
+        if (RelationDataChanged is { } handler)
         {
-            if (RelationDataChanged is { } handler) { handler(entry.Change); return; }
-            foreach (var work in entry.Capture()) work(CancellationToken.None);
+            foreach (var entry in entries)
+            {
+                try { handler(entry.Change); }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                { Serilog.Log.Warning(ex, "Не удалось передать изменение для автоматических связей"); }
+            }
+            return;
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        // В API без окна зафиксированные вместе изменения считаем за один проход.
+        foreach (var group in entries.GroupBy(e => e.Owner))
         {
-            Serilog.Log.Warning(ex, "Не удалось обновить автоматические связи; прежние цели сохранены");
+            try
+            {
+                var work = group.Key.CaptureRelationChangeWork(group.Select(e => e.Change).ToArray());
+                work(CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            { Serilog.Log.Warning(ex, "Не удалось обновить автоматические связи. Прежние цели сохранены"); }
         }
     }
 
@@ -97,7 +141,7 @@ public partial class ConstructorRepository
         if (!PendingRelationChanges.TryGetValue(context, out var pending) || pending.Changes.Count == 0) return;
         var entries = pending.Changes.Values.ToArray();
         pending.Changes.Clear();
-        foreach (var entry in entries) PublishRelationChange(entry);
+        PublishRelationChanges(entries);
     }
 
     internal static void RelationTransactionRolledBack(AppDbContext context) => RelationTransactionStarted(context);

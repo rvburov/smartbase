@@ -30,7 +30,10 @@ internal static class SharedCellEdits
             && repo.UsesQueuedCellEdits;
     }
 
-    private sealed record Draft(Recovery Input, Action<ConstructorRepository.CellReceipt>? Saved, bool Queued = true);
+    private sealed record Draft(Recovery Input, Action<ConstructorRepository.CellReceipt>? Saved, bool Queued = true)
+    {
+        public TaskCompletionSource? Readers { get; set; }
+    }
     private static readonly object Sync = new();
     private static readonly Dictionary<Cell, Draft> Drafts = [];
     private static readonly Dictionary<Cell, (Draft Draft, string Stored)> Posted = [];
@@ -47,6 +50,40 @@ internal static class SharedCellEdits
     internal static TimeSpan RetryPause { get; set; } = TimeSpan.FromSeconds(5);
     internal static bool HasDrafts { get { lock (Sync) return Drafts.Count > 0 || Failed.Count > 0 || SavingCards.Count > 0; } }
     internal static bool Busy(ConstructorRepository repo) { lock (Sync) return Queues.ContainsKey(repo.DbPath); }
+
+    // Заменяя строки сразу после Enter, нельзя брать из базы значение до своего
+    // COMMIT. Иначе у следующего ввода будет неверное ожидаемое значение.
+    // Ждем только уже отправленные ячейки этой коллекции. Новые правки
+    // других ячеек и очередь соседних коллекций не задерживают чтение.
+    internal static Task BeforeRead(ConstructorRepository repo, int collection)
+    {
+        lock (Sync)
+        {
+            if (!Queues.ContainsKey(repo.DbPath)) return Task.CompletedTask;
+            List<Task>? pending = null;
+            foreach (var draft in Drafts.Values)
+            {
+                var input = draft.Input;
+                if (input.Path != repo.DbPath || input.Collection != 0 && input.Collection != collection) continue;
+                draft.Readers ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                (pending ??= []).Add(draft.Readers.Task);
+            }
+            return pending switch
+            {
+                null => Task.CompletedTask,
+                [var only] => only,
+                _ => Task.WhenAll(pending),
+            };
+        }
+    }
+
+    // Под Sync. При отказе черновик уже в Failed, таблица может читать
+    // текущее значение. Решение о повторе остается у пользователя.
+    private static void FinishCell(Cell cell)
+    {
+        if (Drafts.Remove(cell, out var draft)) draft.Readers?.TrySetResult();
+    }
+
     // Быстрая команда после Enter ждет именно текущий ввод. Новая правка отменяет
     // ожидание, чтобы отложенная очистка не задела более позднее значение.
     internal static Task<bool> ConfirmPendingAsync(ConstructorRepository repo)
@@ -182,7 +219,7 @@ internal static class SharedCellEdits
             }
             var input = new Recovery(repo.EditSession, path, repo.MountedBaseId, user, record, field,
                 collection, fieldType, old?.Input.Expected ?? expected, value);
-            Drafts[cell] = new Draft(input, saved);
+            Drafts[cell] = new Draft(input, saved) { Readers = old?.Readers };
             if (Queues.TryGetValue(path, out var queue))
             {
                 queue.Confirmation?.TrySetResult(false);
@@ -241,7 +278,7 @@ internal static class SharedCellEdits
                         FailedAt = error is DbUpdateConcurrencyException or PermissionDeniedException
                             ? null : Environment.TickCount64,
                     });
-                    Drafts.Remove(cell);
+                    FinishCell(cell);
                 }
                 ReportFailure(error, path);
                 continue;
@@ -255,7 +292,7 @@ internal static class SharedCellEdits
                     Drafts[cell] = latest with { Input = latest.Input with { Expected = receipt.Value } };
                     continue;
                 }
-                Drafts.Remove(cell);
+                FinishCell(cell);
                 Posted[cell] = (work, receipt.Value);
                 removed = Failed.RemoveAll(r => r.Section is null && r.Record == cell.Record && r.Field == cell.Field
                     && r.Collection == work.Input.Collection && r.FieldType == work.Input.FieldType

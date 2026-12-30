@@ -17,7 +17,9 @@ public sealed record BackgroundJob(
     int     Total,
     bool    Failed,
     Action? Stop,
-    string? Icon = null);
+    string? Icon = null,
+    bool Waiting = false,
+    bool Finished = false);
 
 /// <summary>
 /// Реестр идущих фоновых работ — один на приложение.
@@ -30,25 +32,32 @@ public sealed record BackgroundJob(
 /// <b>Реестр не знает про Avalonia</b> — сюда отчитываются службы из <c>Database/</c>, которым
 /// про интерфейс знать нечего. Подписчик (панель разделов) сам уходит в UI-поток.
 ///
-/// <b>Второй жилец уже есть.</b> Кроме чтения документов в программе идет подключение и
-/// обновление баз при запуске (<c>Database/MountQueue.cs</c>) — его ход сейчас виден только
-/// подписью под именем базы в сайдбаре, и ему место здесь же.
+/// Подключение и обновление баз, тяжелые команды и их очередь видны
+/// в общей панели. Для долгих операций, начатых пользователем, сохраняем
+/// последние результаты. Сообщение о сбое остается до снятия пользователем
+/// или повторного запуска под тем же ключом.
 /// </summary>
 public static class BackgroundJobs
 {
     private static readonly object Lock = new();
     private static readonly Dictionary<string, BackgroundJob> Jobs = new(StringComparer.Ordinal);
 
+    // Словарь повторно занимает освободившиеся позиции. Порядок выдачи и время
+    // завершения храним явно, чтобы новый результат не вытеснил сам себя.
+    private static readonly Dictionary<string, long> Order = new(StringComparer.Ordinal);
+    private static long _sequence;
+
     /// <summary>Список работ изменился. Приходит с ЛЮБОГО потока — подписчик маршалит сам.</summary>
     public static event Action? Changed;
 
-    /// <summary>Идущие работы в порядке появления.</summary>
+    /// <summary>В начале идут активные операции, затем очередь и результаты.</summary>
     public static IReadOnlyList<BackgroundJob> All
     {
-        get { lock (Lock) return [.. Jobs.Values]; }
+        get { lock (Lock) return [.. Jobs.Values.OrderBy(j => j.Finished ? 3 : j.Failed ? 2 : j.Waiting ? 1 : 0)
+                                    .ThenBy(j => j.Finished ? -Order[j.Id] : Order[j.Id])]; }
     }
 
-    /// <summary>Идет ли что-нибудь.</summary>
+    /// <summary>Есть ли что показать в меню, включая результаты.</summary>
     public static bool Any { get { lock (Lock) return Jobs.Count > 0; } }
 
     /// <summary>Сорвалась ли какая-нибудь из идущих работ.</summary>
@@ -77,10 +86,34 @@ public static class BackgroundJobs
 
     /// <summary>Завести работу или обновить уже заведенную с тем же ключом.</summary>
     public static void Report(string id, string title, string detail,
-                              int done = 0, int total = 0, Action? stop = null, string? icon = null)
+                              int done = 0, int total = 0, Action? stop = null, string? icon = null, bool waiting = false)
     {
-        lock (Lock) Jobs[id] = new BackgroundJob(id, title, detail, done, total, false, stop, icon);
-        Changed?.Invoke();
+        var job = new BackgroundJob(id, title, detail, done, total, false, stop, icon, waiting);
+        lock (Lock)
+        {
+            if (Jobs.GetValueOrDefault(id) == job) return;
+            if (!Jobs.ContainsKey(id)) Order[id] = ++_sequence;
+            Jobs[id] = job;
+        }
+        NotifyChanged();
+    }
+
+    // Сохраняем последние результаты явно заказанных операций. История не удерживает
+    // делегаты, репозитории или окна. Не вытесняем непрочитанные сообщения об ошибках.
+    internal static void Complete(string id, string title, string detail, string? icon)
+    {
+        lock (Lock)
+        {
+            Order[id] = ++_sequence;
+            Jobs[id] = new(id, title, detail, 0, 0, false, null, icon, Finished: true);
+            while (Jobs.Values.Count(j => j.Finished) > 10)
+            {
+                var oldest = Jobs.Values.Where(j => j.Finished).MinBy(j => Order[j.Id])!.Id;
+                Jobs.Remove(oldest);
+                Order.Remove(oldest);
+            }
+        }
+        NotifyChanged();
     }
 
     /// <summary>
@@ -90,15 +123,49 @@ public static class BackgroundJobs
     /// </summary>
     public static void Fail(string id, string title, string detail, string? icon = null)
     {
-        lock (Lock) Jobs[id] = new BackgroundJob(id, title, detail, 0, 0, true, null, icon);
-        Changed?.Invoke();
+        lock (Lock)
+        {
+            Order[id] = ++_sequence;
+            Jobs[id] = new BackgroundJob(id, title, detail, 0, 0, true, null, icon);
+        }
+        NotifyChanged();
     }
 
     /// <summary>Убрать работу из списка — закончилась сама, остановлена или о сбое прочитали.</summary>
     public static void Finish(string id)
     {
         bool removed;
-        lock (Lock) removed = Jobs.Remove(id);
-        if (removed) Changed?.Invoke();
+        lock (Lock)
+        {
+            removed = Jobs.Remove(id);
+            Order.Remove(id);
+        }
+        if (removed) NotifyChanged();
+    }
+
+    private static void NotifyChanged()
+    {
+        // Ошибка уже закрытой панели не должна прерывать выдачу места в очереди
+        // или обрывать операцию перед сохранением данных.
+        if (Changed is not { } changed) return;
+        foreach (var handler in Delegate.EnumerateInvocationList(changed))
+            try { handler(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            { Serilog.Log.Warning(ex, "Не удалось обновить список фоновых работ"); }
+    }
+
+    internal static async Task<T> ObserveAsync<T>(Task<T> task, string title, string target)
+    {
+        if (task.IsCompleted) return await task.ConfigureAwait(false);
+        using var timer = new CancellationTokenSource();
+        if (await Task.WhenAny(task, Task.Delay(600, timer.Token)).ConfigureAwait(false) == task)
+        {
+            timer.Cancel();
+            return await task.ConfigureAwait(false);
+        }
+        var id = $"service:{Guid.NewGuid():N}";
+        Report(id, title, target);
+        try { return await task.ConfigureAwait(false); }
+        finally { Finish(id); }
     }
 }

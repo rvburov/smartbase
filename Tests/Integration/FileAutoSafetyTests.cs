@@ -14,6 +14,91 @@ public sealed class FileAutoSafetyTests
     [SkippableTheory]
     [InlineData("sqlite")]
     [InlineData("postgres")]
+    public void File_work_after_savepoint_rollback_keeps_only_the_outer_rows(string provider)
+    {
+        using var f = new Fixture(provider);
+        var jobs = new List<FileAutoWork>();
+        void Receive(FileAutoWork job)
+        {
+            if (job.DbPath == f.Manager.Path) jobs.Add(job);
+        }
+        ConstructorRepository.FileAutoWorkRequested += Receive;
+        try
+        {
+            using var outer = f.Manager.Context.Database.BeginTransaction();
+            f.EditSource(f.One, "C");
+            Assert.Throws<OperationCanceledException>(() => f.Repo.InWriteTransaction<int>(() =>
+            {
+                f.EditSource(f.Two, "C");
+                throw new OperationCanceledException();
+            }));
+            Assert.Empty(jobs);
+            outer.Commit();
+        }
+        finally { ConstructorRepository.FileAutoWorkRequested -= Receive; }
+        var job = Assert.Single(jobs);
+        Assert.Equal(f.One, job.RecordId);
+        Assert.Equal(ConstructorRepository.FileAutoResolveResult.Ok, ConstructorRepository.ExecuteFileAutoWork(job));
+        Assert.Equal(f.PathFor("C"), f.Value(f.One));
+        Assert.Equal(f.OldTwo, f.Value(f.Two));
+        Assert.Equal("B", f.Source(f.Two));
+    }
+
+    [SkippableTheory]
+    [InlineData("sqlite", false)]
+    [InlineData("postgres", false)]
+    [InlineData("sqlite", true)]
+    [InlineData("postgres", true)]
+    public void Queued_file_binding_does_not_rewrite_untouched_rows_after_128_edits(string provider, bool paste)
+    {
+        using var f = new Fixture(provider);
+        int count = paste ? 517 : 129;
+        var ids = f.Repo.BulkAddRecords(f.Collection, [],
+            Enumerable.Range(0, count).Select(i => new BulkRecordRow($"Копия {i}", [])), count, default);
+        var jobs = new List<FileAutoWork>();
+        void Receive(FileAutoWork job)
+        {
+            if (job.DbPath == f.Manager.Path) jobs.Add(job);
+        }
+        ConstructorRepository.FileAutoWorkRequested += Receive;
+        try
+        {
+            if (paste)
+            {
+                var edits = ids.Select(id => new ConstructorRepository.CellWrite(id, f.SourceField, "C")).ToList();
+                Assert.Equal(count, f.Repo.SetCellsBulk(f.Collection, edits).Changed);
+            }
+            else
+            {
+                using var tx = f.Manager.Context.Database.BeginTransaction();
+                foreach (var id in ids) f.Repo.SetFieldValue(id, f.SourceField, "C");
+                Assert.Empty(jobs);
+                tx.Commit();
+            }
+        }
+        finally { ConstructorRepository.FileAutoWorkRequested -= Receive; }
+        Assert.Equal(paste ? 2 : 1, jobs.Count);
+        foreach (var work in jobs)
+            Assert.Equal(ConstructorRepository.FileAutoResolveResult.Ok, ConstructorRepository.ExecuteFileAutoWork(work));
+
+        Assert.Equal(f.OldOne, f.Value(f.One));
+        Assert.Equal(f.OldTwo, f.Value(f.Two));
+        using var read = f.Other();
+        var expected = f.PathFor("C");
+        Assert.Equal(count, read.DbFieldValues.Count(v => v.FieldId == f.FileField && v.Value == expected));
+        var log = read.ChangeLog.Where(l => l.TargetName == "Автоподстановка файлов").OrderBy(l => l.Id)
+            .Select(l => l.ScopeJson).ToList().Select(json => ChangeScope.Decode(json)!).ToList();
+        Assert.Equal(jobs.Count, log.Count);
+        Assert.All(log, scope => Assert.Equal(f.FileField, scope.Field));
+        Assert.Equal(ids.Order(), log.SelectMany(scope => scope.Rows!).Order());
+        foreach (var work in jobs)
+            Assert.Equal(ConstructorRepository.FileAutoResolveResult.Ok, ConstructorRepository.ExecuteFileAutoWork(work));
+        Assert.Equal(log.Count, read.ChangeLog.Count(l => l.TargetName == "Автоподстановка файлов"));
+    }
+
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
     public void Async_resolution_reports_catalog_and_match_stages_and_commits_all_results(string provider)
     {
         using var f = new Fixture(provider);
@@ -401,6 +486,49 @@ public sealed class FileAutoSafetyTests
     private sealed class InlineProgress(Action<double> report) : IProgress<double>
     {
         public void Report(double value) => report(value);
+    }
+
+    [SkippableTheory]
+    [InlineData("sqlite", true)]
+    [InlineData("postgres", true)]
+    [InlineData("sqlite", false)]
+    [InlineData("postgres", false)]
+    public void Remote_file_source_is_enough_to_refresh_the_derived_relation(string provider, bool title)
+    {
+        using var f = new Fixture(provider, title);
+        var repo = f.Repo;
+        var target = SampleData.AddCollection(repo, "Вложения").Id!.Value;
+        var path = SampleData.AddField(repo, target, "Путь", "file").Id!.Value;
+        var row = SampleData.AddRecord(repo, target, "C").Id!.Value;
+        repo.SetFieldValue(row, path, f.PathFor("C"));
+        var link = SampleData.AddField(repo, f.Collection, "Вложение", "relation");
+        link.ConfigJson = new RelationConfig(target, false).ToConfigJson();
+        repo.UpdateField(link);
+        link.ConfigJson = new RelationConfig(target, false,
+            Auto: new(f.FileField.ToString(), path.ToString())).ToConfigJson();
+        repo.SaveAutoRelationField(link, repo.PreviewAutoRelation(link));
+        Assert.Empty(repo.GetLinkTargetIds(link.Id!.Value, f.One));
+
+        // Не позволяем местному обработчику подменить проверку соседнего клиента.
+        // API подставляет файл в той же транзакции. В журнал попадает только источник.
+        static void Ignore(RelationDataChange _) { }
+        ConstructorRepository.RelationDataChanged += Ignore;
+        try { Assert.Single(f.EditSource(f.One, "C")); }
+        finally { ConstructorRepository.RelationDataChanged -= Ignore; }
+
+        using var other = f.Other();
+        var last = other.ChangeLog.OrderByDescending(e => e.Id).First();
+        var scope = Assert.IsType<ChangeScope>(ChangeScope.Decode(last.ScopeJson));
+        Assert.Equal(title ? 0 : f.SourceField, scope.Field);
+        Assert.Equal(f.PathFor("C"), f.Value(f.One));
+        Assert.Empty(repo.GetLinkTargetIds(link.Id.Value, f.One));
+        var changes = scope.ToChanges(repo.DbPath, f.Manager.DbId).ToArray();
+        var refresh = ConstructorRepository.CaptureAutoRefreshGraph([repo], changes);
+        var result = Assert.Single(refresh(CancellationToken.None));
+        Assert.True(result.Applied, result.Message);
+        Assert.Equal(1, result.Changed);
+        Assert.Equal([row], repo.GetLinkTargetIds(link.Id.Value, f.One));
+        Assert.Empty(repo.GetLinkTargetIds(link.Id.Value, f.Two));
     }
 
     private sealed class Fixture : IDisposable

@@ -7,13 +7,15 @@ namespace SmartBase.Views;
 
 public partial class MainWindow
 {
-    private readonly Dictionary<(string Path, int Collection), RelationDataChange> _relationChanges = new();
+    private readonly Dictionary<(string Path, int Collection, int? Field), RelationDataChange> _relationChanges = new();
     private CancellationTokenSource _relationChangesCancellation = new();
     private HashSet<DatabaseManager> _relationMounted = [];
     private DispatcherTimer? _relationChangesTimer;
     private bool _relationChangesRunning;
     private bool _relationRefreshAll;
     private readonly RelationMountDelay _relationMountDelay = new();
+    private readonly RelationRetry _relationRetry = new();
+    private ConstructorRepository.AutoRefreshSession _relationSession = new();
     private bool _relationChangesClosed;
     private string? _relationFailureFingerprint;
 
@@ -37,23 +39,23 @@ public partial class MainWindow
     private void QueueRelationChange(RelationDataChange change)
     {
         if (_relationChangesClosed) return;
-        var key = (change.DbPath, change.CollectionId);
-        if (_relationChanges.TryGetValue(key, out var previous))
-            change = change with
-            {
-                ChangedFieldId = previous.ChangedFieldId == change.ChangedFieldId ? change.ChangedFieldId : null,
-                RecordId = previous.RecordId == change.RecordId ? change.RecordId : null,
-            };
-        _relationChanges[key] = change;
+        MergeChange(change);
         ScheduleRelationChanges();
+    }
+
+    private void MergeChange(RelationDataChange change)
+    {
+        var key = (change.DbPath, change.CollectionId, change.ChangedFieldId);
+        if (_relationChanges.TryGetValue(key, out var previous))
+            change = previous.Merge(change);
+        _relationChanges[key] = change;
     }
 
     private long _lastRemotePass;
 
-    // Каждый новый повод перезапускает отсчет с 250 мс, даже если таймер выжидал паузу широких
-    // пересчетов: проход сам снова отложит одни широкие пересчеты на остаток паузы, а проверка
-    // после подключения базы и свои точечные правки ее не ждут.
-    private void ScheduleRelationChanges()
+    // Собираем правки за 250 мс с первой, а не с последней. Непрерывная
+    // запись других пользователей не должна бесконечно отодвигать подбор.
+    private void ScheduleRelationChanges(int delayMs = 250)
     {
         if (_relationChangesRunning) return;
         if (_relationChangesTimer is null)
@@ -61,16 +63,17 @@ public partial class MainWindow
             _relationChangesTimer = new DispatcherTimer();
             _relationChangesTimer.Tick += FlushRelationChanges;
         }
+        if (_relationChangesTimer.IsEnabled && _relationChangesTimer.Interval.TotalMilliseconds <= delayMs) return;
         _relationChangesTimer.Stop();
-        _relationChangesTimer.Interval = TimeSpan.FromMilliseconds(250);
+        _relationChangesTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
         _relationChangesTimer.Start();
     }
 
     private bool MountsInProgress() =>
         _mountQueue.Pending().Any(s => s.State != MountQueue.ItemState.Failed);
 
-    // У поллера нет надежных id измененных свойств; возвращение базы также могло пропустить
-    // несколько правок. Проверяем правила всех открытых источников, сохраняя недоступные цели.
+    // Возвращение базы могло пропустить изменения. Сверяем журналы со снимком последнего
+    // успешного запуска подбора, сохраняя недоступные цели.
     private void QueueAllRelationRefreshes(bool mountsOnly = false)
     {
         if (_relationChangesClosed) return;
@@ -85,6 +88,8 @@ public partial class MainWindow
             // Отключение/смена допуска отменяет работу, захватившую прежние подключения.
             _relationChangesCancellation.Cancel();
             _relationChangesCancellation = new();
+            _relationSession = new();
+            _relationRetry.Reset();
             _relationMounted = mounted.ToHashSet();
             // Вернувшаяся база могла измениться, пока ее не было: списки связей — заново.
             ConstructorRepository.ForgetRelationCatalog();
@@ -100,10 +105,10 @@ public partial class MainWindow
         if (_relationChangesClosed || _relationChangesRunning || !_relationRefreshAll && _relationChanges.Count == 0) return;
         if (_relationMountDelay.Wait(_relationChanges.Count == 0 && MountsInProgress(), Environment.TickCount64))
         {
-            _relationChangesTimer?.Start();
+            ScheduleRelationChanges();
             return;
         }
-        // Журнал не сообщает номера строк. Объединяем частые широкие пересчеты,
+        // У старых клиентов и широких изменений нет номеров строк. Объединяем пересчеты,
         // не задерживая свои точечные правки и проверку после подключения базы.
         if (!_relationRefreshAll && _relationChanges.Values.All(c => c.CollectionId == RelationDataChange.AnyCollection))
         {
@@ -122,17 +127,45 @@ public partial class MainWindow
         _relationChangesRunning = true;
         var changes = _relationChanges.Values.ToArray();
         _relationChanges.Clear();
+        var token = _relationChangesCancellation.Token;
+        var retry = false;
+        var keepBatch = false;
         try
         {
             // Только адреса и права. Даже граф конфигов строится в фоне на своих подключениях.
             var mounted = _workspace.Mounted.Where(m => m.Permissions.AccessGranted).ToArray();
-            var work = ConstructorRepository.CaptureAutoRefreshGraph(mounted.Select(m => m.Constructor).ToArray(),
-                changes, refreshAll: refreshAll || changes.Any(c => c.CollectionId == 0), mountedOnly: true,
-                cachedRules: true);
-            var token = _relationChangesCancellation.Token;
-            var results = await Task.Run(() => work(token));
+            var repositories = mounted.Select(m => m.Constructor).ToArray();
+            ConstructorRepository.RelationRecovery? recovery = null;
+            if (refreshAll)
+            {
+                try { recovery = new(_workspace.Registry.Get(ConstructorRepository.RelationRecovery.Setting)); }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    Serilog.Log.Warning("Не удалось прочитать отметку автосвязей. Ошибка {Type}", ex.GetType().Name);
+                }
+            }
+            var work = ConstructorRepository.CaptureWindowRefresh(repositories, changes, recovery,
+                _relationSession, refreshAll: refreshAll || changes.Any(c => c.CollectionId == 0));
+            var results = await Core.HeavyWorkQueue.Shared.RunServiceAsync("Автоматические связи",
+                string.Join(", ", mounted.Select(m => m.Name)), () =>
+                {
+                    using var measure = Core.BackgroundMetrics.Auto.Measure();
+                    return work(token);
+                }, token);
             if (!_relationChangesClosed && !token.IsCancellationRequested)
             {
+                retry = RelationRetry.Transient(results);
+                keepBatch = RelationRetry.KeepBatch(results);
+                if (results.Any(r => r.Status == RelationAutoStatus.Conflict))
+                    ConstructorRepository.ForgetRelationCatalog();
+                if (recovery?.Next is { } next && next != recovery.Previous)
+                {
+                    try { _workspace.Registry.Set(ConstructorRepository.RelationRecovery.Setting, next); }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        Serilog.Log.Warning("Не удалось сохранить отметку автосвязей. Ошибка {Type}", ex.GetType().Name);
+                    }
+                }
                 var failures = results.Where(r => !r.Applied && r.Status is not (RelationAutoStatus.Cancelled or RelationAutoStatus.NoRule or RelationAutoStatus.Ready))
                     .Select(r => (r.Status, r.Message)).Distinct().OrderBy(r => r.Status).ThenBy(r => r.Message, StringComparer.Ordinal).ToArray();
                 var fingerprint = string.Join("\n", failures.Select(f => $"{f.Status}:{f.Message}"));
@@ -156,12 +189,28 @@ public partial class MainWindow
         catch (OperationCanceledException) when (_relationChangesClosed || _relationRefreshAll) { }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            retry = ex.GetBaseException() is System.Data.Common.DbException or TimeoutException or IOException;
             Serilog.Log.Warning(ex, "Не удалось запланировать фоновый подбор связей");
         }
         finally
         {
             _relationChangesRunning = false;
-            if (!_relationChangesClosed && (_relationRefreshAll || _relationChanges.Count > 0)) ScheduleRelationChanges();
+            if (!_relationChangesClosed)
+            {
+                var fresh = _relationRefreshAll || _relationChanges.Count > 0;
+                var delay = _relationRetry.Next(retry && !token.IsCancellationRequested);
+                // При неоднозначности ни одна строка правила не записалась. Если
+                // исправят только одну, остальным тоже нужен повтор. После последней
+                // попытки просто храним номера до следующей правки, без таймера.
+                if (delay > 0 || (keepBatch || retry) && !token.IsCancellationRequested)
+                {
+                    foreach (var change in changes)
+                        if (delay > 0 || change.CollectionId > 0) MergeChange(change);
+                    if (delay > 0) _relationRefreshAll |= refreshAll;
+                }
+                if (fresh) ScheduleRelationChanges();
+                else if (delay > 0) ScheduleRelationChanges(delay);
+            }
         }
     }
 
@@ -186,6 +235,31 @@ public partial class MainWindow
         var round = new RefreshPlan.Round();
         foreach (var id in ids) ApplyLocalChanges(id, structural, stamp, links, round: round);
         RunRefresh(round, changed: null);
+    }
+}
+
+// При постоянной ошибке не запускаем бесконечный обход. Отметка журнала
+// не продвинута, при следующем подключении будет повторная проверка.
+internal sealed class RelationRetry
+{
+    private int _attempt;
+
+    public static bool Transient(IReadOnlyList<RelationAutoApplyResult> results) =>
+        results.Any(r => r.Status == RelationAutoStatus.Conflict) ||
+        results.Any(r => r.Status == RelationAutoStatus.Unavailable) &&
+        !results.Any(r => r.Status is RelationAutoStatus.Ambiguous or RelationAutoStatus.NoAccess
+            or RelationAutoStatus.InvalidRule or RelationAutoStatus.Cancelled);
+
+    public static bool KeepBatch(IReadOnlyList<RelationAutoApplyResult> results) =>
+        results.Any(r => r.Status is RelationAutoStatus.Conflict or RelationAutoStatus.Unavailable
+            or RelationAutoStatus.Ambiguous);
+
+    public void Reset() => _attempt = 0;
+
+    public int Next(bool transient)
+    {
+        if (!transient) { Reset(); return 0; }
+        return _attempt++ switch { 0 => 2000, 1 => 8000, 2 => 30000, _ => 0 };
     }
 }
 

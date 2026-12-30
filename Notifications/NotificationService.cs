@@ -35,8 +35,7 @@ public sealed class NotificationService : IDisposable
 
     private readonly INativeNotifier _notifier;
     private readonly IAppBadge       _badge;
-    // Источник наступивших событий за окно [from, to): по всем видимым БД (см. MainWindow).
-    private readonly Func<DateTime, DateTime, IReadOnlyList<CalendarRecord>> _eventSource;
+    private readonly Func<DateTime, DateTime, int, NotificationScheduler.Decision> _calendar;
     private readonly Action<DateTime> _persistWatermark;
     private readonly Func<DateTime>   _clock;
     private readonly int _maxBanners;
@@ -68,7 +67,7 @@ public sealed class NotificationService : IDisposable
     // повторного запроса в БД. Ограничено, чтобы не расти в долгих сессиях.
     // Пишется с UI-потока (Remember), читается из потока нотифайера (клик по баннеру) —
     // поэтому под локом: одновременный доступ к Dictionary портит его внутреннее состояние.
-    private readonly Dictionary<string, object> _recent = new();
+    private readonly OrderedDictionary<string, object> _recent = new();
     private readonly Lock _recentLock = new();
     private const int RecentLimit = 200;
 
@@ -91,10 +90,23 @@ public sealed class NotificationService : IDisposable
         Func<DateTime>? clock = null,
         int maxBanners = 5,
         ITaskEventSource? taskSource = null)
+        : this(notifier, badge, (from, now, limit) => NotificationScheduler.Decide(
+            eventSource(from, now.AddMinutes(1)), from, now, limit), persistWatermark, clock, maxBanners, taskSource)
+    {
+    }
+
+    internal NotificationService(
+        INativeNotifier notifier,
+        IAppBadge badge,
+        Func<DateTime, DateTime, int, NotificationScheduler.Decision> calendar,
+        Action<DateTime> persistWatermark,
+        Func<DateTime>? clock = null,
+        int maxBanners = 5,
+        ITaskEventSource? taskSource = null)
     {
         _notifier         = notifier;
         _badge            = badge;
-        _eventSource      = eventSource;
+        _calendar         = calendar;
         _persistWatermark = persistWatermark;
         _clock            = clock ?? (() => DateTime.Now);
         _maxBanners       = maxBanners;
@@ -170,11 +182,7 @@ public sealed class NotificationService : IDisposable
         if (!_calendarOn)
             return new NotificationScheduler.Decision([], 0, _watermark);
 
-        // Источник намеренно отдает лишнее (буфер многодневных) — точную отсечку по StartDt
-        // делает планировщик. Небольшой заглляд вперед, чтобы событие ровно на границе now
-        // не проскочило мимо (SQL-верхняя граница строгая).
-        var candidates = _eventSource(_watermark, now.AddMinutes(1));
-        return Apply(candidates, _watermark, now);
+        return Apply(_calendar(_watermark, now, _maxBanners));
     }
 
     // Задачная ветка синхронного тика (тесты): читает и сразу применяет на этом же потоке.
@@ -200,16 +208,17 @@ public sealed class NotificationService : IDisposable
         if (!AnyOn || _ticking) return;
         _ticking = true;
         var now       = _clock();
-        var watermark = _watermark;   // снимок на UI-потоке; окно чтения — (watermark, now+1мин]
+        var watermark = _watermark;
         var calendarOn = _calendarOn;
         var tasksOn    = TasksOn;
         var reseed     = _reseedTasks;
         Task.Run(() =>
         {
-            IReadOnlyList<CalendarRecord>? candidates = null;
+            using var measure = Core.BackgroundMetrics.Notices.Measure();
+            NotificationScheduler.Decision? decision = null;
             if (calendarOn)
             {
-                try { candidates = _eventSource(watermark, now.AddMinutes(1)); }
+                try { decision = _calendar(watermark, now, _maxBanners); }
                 catch (Exception ex)
                 {
                     // БД могла отвалиться — пропускаем тик, метку не двигаем. След — один на период.
@@ -245,7 +254,7 @@ public sealed class NotificationService : IDisposable
                 // За время чтения тумблеры могли выключиться — уважаем актуальное состояние.
                 try
                 {
-                    if (candidates is not null && _calendarOn) Apply(candidates, watermark, now);
+                    if (decision is not null && _calendarOn && watermark == _watermark) Apply(decision);
                     if (tasksOn && reseed)
                     {
                         _reseedTasks = false;
@@ -264,11 +273,8 @@ public sealed class NotificationService : IDisposable
     // Применить решение планировщика: показать плашки, накопить значок, сдвинуть и (при показе)
     // сохранить метку. Меняет состояние службы — обязан идти на UI-потоке (Tick напрямую или
     // UI-пост из TickBackground).
-    private NotificationScheduler.Decision Apply(
-        IReadOnlyList<CalendarRecord> candidates, DateTime watermark, DateTime now)
+    private NotificationScheduler.Decision Apply(NotificationScheduler.Decision decision)
     {
-        var decision = NotificationScheduler.Decide(candidates, watermark, now, _maxBanners);
-
         foreach (var b in decision.Banners)
         {
             if (b.Record is { } rec) Remember(b.Tag, rec);
@@ -413,15 +419,15 @@ public sealed class NotificationService : IDisposable
         _notifier.Activated -= OnNotifierActivated;
     }
 
-    // Запомнить цель под меткой для маршрутизации клика; при переполнении чистим кэш
-    // (старые баннеры пользователь уже вряд ли откроет).
+    // Убираем только самую старую цель. Повтор события обновляет место в очереди.
     private void Remember(string tag, object target)
     {
         if (string.IsNullOrEmpty(tag)) return;
         lock (_recentLock)
         {
-            if (_recent.Count >= RecentLimit) _recent.Clear();
-            _recent[tag] = target;
+            _recent.Remove(tag);
+            if (_recent.Count >= RecentLimit) _recent.RemoveAt(0);
+            _recent.Add(tag, target);
         }
     }
 

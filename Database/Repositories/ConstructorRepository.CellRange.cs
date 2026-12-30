@@ -93,6 +93,7 @@ public sealed partial class ConstructorRepository
 
         using (var tx = db.Database.BeginTransaction())
         {
+            RequireEditableCollection(collectionId);
             // Пишем только в записи, которые ЕЩЕ есть и принадлежат этой коллекции. Сосед мог удалить
             // запись, пока таблица показывала ее строку: без отсева INSERT ее значения упирался бы во
             // внешний ключ и откатывал ВЕСЬ пакет вместе с живыми записями.
@@ -127,7 +128,8 @@ public sealed partial class ConstructorRepository
 
             var names = CollectionNameOf(collectionId) ?? "";
             WriteTaskEvents(collectionId, changes);
-            Log("update", "record", names, names, count: changes.Count, detail: BatchDetail(operation, changes));
+            Log("update", "record", names, names, count: changes.Count, detail: BatchDetail(operation, changes),
+                scope: ChangeScope.Batch(collectionId, touched));
             db.SaveChanges();
 
             tx.Commit();
@@ -152,7 +154,7 @@ public sealed partial class ConstructorRepository
 
         var autoFiles = ReactToBulkSourceEdits(collectionId, changes);
         autoFiles.AddRange(DatePeriodBulkSourceChanges(collectionId, changes));
-        NotifyRelationDataChanged(collectionId);
+        NotifyRelationDataChanged(collectionId, affected: changes.Select(c => c.RecordId));
 
         return changes.Count > UndoChangesLimit
             ? new CellBulkResult(changes.Count, conflicts, [], true, autoFiles)
@@ -410,6 +412,29 @@ public sealed partial class ConstructorRepository
             .Where(f => f.Rule is not null)
             .ToList();
         if (rules.Count == 0) return result;
+
+        // Все строки уже проверены в AliveRecordIds. В окне передаем номера порциями
+        // после фиксации вставки. Перед записью обработчик сам проверяет принадлежность
+        // записи коллекции, текущую настройку и действующие права пользователя.
+        if (CanQueueFileWork())
+        {
+            if (!CanWriteAutoFiles(collectionId)) return result;
+            foreach (var (fileFieldId, rule) in rules)
+            {
+                if (!ValidFileSource(rule!, collectionId)) continue;
+                int? source = rule!.SourceIsTitle ? null : rule.SourceFieldId;
+                foreach (var page in changes.Where(c => c.FieldId == source)
+                             .Select(c => c.RecordId).Chunk(ChangeScope.Limit))
+                {
+                    var work = new FileAutoWork(DbPath, fileFieldId, page.Length == 1 ? page[0] : null, AutoFilePermissions)
+                    {
+                        Batch = page.Length > 1 ? page : null,
+                    };
+                    QueueAutoFileWork(work);
+                }
+            }
+            return result;
+        }
 
         foreach (var byRecord in changes.GroupBy(c => c.RecordId))
         {

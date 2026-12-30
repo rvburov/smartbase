@@ -32,8 +32,7 @@ public partial class SettingsView
     // Строка отбора из навбара. Живет в пределах захода в раздел: это лупа, а не настройка.
     private string _shortcutSearch = "";
 
-    // Подписка на изменения привязок — одна на жизнь экрана (иначе копилась бы на каждый заход).
-    private bool _shortcutsSubscribed;
+    private long _shortcutsStamp = -1;
 
     // Список собран и с тех пор не менялись ни привязки, ни строка отбора: повторный заход в
     // раздел его не пересобирает (сотня строк с кнопками — десятки миллисекунд и раскладка).
@@ -48,21 +47,15 @@ public partial class SettingsView
         if (ShortcutsPanel.IsVisible) RebuildShortcutsPanel();
     }
 
+    private void RefreshShortcuts()
+    {
+        if (ShortcutsPanel.IsVisible) RebuildShortcutsPanel();
+    }
+
     private void RebuildShortcutsPanel()
     {
-        if (!_shortcutsSubscribed)
-        {
-            // Переназначение и сброс перестраивают список сами: подписи и кнопка сброса
-            // должны меняться сразу, без повторного захода в раздел.
-            ShortcutSettings.Changed += () =>
-            {
-                _shortcutsDirty = true;
-                if (ShortcutsPanel.IsVisible) RebuildShortcutsPanel();
-            };
-            _shortcutsSubscribed = true;
-        }
-
-        if (!_shortcutsDirty) return;
+        if (!_shortcutsDirty && _shortcutsStamp == ShortcutSettings.Stamp) return;
+        _shortcutsStamp = ShortcutSettings.Stamp;
         _shortcutsDirty = false;
 
         var rows = ShortcutsList.Children;

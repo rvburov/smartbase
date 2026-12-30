@@ -456,15 +456,21 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
             DateTime.SpecifyKind(ev.StartDt, DateTimeKind.Unspecified).ToString("o"), ev.Id ?? 0, ev.FieldId);
     }
 
+    internal void Cancel()
+    {
+        _generation++;
+        _loadTimer?.Stop();
+        _pending.Clear();
+        _needLoad.Clear();
+    }
+
     private async Task LoadPageBackgroundAsync(int gen, int page, int skip, int take, FwdCursor? cursor)
     {
         if (take <= 0) { _pending.Remove(page); return; }
-        await _loadGate.WaitAsync();
-        try
+        if (!_pages.TryGetValue(page, out var owner)) return;
+        bool OwnsPage() => gen == _generation && ReferenceEquals(_pages.GetValueOrDefault(page), owner);
+        await SectionRead.FillPageAsync(_loadGate, () => OwnsPage() && _pending.Contains(page), async () =>
         {
-            if (gen != _generation) return;
-            // Пока задача ждала слот, страницу могли вытеснить из кеша — тогда не тратим запрос.
-            if (!_pending.Contains(page) || !_pages.ContainsKey(page)) return;
             // Несколько БД — порядок по ВРЕМЕНИ через посекундные бакеты (конкатенация источников
             // ломала порядок между базами). Одна БД — keyset-продолжение или offset-прыжок
             // (у одного источника конкатенация и есть порядок времени).
@@ -473,16 +479,14 @@ internal sealed class CalendarDayVirtualList : IList<EventListItem>, IList, INot
                 : cursor is { } c
                     ? await ReadForwardAsync(c, take)
                     : await LoadOffsetSlices(skip, take);
-            Dispatcher.UIThread.Post(() => Fill(gen, page, records));
-        }
-        catch
+            Dispatcher.UIThread.Post(() => { if (OwnsPage()) Fill(gen, page, records); });
+        }, () =>
         {
-            // Фоновая ошибка — строки останутся «Загрузка…» до повторного запроса.
-        }
-        finally
-        {
-            _loadGate.Release();
-        }
+            _pending.Remove(page);
+            _settled.Add(page);
+            foreach (var row in owner)
+                if (row.IsLoadingPlaceholder) row.LoadingText = "Не удалось прочитать запись";
+        });
     }
 
     // Последовательное чтение вперед от курсора в общем (конкатенация источников) порядке через

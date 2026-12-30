@@ -36,9 +36,10 @@ public partial class ConstructorRepository
     public RelationAutoPreview PreviewAutoRelation(DbField proposedField, CancellationToken ct = default, bool detailed = false)
         => ReadAutoPreview(proposedField, ct, detailed, immediate: false);
 
-    private RelationAutoPreview ReadAutoPreview(DbField proposedField, CancellationToken ct, bool detailed, bool immediate)
+    private RelationAutoPreview ReadAutoPreview(DbField proposedField, CancellationToken ct, bool detailed, bool immediate,
+        int[]? sourceIds = null)
     {
-        try { return PreviewAutoRelationCore(CloneAutoField(proposedField), ct, detailed, immediate); }
+        try { return PreviewAutoRelationCore(CloneAutoField(proposedField), ct, detailed, immediate, sourceIds); }
         catch (OperationCanceledException) { return AutoFailure(RelationAutoStatus.Cancelled, proposedField, "Подбор отменен."); }
         catch (PermissionDeniedException) { return AutoFailure(RelationAutoStatus.NoAccess, proposedField, "Нет доступа к свойствам для подбора связей."); }
         catch (DbException) { return AutoFailure(RelationAutoStatus.Unavailable, proposedField, "База данных недоступна. Прежние связи сохранены."); }
@@ -95,14 +96,15 @@ public partial class ConstructorRepository
     }
 
     public RelationAutoApplyResult ApplyAutoRelation(int fieldId, string? configJson = null,
-        CancellationToken ct = default) => ApplyAutoRelation(ReadAutoPreview(fieldId, configJson, ct, immediate: configJson is null), ct, freshPreview: true);
+        CancellationToken ct = default) => ApplyAutoRelation(ReadAutoPreview(fieldId, configJson, ct, immediate: configJson is null), ct, freshPreview: true, allowMetadata: configJson is not null);
 
     /// <summary>Применить просмотр, сделанный раньше: снимок перепроверяется в транзакции, чужая
     /// правка после просмотра дает Conflict.</summary>
     public RelationAutoApplyResult ApplyAutoRelation(RelationAutoPreview preview, CancellationToken ct = default) =>
         ApplyAutoRelation(preview, ct, freshPreview: false);
 
-    private RelationAutoApplyResult ApplyAutoRelation(RelationAutoPreview preview, CancellationToken ct, bool freshPreview)
+    private RelationAutoApplyResult ApplyAutoRelation(RelationAutoPreview preview, CancellationToken ct, bool freshPreview,
+        int[]? sourceIds = null, bool allowMetadata = true)
     {
         if (!preview.CanApply || preview.ProposedField is null)
             return new(preview.Status, 0, preview.Message);
@@ -112,7 +114,7 @@ public partial class ConstructorRepository
             var current = proposed.Id is int fid ? db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fid) : null;
             if (current is null || JsonSerializer.Serialize(ToDbField(current)) != JsonSerializer.Serialize(proposed))
             {
-                if (preview.Fingerprint.Length == 0)
+                if (!allowMetadata || sourceIds is not null || preview.Fingerprint.Length == 0)
                     return new(RelationAutoStatus.Conflict, 0, "Настройка изменилась во время подбора.");
                 SaveAutoRelationField(proposed, preview, ct);
             }
@@ -125,12 +127,14 @@ public partial class ConstructorRepository
                 // пропускается: его снимок обязан перепроверяться.
                 if (freshPreview && preview.Changes.Count == 0) return new(RelationAutoStatus.Applied, 0, "Автоматические связи обновлены.");
                 if (db.Database.CurrentTransaction is not null)
-                    SaveAutoRelationFieldCore(proposed, preview, ct, saveMetadata: false);
+                    SaveAutoRelationFieldCore(proposed, preview, ct, saveMetadata: false, sourceIds);
                 else
                     WithAutoConnections(CaptureAutoConnections(proposed), repo =>
-                        repo.SaveAutoRelationFieldCore(proposed, preview, ct, saveMetadata: false));
+                        repo.SaveAutoRelationFieldCore(proposed, preview, ct, saveMetadata: false, sourceIds));
                 DetachAutoRelationTracking(proposed.Id!.Value);
-                if (preview.Changes.Count > 0) NotifyRelationDataChanged(proposed.CollectionId, proposed.Id.Value);
+                if (preview.Changes.Count > 0)
+                    NotifyRelationDataChanged(proposed.CollectionId, proposed.Id.Value,
+                        affected: preview.Changes.Select(c => c.RecordId));
             }
             return new(RelationAutoStatus.Applied, preview.Changes.Count, "Автоматические связи обновлены.");
         }
@@ -153,7 +157,8 @@ public partial class ConstructorRepository
             .Select(ToDbField).Where(f => RelationConfig.FromConfig(f.ConfigJson)?.Auto is { IsReady: true }
                 && AutoDependsOnChange(f, DbPath, collectionId, changedFieldId))
             .ToList();
-        return RefreshAutoRelationFields(fields, ct);
+        return RefreshAutoRelationFields(fields, ct, new RelationDataChange(DbPath, RelationDbResolver.DbIdFor(this),
+            collectionId, changedFieldId, recordId));
     }
 
     /// <summary>Поллер или редактор другой базы сообщает об изменении ее данных. Отсутствие
@@ -202,7 +207,8 @@ public partial class ConstructorRepository
             repo => repo.RefreshAutoRelationsForExternalChange(targetDbId, targetCollectionId, ct));
     }
 
-    private IReadOnlyList<RelationAutoApplyResult> RefreshAutoRelationFields(IReadOnlyList<DbField> fields, CancellationToken ct)
+    private IReadOnlyList<RelationAutoApplyResult> RefreshAutoRelationFields(IReadOnlyList<DbField> fields,
+        CancellationToken ct, RelationDataChange? change = null)
     {
         var results = new List<RelationAutoApplyResult>();
         _refreshingAutoRelations = true;
@@ -227,7 +233,8 @@ public partial class ConstructorRepository
                     failed.Add(field);
                     continue;
                 }
-                var result = ApplyAutoRelation(field.Id!.Value, ct: ct);
+                var rows = change?.RecordId is > 0 ? ChangedAutoSources(field, [change], [], verified: false) : null;
+                var result = ApplyAutoRows(field, rows, ct);
                 results.Add(result);
                 if (!result.Applied) failed.Add(field);
             }
@@ -244,7 +251,25 @@ public partial class ConstructorRepository
         _ => "Настройка автоподбора повреждена. Прежние связи сохранены.",
     };
 
-    private RelationAutoPreview PreviewAutoRelationCore(DbField field, CancellationToken ct, bool detailed, bool immediate)
+    // Один дескриптор на сторону и порцию чтения. У общего файла каждое открытие
+    // проверяет номер базы и применяет прагмы. Прежние подключения и транзакции
+    // оставляем владельцу. Перед началом записи временный дескриптор уже закрыт.
+    private readonly struct AutoRead : IDisposable
+    {
+        private readonly AppDbContext? _context;
+
+        internal AutoRead(AppDbContext context)
+        {
+            if (context.Database.GetDbConnection().State == System.Data.ConnectionState.Open) return;
+            context.Database.OpenConnection();
+            _context = context;
+        }
+
+        public void Dispose() => _context?.Database.CloseConnection();
+    }
+
+    private RelationAutoPreview PreviewAutoRelationCore(DbField field, CancellationToken ct, bool detailed, bool immediate,
+        int[]? sourceIds)
     {
         ct.ThrowIfCancellationRequested();
         Demand(PermAction.ViewCollection, field.CollectionId);
@@ -261,20 +286,23 @@ public partial class ConstructorRepository
         var target = cfg.TargetDbId == 0 ? this : RelationDbResolver.RepoFor(cfg.TargetDbId);
         if (target is null) return AutoFailure(RelationAutoStatus.Unavailable, field, "Целевая база недоступна. Прежние связи сохранены.");
         target.Demand(PermAction.ViewCollection, cfg.TargetCollectionId);
+        using var sourceRead = new AutoRead(db);
+        using var targetRead = new AutoRead(target.AutoContext);
         if (!db.DbCollections.AsNoTracking().Any(c => c.Id == field.CollectionId)
             || !target.AutoContext.DbCollections.AsNoTracking().Any(c => c.Id == cfg.TargetCollectionId))
             return AutoFailure(RelationAutoStatus.InvalidRule, field, "Коллекция для подбора связей не найдена.");
-        var sourceOptions = GetRelationPropertyOptions(field.CollectionId);
-        var targetOptions = target.GetRelationPropertyOptions(cfg.TargetCollectionId);
+        var (sourceOptions, targetOptions) = AutoKeyOptions(field.CollectionId, target, cfg, rule);
         var configDependencies = new AutoRelationConfigDependencies();
         configDependencies.Seed(this, field.CollectionId, sourceOptions);
         configDependencies.Seed(target, cfg.TargetCollectionId, targetOptions);
+        var exactText = !rule.Fold;
         for (var i = 0; i < pairs.Count; i++)
         {
             var sourceOption = sourceOptions.FirstOrDefault(p => p.Key == pairs[i].SourceField);
             var targetOption = targetOptions.FirstOrDefault(p => p.Key == pairs[i].TargetField);
             if (sourceOption is null || targetOption is null)
                 return AutoFailure(RelationAutoStatus.InvalidRule, field, Pair(i, "Свойство для сопоставления не найдено."));
+            exactText &= PlainTextKey(targetOption.FieldType);
             var configProblem = configDependencies.Problem(this, field.CollectionId, pairs[i].SourceField)
                 ?? configDependencies.Problem(target, cfg.TargetCollectionId, pairs[i].TargetField);
             if (configProblem is not null)
@@ -291,13 +319,20 @@ public partial class ConstructorRepository
         var sources = new List<IReadOnlyList<RelationPropertyValue>>();
         foreach (var pair in pairs)
         {
-            sources.Add(ReadRelationPropertyValues(field.CollectionId, pair.SourceField));
+            sources.Add(ReadRelationPropertyValues(field.CollectionId, pair.SourceField, sourceIds));
             ct.ThrowIfCancellationRequested();
         }
+        // Для сравнения обычного текста без преобразований достаточно целей с тем же первым
+        // ключом. Любые преобразования (числа, даты, свертка текста) остаются в общем алгоритме.
+        // Во второй и третьей парах пустые значения допустимы. Первая пара
+        // обязательна, поэтому фильтр по ней сохраняет все возможные совпадения.
+        // У lookup из одной цели тип известен только после чтения ее значения.
+        var targetIds = sourceIds is null || !exactText || !sources[0].All(s => PlainTextKey(s.FieldType)) ? null
+            : target.ExactTextCandidates(cfg.TargetCollectionId, pairs[0].TargetField, targetOptions, sources[0]);
         var targets = new List<IReadOnlyList<RelationPropertyValue>>();
         foreach (var pair in pairs)
         {
-            targets.Add(target.ReadRelationPropertyValues(cfg.TargetCollectionId, pair.TargetField));
+            targets.Add(target.ReadRelationPropertyValues(cfg.TargetCollectionId, pair.TargetField, targetIds));
             ct.ThrowIfCancellationRequested();
         }
         // Пары читаются по очереди: если между чтениями изменился состав записей, части ключа
@@ -349,10 +384,10 @@ public partial class ConstructorRepository
             if (verdict.Broken is { } broken) return AutoFailure(RelationAutoStatus.InvalidRule, field, broken + " Прежние связи сохранены.");
             allowed = verdict.Allowed;
         }
-        var previous = field.Id is int existingField
-            ? db.DbRecordLinks.AsNoTracking().Where(l => l.FieldId == existingField)
-                .OrderBy(l => l.FromRecordId).ThenBy(l => l.Position).ThenBy(l => l.Id).ToList()
-            : [];
+        var links = db.DbRecordLinks.AsNoTracking().Where(l => l.FieldId == field.Id);
+        if (sourceIds is not null) links = links.Where(l => Enumerable.Contains(sourceIds, l.FromRecordId));
+        var previous = field.Id is null ? [] :
+            links.OrderBy(l => l.FromRecordId).ThenBy(l => l.Position).ThenBy(l => l.Id).ToList();
         var previousByRecord = previous.GroupBy(l => l.FromRecordId).ToDictionary(g => g.Key,
             g => g.Select(l => new RelationTarget(l.TargetDbId, l.ToRecordId)).ToArray());
         var changes = new List<RelationAutoChange>();
@@ -404,6 +439,64 @@ public partial class ConstructorRepository
             unmatchedEmpty, foldOnly);
     }
 
+    // У простого текстового сопоставления не бывает зависимостей от других свойств.
+    // На каждой порции читаем заново только ключи, включая их тип и настройки. Если
+    // хотя бы один ключ вычисляется или задано условие, нужны обе полные схемы.
+    private (List<RelationPropertyOption> Source, List<RelationPropertyOption> Target) AutoKeyOptions(
+        int collection, ConstructorRepository target, RelationConfig cfg, RelationAutoRule rule)
+    {
+        if (!cfg.HasCondition && TextKeys(collection, rule.SourceKeys) is { } from
+            && target.TextKeys(cfg.TargetCollectionId, rule.TargetKeys) is { } to)
+            return (from, to);
+        return (GetRelationPropertyOptions(collection), target.GetRelationPropertyOptions(cfg.TargetCollectionId));
+    }
+
+    private List<RelationPropertyOption>? TextKeys(int collection, IEnumerable<string> keys)
+    {
+        if (!CanReadRelationCollection(collection)) return null;
+        var result = new List<RelationPropertyOption>();
+        var ids = new List<int>();
+        foreach (var key in keys.Distinct(StringComparer.Ordinal))
+        {
+            if (key == RelationConfig.TitleField)
+            {
+                // Имя используется только в окне выбора свойств, его здесь не запрашиваем.
+                result.Add(new(key, "", "text"));
+                continue;
+            }
+            if (!int.TryParse(key, out var id) || key != id.ToString()) return null;
+            ids.Add(id);
+        }
+        if (ids.Count == 0) return result;
+        var fields = db.DbFields.AsNoTracking().Where(f => f.CollectionId == collection && ids.Contains(f.Id))
+            .Select(f => new { f.Id, f.Name, f.FieldType, f.ConfigJson }).ToList();
+        if (fields.Count != ids.Count || fields.Any(f => !PlainTextKey(f.FieldType))) return null;
+        result.AddRange(fields.Select(f => new RelationPropertyOption(f.Id.ToString(), f.Name, f.FieldType, f.ConfigJson)));
+        return result;
+    }
+
+    private static bool PlainTextKey(string? type) => type is "text" or "url" or "select" or "status" or "markdown";
+
+    private int[]? ExactTextCandidates(int collection, string key, IReadOnlyList<RelationPropertyOption> options,
+        IReadOnlyList<RelationPropertyValue> sources, int? limit = null)
+    {
+        if (!PlainTextKey(options.FirstOrDefault(p => p.Key == key)?.FieldType)) return null;
+        var values = sources.Select(s => s.Raw).Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.Ordinal).ToList();
+        if (values.Count == 0) return [];
+        IQueryable<int> ids;
+        if (key == RelationConfig.TitleField)
+            ids = db.DbRecords.AsNoTracking().Where(r => r.CollectionId == collection && values.Contains(r.Title))
+                .Select(r => r.Id);
+        else if (int.TryParse(key, out var field))
+            ids = db.DbFieldValues.AsNoTracking().Where(v => v.FieldId == field && values.Contains(v.Value))
+                .Select(v => v.RecordId);
+        else return null;
+        // Для выбора размера обновления достаточно увидеть превышение лимита.
+        // Полный список целей самого правила ограничивать нельзя.
+        return (limit is int max ? ids.Take(max + 1) : ids).ToArray();
+    }
+
     // «Для 4 записей найдено несколько целей, например «Заказ 15», «Заказ 16». …»
     private static string AmbiguousMessage(int count, IReadOnlyList<string> examples, bool canAddPair) =>
         $"Для {count} {(count % 10 == 1 && count % 100 != 11 ? "записи" : "записей")} найдено несколько целей, " +
@@ -443,7 +536,7 @@ public partial class ConstructorRepository
     }
 
     private int SaveAutoRelationFieldCore(DbField field, RelationAutoPreview preview, CancellationToken ct,
-        bool saveMetadata = true)
+        bool saveMetadata = true, int[]? sourceIds = null)
     {
         if (saveMetadata) DemandAutoSave(field);
         else Demand(PermAction.EditRecord, field.CollectionId);
@@ -454,8 +547,9 @@ public partial class ConstructorRepository
                 preview.CanApply ? "Настройка изменилась. Повторите предварительный просмотр." : preview.Message);
         ct.ThrowIfCancellationRequested();
         using var tx = new AutoWriteScope(db);
+        RequireEditableCollection(field.CollectionId);
         LockAutoRelationParents(field, preview.Changes, ct);
-        var fresh = PreviewAutoRelation(field, ct);
+        var fresh = ReadAutoPreview(field, ct, detailed: false, immediate: false, sourceIds);
         if (!fresh.CanApply) throw new RelationAutoApplyException(fresh.Status, fresh.Message);
         if (fresh.Fingerprint != preview.Fingerprint)
             throw new RelationAutoApplyException(RelationAutoStatus.Conflict, "Данные изменились. Повторите предварительный просмотр.");
@@ -472,8 +566,11 @@ public partial class ConstructorRepository
             WriteAutoRelationChanges(fieldId, fresh.Changes, ct);
             if (fresh.Changes.Count > 0)
             {
-                Log("update", "field", field.Name, CollectionNameOf(field.CollectionId), count: fresh.Changes.Count,
-                    detail: "Обновление автоматических связей");
+                // Автоподбор без изменения настройки меняет только значения.
+                // Соседнее окно не должно из-за него перестраивать три дерева.
+                Log("update", saveMetadata ? "field" : "records", field.Name, CollectionNameOf(field.CollectionId), count: fresh.Changes.Count,
+                    detail: "Обновление автоматических связей",
+                    scope: ChangeScope.Batch(field.CollectionId, fresh.Changes.Select(c => c.RecordId), fieldId));
                 db.SaveChanges();
             }
             ct.ThrowIfCancellationRequested();
@@ -726,8 +823,102 @@ public partial class ConstructorRepository
         return Walk(this, proposed);
     }
 
+    // При изменении цели проверяем и прежние входящие ребра, и записи с новым ключом.
+    // После неоднозначности у затронутой записи могло не остаться ребра.
+    // Сужать область у одиночной связи можно только от проверенного состояния.
+    private int[]? ChangedAutoSources(DbField field, IReadOnlyList<RelationDataChange> changes,
+        Dictionary<(string Path, int Field), DbFieldEntity?> schema, bool verified, int limit = ChangeScope.Limit)
+    {
+        if (RelationConfig.FromConfig(field.ConfigJson) is not { Auto: { IsReady: true } rule } cfg) return null;
+        var target = cfg.TargetDbId == 0 ? this : RelationDbResolver.RepoFor(cfg.TargetDbId);
+        if (target is null || field.Id is not int fieldId || !CanReadRelationCollection(field.CollectionId)
+            || !target.CanReadRelationCollection(cfg.TargetCollectionId)) return null;
+        using var sourceRead = new AutoRead(db);
+        bool Direct(ConstructorRepository repo, string key)
+        {
+            if (key == RelationConfig.TitleField) return true;
+            if (!int.TryParse(key, out var id)) return false;
+            var tag = (repo.DbPath, id);
+            if (!schema.TryGetValue(tag, out var f))
+                schema[tag] = f = repo.AutoContext.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == id);
+            return f is not null && f.FieldType is not ("relation" or "lookup" or "rollup");
+        }
+        // У свойства из связи и итога через одну ручную связь известны
+        // и родительская строка, и индекс обратного направления. Для цепочки
+        // из нескольких правил остается безопасная сверка всей зависимости.
+        var dependencies = new HashSet<(string Path, int Collection, int Field)>();
+        bool Source(string key)
+        {
+            if (Direct(this, key)) return true;
+            if (!int.TryParse(key, out var id) || schema.GetValueOrDefault((DbPath, id)) is not { } f
+                || f.CollectionId != field.CollectionId) return false;
+            if (f.FieldType == "relation")
+                return RelationConfig.FromConfig(f.ConfigJson) is { Auto: null };
+            if (f.FieldType is not ("lookup" or "rollup") ||
+                RelationComputedConfig.FromConfig(f.ConfigJson) is not { } computed) return false;
+            var tag = (DbPath, computed.RelationFieldId);
+            if (!schema.TryGetValue(tag, out var link))
+                schema[tag] = link = db.DbFields.AsNoTracking().FirstOrDefault(x => x.Id == computed.RelationFieldId);
+            if (link is not { FieldType: "relation" } || link.CollectionId != field.CollectionId ||
+                RelationConfig.FromConfig(link.ConfigJson) is not { Auto: null } via) return false;
+            var owner = via.TargetDbId == 0 ? this : RelationDbResolver.RepoFor(via.TargetDbId);
+            if (owner is null || !owner.CanReadRelationCollection(via.TargetCollectionId)
+                || computed.Aggregate != "count" && !Direct(owner, computed.TargetField)) return false;
+            dependencies.Add((owner.DbPath, via.TargetCollectionId, link.Id));
+            return true;
+        }
+        if (rule.SourceKeys.Any(k => !Source(k)) || rule.TargetKeys.Any(k => !Direct(target, k))
+            || (cfg.Where ?? []).Any(c => !Direct(target, c.Field))) return null;
+        var rows = new HashSet<int>();
+        var targetRows = new HashSet<int>();
+        foreach (var c in changes)
+        {
+            if (!AutoDependsOnChange(field, c.DbPath, c.CollectionId, c.ChangedFieldId, schema)) continue;
+            if (c.AffectedRows is not { } ids) return null;
+            var from = c.DbPath == DbPath && c.CollectionId == field.CollectionId;
+            var to = c.DbPath == target.DbPath && c.CollectionId == cfg.TargetCollectionId;
+            var upstream = dependencies.Where(d => d.Path == c.DbPath && d.Collection == c.CollectionId)
+                .Select(d => d.Field).ToList();
+            if (!from && !to && upstream.Count == 0) return null;
+            if (from) rows.UnionWith(ids);
+            if (to) targetRows.UnionWith(ids);
+            if (upstream.Count == 0) continue;
+            // При удалении цели входящие ребра могли исчезнуть в той же транзакции.
+            // В этом случае по индексу уже нельзя найти все затронутые заказы.
+            if (c.ChangedFieldId is null) return null;
+            var affected = ids.ToList();
+            rows.UnionWith(db.DbRecordLinks.AsNoTracking()
+                .Where(l => affected.Contains(l.ToRecordId) && upstream.Contains(l.FieldId))
+                .Select(l => l.FromRecordId).Distinct().Take(ChangeScope.Limit + 1));
+            if (rows.Count > ChangeScope.Limit) return null;
+        }
+        if (targetRows.Count > 0)
+        {
+            if (cfg.Single && !verified || rule.Fold || targetRows.Count > ChangeScope.Limit)
+                return null;
+            using var targetRead = new AutoRead(target.AutoContext);
+            var (sourceOptions, targetOptions) = AutoKeyOptions(field.CollectionId, target, cfg, rule);
+            if (rule.Pairs.Any(p => !PlainTextKey(sourceOptions.FirstOrDefault(k => k.Key == p.SourceField)?.FieldType)
+                || !PlainTextKey(targetOptions.FirstOrDefault(k => k.Key == p.TargetField)?.FieldType))) return null;
+            var pair = rule.Pairs[0];
+            var keys = target.ReadRelationPropertyValues(cfg.TargetCollectionId, pair.TargetField, targetRows);
+            if (keys.Any(k => !PlainTextKey(k.FieldType)))
+                return null;
+            var candidates = ExactTextCandidates(field.CollectionId, pair.SourceField, sourceOptions, keys, limit);
+            if (candidates is null) return null;
+            rows.UnionWith(candidates);
+            if (rows.Count > limit) return null;
+            // Индекс начинается с ToRecordId. В старых файлах локальные ребра могли
+            // хранить как ноль, так и собственный номер базы. Безопасно проверить оба.
+            rows.UnionWith(db.DbRecordLinks.AsNoTracking()
+                .Where(l => targetRows.Contains(l.ToRecordId) && l.FieldId == fieldId)
+                .Select(l => l.FromRecordId).Distinct().Take(limit + 1));
+        }
+        return rows.Count <= limit ? [.. rows] : null;
+    }
+
     private bool AutoDependsOnChange(DbField proposed, string changedPath, int changedCollection, int? changedField,
-        Dictionary<(string Path, int Field), DbFieldEntity?>? schema = null)
+        Dictionary<(string Path, int Field), DbFieldEntity?>? schema = null, bool autoWrite = false)
     {
         DbFieldEntity? ReadField(ConstructorRepository owner, int id)
         {
@@ -750,7 +941,15 @@ public partial class ConstructorRepository
             var field = ReadField(owner, fid);
             if (field is null || field.CollectionId != collection) return false;
             // Любая ручная правка записи меняет ее аудит, даже если выбран другой столбец.
-            if (field.FieldType is "updated_at" or "updated_by" && Changed(owner, collection)) return true;
+            // Запись автосвязи меняет ребра без изменения реквизитов автора и времени.
+            // Иначе при упорядочивании правил здесь возникла бы зависимость от самого себя.
+            if (!autoWrite && field.FieldType is ("updated_at" or "updated_by") && Changed(owner, collection)) return true;
+            // При синхронной автоподстановке и источник, и файл сохраняются одной
+            // правкой. При повторном чтении журнала известен только столбец источника.
+            if (!autoWrite && field.FieldType == "file" && FileAutoRule.FromConfig(field.ConfigJson) is { } file)
+                return Property(owner, collection, file.SourceIsTitle
+                    ? RelationConfig.TitleField
+                    : file.SourceFieldId.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (field.FieldType == "date_period"
                 && DatePeriodConfig.FromConfig(field.ConfigJson) is { Automatic: true } period)
                 return Property(owner, collection, period.DateFieldId.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -829,7 +1028,7 @@ public partial class ConstructorRepository
             if (!visited.Add(current.Path)) continue;
             try
             {
-                using var catalog = new AppDbContext(current.Path);
+                using var catalog = new AppDbContext(current.Path) { ExpectedBaseId = current.Permissions?.ExpectedBaseId ?? 0 };
                 var fields = catalog.DbFields.AsNoTracking().Where(f => f.FieldType == "relation")
                     .Select(f => new { f.CollectionId, f.ConfigJson }).ToList();
                 foreach (var row in fields)
@@ -857,7 +1056,7 @@ public partial class ConstructorRepository
     private static T WithAutoConnections<T>(AutoConnections connections, Func<ConstructorRepository, T> action,
         Func<AppDbContext, ConstructorRepository>? createSource = null)
     {
-        using var source = new AppDbContext(connections.Source.Path);
+        using var source = new AppDbContext(connections.Source.Path) { ExpectedBaseId = connections.Source.Permissions?.ExpectedBaseId ?? 0 };
         var repo = createSource?.Invoke(source) ?? new ConstructorRepository(source) { Permissions = connections.Source.Permissions };
         var contexts = new Dictionary<int, AppDbContext>();
         var repositories = new Dictionary<int, ConstructorRepository>();
@@ -867,7 +1066,7 @@ public partial class ConstructorRepository
             if (repositories.TryGetValue(dbId, out var ready)) return ready;
             if (!connections.Targets.TryGetValue(dbId, out var connection)) return null;
             if (connection.Path == connections.Source.Path) return repo;
-            var context = new AppDbContext(connection.Path);
+            var context = new AppDbContext(connection.Path) { ExpectedBaseId = connection.Permissions?.ExpectedBaseId ?? 0 };
             contexts[dbId] = context;
             return repositories[dbId] = new ConstructorRepository(context) { Permissions = connection.Permissions };
         }

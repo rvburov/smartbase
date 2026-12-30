@@ -1077,13 +1077,21 @@ public static class AppSettings
         else                           _store?.Set(KeyBackupKeep, keep.ToString(CultureInfo.InvariantCulture));
     }
 
+    // Отсутствие ключа исключает базу только при выключенном по умолчанию
+    // расписании. Стороннее хранилище настроек проверяем обычным путем.
+    internal static List<Database.Entities.DatabaseRefEntity> BackupCandidates(Database.DatabaseRegistry registry) =>
+        !BackupEnabledDefault && ReferenceEquals(registry, _store)
+            ? registry.WithSetting(BackupKeyPrefix, "." + BackupEnabledName)
+            : registry.GetAll();
+
+    private const string BackupEnabledName = "enabled";
     public static bool LoadBackupEnabled(int dbId) =>
-        bool.TryParse(_store?.Get(BackupKey(dbId, "enabled")), out var on) ? on : BackupEnabledDefault;
+        bool.TryParse(_store?.Get(BackupKey(dbId, BackupEnabledName)), out var on) ? on : BackupEnabledDefault;
 
     public static void SaveBackupEnabled(int dbId, bool on)
     {
-        if (on == BackupEnabledDefault) _store?.Remove(BackupKey(dbId, "enabled"));
-        else                            _store?.Set(BackupKey(dbId, "enabled"), on.ToString());
+        if (on == BackupEnabledDefault) _store?.Remove(BackupKey(dbId, BackupEnabledName));
+        else                            _store?.Set(BackupKey(dbId, BackupEnabledName), on.ToString());
     }
 
     // Строка расписания хранится как есть: валидация — в BackupSchedule.Parse (мусор дает

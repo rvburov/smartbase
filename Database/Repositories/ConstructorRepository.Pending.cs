@@ -87,6 +87,11 @@ public partial class ConstructorRepository
     /// (шелл коллекции, корень ветки). Без транзакции маркер и копия расходились бы при сбое.</summary>
     internal static PendingCopy BeginPending(AppDbContext ctx, string kind, int target, bool singleTx = false)
     {
+        // Маркер и новая версия становятся видны одновременно. Транзакция другой
+        // копии программы со старым снимком не должна записать в уходящую коллекцию.
+        if (ctx.IsPostgres && kind is (PendingKind.MovedCollection or PendingKind.MovedGroup) &&
+            ctx.Database.ExecuteSqlInterpolated($"UPDATE db_meta SET value = {Guid.NewGuid().ToString("N")} WHERE key = 'move.revision'") != 1)
+            throw new InvalidOperationException("Для безопасного переноса обновите структуру исходной базы.");
         var p = new PendingCopy
         {
             Key = $"{PendingPrefix}{kind}.{Guid.NewGuid():N}", Target = target, SingleTx = singleTx,
@@ -145,7 +150,25 @@ public partial class ConstructorRepository
     /// маркер общий на ветку, его снимает вызывающий. Никогда не бросает.</summary>
     internal static void DiscardFailedCopy(AppDbContext ctx, PendingCopy? p, Action delete, bool dropMarker = true)
     {
-        try { delete(); }
+        try
+        {
+            // Ответ на COMMIT мог потеряться уже после публикации результата.
+            // Номер новой коллекции без своего живого маркера не дает права ее удалить.
+            if (p is null) return;
+            var current = ctx.DbMeta.AsNoTracking().Where(m => m.Key == p.Key).Select(m => m.Value).SingleOrDefault();
+            if (current is null || ReadPending(p.Key, current) is not { ClaimedBy: null } stored ||
+                ReadPending(p.Key, p.Value) is not { } ours || stored.Target != p.Target ||
+                stored != (ours with { Seq = stored.Seq, Beat = stored.Beat }))
+            {
+                ActivePending.TryRemove(p.Key, out _);
+                return;
+            }
+            // Последняя отметка могла откатиться с последним пакетом. Сверяем на
+            // запись версию из базы, чтобы не спорить с начатой в другом окне уборкой.
+            p.Value = current;
+            BeatPending(ctx, p);
+            delete();
+        }
         catch (Exception ex)
         {
             Serilog.Log.Warning(ex, "Недописанную копию в {Db:l} убрать не удалось — ее доудалит подключение базы", ctx.DisplayPath);
@@ -185,21 +208,111 @@ public partial class ConstructorRepository
         catch { return false; }                       // нет доступа к чужому процессу — считаем живым
     }
 
+    // Незнакомая версия или вид не дают права удалять объект с таким же номером.
+    // Очистить его может только версия, которая понимает этот маркер.
+    private static PendingValue? ReadPending(string key, string value)
+    {
+        PendingValue? v;
+        try { v = JsonSerializer.Deserialize<PendingValue>(value, PendingJson); }
+        catch (JsonException) { return null; }
+        if (v is not { V: 1, Target: > 0, Pid: > 0, Machine.Length: > 0 } ||
+            v.Kind is not (PendingKind.DuplicateCollection or PendingKind.DuplicateGroup or
+                           PendingKind.MoveCollection or PendingKind.MoveGroup or
+                           PendingKind.MovedCollection or PendingKind.MovedGroup) ||
+            !key.StartsWith($"{PendingPrefix}{v.Kind}.", StringComparison.Ordinal) ||
+            !DateTime.TryParse(v.Beat, null, System.Globalization.DateTimeStyles.RoundtripKind, out _))
+            return null;
+        return v;
+    }
+
+    private static bool CanClaim(PendingValue v, string key, DateTime now) => v.ClaimedBy is null
+        ? IsAbandoned(v, key, now)
+        : DateTime.TryParse(v.Beat, null, System.Globalization.DateTimeStyles.RoundtripKind, out var beat) &&
+          now - beat.ToUniversalTime() > PendingStaleAfter;
+
+    // Обычный запуск ограничен чтением db_meta. После аварии очистка участвует в той же
+    // очереди, что ручные команды. При ожидании база уже может открыться в интерфейсе,
+    // поэтому используем свое подключение и заново проверяем владельца каждой отметки.
+    internal async Task ResumePendingAsync(string name, CancellationToken ct)
+    {
+        try
+        {
+            var path = db.DbPath;
+            var expected = db.ExpectedBaseId;
+            var now = DateTime.UtcNow;
+            var ready = false;
+            var due = now;
+            Dictionary<string, string>? deferred = null;
+            foreach (var m in PendingMarkers().ToList())
+            {
+                if (IsLegacyPending(m.Key)) { ready = true; continue; }
+                if (ReadPending(m.Key, m.Value) is not { } v) continue;
+                if (CanClaim(v, m.Key, now)) { ready = true; continue; }
+                // Быстрый перезапуск после сбоя. Для чужих компьютеров и живых
+                // процессов не назначаем таймер по одному отсутствию прогресса.
+                if (v.ClaimedBy is not null ||
+                    !string.Equals(v.Machine, Environment.MachineName, StringComparison.OrdinalIgnoreCase) ||
+                    !DateTime.TryParse(v.Beat, null, System.Globalization.DateTimeStyles.RoundtripKind, out var stamp) ||
+                    stamp.ToUniversalTime() > now || !OwnerProcessGone(v)) continue;
+                var remaining = PendingDeadOwnerGrace - (now - stamp.ToUniversalTime());
+                if (remaining < TimeSpan.Zero) continue;
+                (deferred ??= new())[m.Key] = m.Value;
+                if (now + remaining > due) due = now + remaining;
+            }
+
+            if (ready) await Recover(null).ConfigureAwait(false);
+            if (deferred is null) return;
+            var delay = due - DateTime.UtcNow + TimeSpan.FromMilliseconds(200);
+            if (delay > TimeSpan.Zero) await Task.Delay(delay, ct).ConfigureAwait(false);
+            await Recover(deferred).ConfigureAwait(false);
+
+            async Task Recover(Dictionary<string, string>? only)
+            {
+                ct.ThrowIfCancellationRequested();
+                using var lease = await Core.HeavyWorkQueue.Shared.EnterAsync(
+                    "Завершение прерванных операций", name, ct: ct, retain: false).ConfigureAwait(false);
+                if (lease is null) return;
+                using var measure = Core.BackgroundMetrics.Repair.Measure();
+                // При свободной очереди EnterAsync завершается синхронно. Очистка
+                // большой копии не должна задерживать подключение и в этом случае.
+                var cleared = await Core.BulkWorker.Run(() =>
+                {
+                    using var context = new AppDbContext(path) { ExpectedBaseId = expected };
+                    context.ApplyBulkPerformancePragmas();
+                    var repo = new ConstructorRepository(context);
+                    if (only is null) return repo.SweepUnfinishedCrossMove();
+                    repo.SweepPendingCopies(only);
+                    return true;
+                }).ConfigureAwait(false);
+                if (cleared) lease.Complete();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Serilog.Log.Warning("Восстановление базы отложено до следующего подключения. Ошибка {Type}",
+                ex.GetType().Name);
+        }
+    }
+
+    private IQueryable<Entities.DbMetaEntity> PendingMarkers() => db.DbMeta.AsNoTracking()
+        .Where(m => m.Key.StartsWith(PendingPrefix) || m.Key == PendingCollectionKey ||
+                    m.Key == PendingDuplicateKey || m.Key == PendingGroupKey);
+
+    private static bool IsLegacyPending(string key) => key is PendingCollectionKey or PendingDuplicateKey or PendingGroupKey;
+
     // Убрать брошенные операции нового вида: забрать маркер (сравнить и записать), удалить копию,
     // снять забранный маркер.
-    private void SweepPendingCopies()
+    private void SweepPendingCopies(Dictionary<string, string>? only = null)
     {
         var rows = db.DbMeta.AsNoTracking().Where(m => m.Key.StartsWith(PendingPrefix)).ToList();
         foreach (var row in rows)
         {
-            PendingValue? v;
-            try { v = JsonSerializer.Deserialize<PendingValue>(row.Value, PendingJson); }
-            catch (JsonException) { v = null; }
-            if (v is null || v.ClaimedBy is null && !IsAbandoned(v, row.Key, DateTime.UtcNow))
-                continue;
-            // Забранный другим уборщиком маркер, чей уборщик сам пропал (отметка устарела), берем себе.
-            if (v.ClaimedBy is not null && DateTime.UtcNow - (DateTime.TryParse(v.Beat, null,
-                    System.Globalization.DateTimeStyles.RoundtripKind, out var cb) ? cb.ToUniversalTime() : DateTime.MinValue) <= PendingStaleAfter)
+            var v = ReadPending(row.Key, row.Value);
+            if (v is null || !CanClaim(v, row.Key, DateTime.UtcNow)) continue;
+            // За время отсрочки владелец мог отметиться. Не забираем измененную
+            // заявку даже при старой дате и не затрагиваем появившиеся позже.
+            if (only is not null && (only.GetValueOrDefault(row.Key) != row.Value || !OwnerProcessGone(v)))
                 continue;
 
             var claim = JsonSerializer.Serialize(v with
@@ -217,11 +330,12 @@ public partial class ConstructorRepository
                     ? "Прерванное удаление в {Db:l} ({Kind:l} {Target}, начал {Owner:l}, последняя отметка {Beat:l}) — остаток удаляется"
                     : "Незавершенная копия в {Db:l} ({Kind:l} {Target}, начал {Owner:l}, последняя отметка {Beat:l}) — брошена, удаляется",
                 db.DisplayPath, v.Kind, v.Target, $"{v.User} ({v.Machine})", v.Beat);
+            var beat = new PendingCopy { Key = row.Key, Value = claim, Target = v.Target };
             if (v.Kind is PendingKind.DuplicateGroup or PendingKind.MoveGroup or PendingKind.MovedGroup)
-                DeleteGroupData(v.Target, log: false, enforceRestrict: false);
+                DeleteGroupData(v.Target, null, null, log: false, null, enforceRestrict: false, gentle: true, beat);
             else
-                DeleteCollectionData(v.Target, log: false, enforceRestrict: false);
-            db.DbMeta.Where(m => m.Key == row.Key && m.Value == claim).ExecuteDelete();
+                DeleteCollectionData(v.Target, null, null, log: false, null, enforceRestrict: false, gentle: true, beat);
+            FinishPending(db, beat);
             Serilog.Log.Information("Маркер {Kind:l} {Target} в {Db:l}: удалено", v.Kind, v.Target, db.DisplayPath);
         }
     }

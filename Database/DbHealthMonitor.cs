@@ -46,6 +46,7 @@ public sealed class DbHealthMonitor : IDisposable
     private readonly Dictionary<int, DatabaseManager> _probing = [];
     private readonly Dictionary<int, long> _serverResponse = [];
     private bool _disposed;
+    private bool _started;
 
     // Потерянные БД, которые монитор ретраит сам. Бэкоф 5 → 15 → 60 с (потолок). Причина и
     // время потери — для живой надписи под именем базы в сайдбаре и настройках.
@@ -83,7 +84,16 @@ public sealed class DbHealthMonitor : IDisposable
         AppDbContext.SharedFileVerified += NoteVerifiedFile;
     }
 
-    public void Start() => _timer.Change(ProbePeriodMs, ProbePeriodMs);
+    public void Start()
+    {
+        lock (_gate)
+        {
+            // Повторный показ окна из трея не должен отодвигать проверку.
+            if (_disposed || _started) return;
+            _timer.Change(ProbePeriodMs, ProbePeriodMs);
+            _started = true;
+        }
+    }
 
     public void Dispose()
     {
@@ -288,6 +298,7 @@ public sealed class DbHealthMonitor : IDisposable
 
     private async Task RetryAsync(int id, LostDb lost)
     {
+        using var measure = Core.BackgroundMetrics.Reconnect.Measure();
         _queue.UpdateFailedText(id, LostStatus(lost.Reason, lost.LostAt, "проверяю…"));
         ProbeOutcome outcome;
         try { outcome = await ProbeAsync(ProbeTarget(lost.Entry), TimeSpan.FromMilliseconds(ProbeWaitMs), lost.ExpectedBaseId); }
@@ -322,6 +333,7 @@ public sealed class DbHealthMonitor : IDisposable
 
     private async Task ProbeMounted(DatabaseManager db)
     {
+        using var measure = Core.BackgroundMetrics.Health.Measure();
         var (dbId, name, path) = (db.DbId, db.Name, db.Path);
         try
         {

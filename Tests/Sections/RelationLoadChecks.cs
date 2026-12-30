@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Threading;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using SmartBase.Core.Models;
 using SmartBase.Database;
@@ -91,6 +92,8 @@ internal static class RelationLoadChecks
                 var clientsInfo = Info("sb_rel_clients");
                 ordersAddress = ordersInfo.ToConnectionString();
                 clientsAddress = clientsInfo.ToConnectionString();
+                DesktopChecks.RequireEmptyPostgres(ordersAddress);
+                DesktopChecks.RequireEmptyPostgres(clientsAddress);
                 var ordersEntry = registry.AddPostgres("Заказы", ordersInfo);
                 var clientsEntry = registry.AddPostgres("Клиенты", clientsInfo);
                 using var ordersDb = DatabaseManager.Open(ordersEntry.Id, "Заказы", ordersAddress, "postgres");
@@ -214,6 +217,49 @@ internal static class RelationLoadChecks
                 Phase("auto_edit_clients", 16000, clientsTarget);
                 Phase("auto_edit_orders", 16000, ordersTarget);
                 Phase("auto_edit_other4", 16000, otherTargets);
+                // Теперь меняется само значение. Через независимое подключение,
+                // без шины собственных изменений. Ждем результат в таблице ребер.
+                var poller = (ChangePoller)typeof(MainWindow).GetField("_changes", Private)!.GetValue(window)!;
+                void Edit(string phase, bool client, string before, string after, int match)
+                {
+                    if (client)
+                        ChangeCode(clientsTarget, target.Collection, target.Code, target.Ids[0], before, after);
+                    else
+                        ChangeCode(ordersTarget, seeded.Orders, seeded.OrderCode, seeded.OrderIds[0], before, after);
+                    poller.PollNow();
+                    bool Matches(int order, int index)
+                    {
+                        var links = repo.GetLinkEdges(seeded.Relation, seeded.OrderIds[order]);
+                        return index < 0 ? links.Count == 0 :
+                            links.Count == 1 && links[0] == (target.Ids[index], cross ? seeded.ClientsLinkId : 0);
+                    }
+                    // Не опрашиваем базу в каждом кадре. В стоимость входят один
+                    // вызов поллера и ожидание очереди, до 100 мс на обнаружение.
+                    while (clock.Elapsed.TotalSeconds < 45 && !Matches(0, match)) Wait(100);
+                    Report(phase);
+                    // Одно независимое чтение после замера. Проверяем также,
+                    // что правка не затронула ни один из остальных заказов.
+                    using var verify = new AppDbContext(ordersTarget.Address);
+                    var edges = verify.DbRecordLinks.AsNoTracking().Where(l => l.FieldId == seeded.Relation)
+                        .Select(l => new { l.FromRecordId, l.ToRecordId, l.TargetDbId }).ToList()
+                        .ToLookup(l => l.FromRecordId);
+                    var incorrect = Enumerable.Range(0, OrderCount).Count(i =>
+                    {
+                        var index = i == 0 || client && i % ClientCount == 0 ? match : i % ClientCount;
+                        var actual = edges[seeded.OrderIds[i]].ToList();
+                        return index < 0 ? actual.Count != 0 : actual.Count != 1 ||
+                            actual[0].ToRecordId != target.Ids[index] ||
+                            actual[0].TargetDbId != (cross ? seeded.ClientsLinkId : 0);
+                    });
+                    var expectedEdges = OrderCount - (match < 0 ? OrderCount / ClientCount : 0);
+                    Check(phase, incorrect == 0 && edges.Count == expectedEdges,
+                        $"проверено {OrderCount} заказов, неверных {incorrect}, записей со связями {edges.Count}");
+                    Report(phase + "_check");
+                }
+                Edit("order_changed", false, "K0000", "K0001", 1);
+                Edit("order_restored", false, "K0001", "K0000", 0);
+                Edit("client_changed", true, "K0000", "Временно", -1);
+                Edit("client_restored", true, "Временно", "K0000", 0);
                 if (ws.Mounted.Count != expected) throw new InvalidOperationException("Потеряно подключение.");
                 return faults;
             }
@@ -389,6 +435,35 @@ internal static class RelationLoadChecks
             end.Value = to(i);
             command.ExecuteNonQuery();
         }
+        transaction.Commit();
+    }
+
+    private static void ChangeCode(Target target, int collection, int field, int row, string before, string after)
+    {
+        using var context = new AppDbContext(target.Address);
+        var sql = context.Database;
+        using var transaction = sql.BeginTransaction();
+        if (sql.ExecuteSql($"""
+            UPDATE db_field_values SET value = {after}
+            WHERE recordid = {row} AND fieldid = {field} AND value = {before}
+            """) != 1) throw new InvalidOperationException("Чужая правка не выполнена");
+        // Тот же стенд запускается и с библиотекой 3.0.3. Там области в журнале нет.
+        var scoped = context.Model.FindEntityType(typeof(SmartBase.Database.Entities.ChangeLogEntity))?.FindProperty("ScopeJson") is not null;
+        var scope = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Collection = collection, Field = field, Rows = new[] { row }, Writer = 1L,
+        });
+        var now = DateTime.UtcNow.ToString("o");
+        FormattableString log = scoped
+            ? (FormattableString)$"""
+                INSERT INTO change_log (ts,userkey,username,action,targettype,targetname,collectionname,scopejson)
+                VALUES ({now},'bench-remote-user','Коллега','update','record','Запись',{target.Collection},{scope})
+                """
+            : $"""
+                INSERT INTO change_log (ts,userkey,username,action,targettype,targetname,collectionname)
+                VALUES ({now},'bench-remote-user','Коллега','update','record','Запись',{target.Collection})
+                """;
+        sql.ExecuteSql(log);
         transaction.Commit();
     }
 

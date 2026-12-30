@@ -14,6 +14,34 @@ public sealed class ColumnResizeTests
     private static Dictionary<string, double> Base(double w = 200) =>
         Keys.ToDictionary(k => k, _ => w);
 
+    [Theory]
+    [InlineData(1.0, 6)]
+    [InlineData(1.25, 6)]
+    [InlineData(0.9, 7)]
+    [InlineData(1.5, 1000)]
+    public void Fitting_column_edges_share_exactly_the_free_pixels(double scale, int count)
+    {
+        var q = 1 / scale;
+        var keys = Enumerable.Range(0, count).Select(i => $"field{i}").ToArray();
+        var start = keys.ToDictionary(k => k, _ => 249 * q);
+        var fill = 249 * q * count;
+        // Четыре одинаковых соседа получают по 12 или 13 пикселей.
+        var next = ColumnResize.Apply(keys, start, keys[1], 199.1 * q, fill + 0.8 * q, q);
+        Assert.Equal(249 * q, next[keys[0]], 6);
+        Assert.Equal(199 * q, next[keys[1]], 6);
+        Assert.Equal(fill, next.Values.Sum(), 6);
+        foreach (var key in keys.Skip(2))
+        {
+            var pixels = next[key] / q;
+            Assert.Equal(Math.Round(pixels), pixels, 6);
+            Assert.InRange(pixels - 249, 50d / (count - 2) - 1, 50d / (count - 2) + 1);
+        }
+        var last = ColumnResize.Apply(keys, start, keys[^1], 10 * q, fill, q);
+        Assert.Equal(fill, last.Values.Sum(), 6);
+        var wide = ColumnResize.Apply(keys, start, keys[1], 270 * q, fill, q);
+        Assert.Equal(fill + 21 * q, wide.Values.Sum(), 6);
+    }
+
     [Fact]
     public void Growing_keeps_neighbours_and_left_columns_untouched()
     {

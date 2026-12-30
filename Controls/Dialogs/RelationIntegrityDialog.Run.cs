@@ -64,7 +64,16 @@ public partial class RelationIntegrityDialog
             else Dispatcher.UIThread.Post(Invalidate);
         }
         foreach (var service in permissions) service.Changed += OnPermissionsChanged;
-        try { return await dialog.ShowDialog<bool>(owner); }
+        try
+        {
+            // Окно настройки свойства владеет еще не сохраненными правками. Общая
+            // проверка из управления базами оставляет основное окно доступным.
+            if (fieldId is not null) return await dialog.ShowDialog<bool>(owner);
+            var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            dialog.Closed += (_, _) => finished.TrySetResult(dialog._confirmedRepair);
+            dialog.Show(owner);
+            return await finished.Task;
+        }
         finally
         {
             closed = true;

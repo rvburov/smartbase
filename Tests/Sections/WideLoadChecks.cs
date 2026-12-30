@@ -13,6 +13,8 @@ using SmartBase.Database;
 using SmartBase.Logging;
 using SmartBase.Utils;
 using SmartBase.Views;
+using SmartBase.Views.Tasks;
+using SmartBase.Core;
 
 namespace SmartBase.Tests.Sections;
 
@@ -27,7 +29,7 @@ namespace SmartBase.Tests.Sections;
 // программы человеку и предупреждения журнала. Строки шагов начинаются с «wide_phase» и несут
 // время UTC начала и конца — по ним внешний замер нагрузки сервера PostgreSQL делится на шаги.
 //
-//   --only wideload (--wide ПУТЬ | --pg ИМЯ [--pg-port 5455]) [--phases idle,open,scroll,calendar,tasks,taskcounts,dup]
+//   --only wideload (--wide ПУТЬ | --pg ИМЯ [--pg-port 5455]) [--phases idle,open,scroll,rapid,calendar,tasks,taskcounts,scan,dup,copy,verify]
 //                   [--idle С] [--scan-cap С] [--dup-cap С]
 //
 // Реестр и настройки — во временной папке; рабочие данные программы не читаются и не пишутся.
@@ -37,11 +39,56 @@ internal static class WideLoadChecks
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
     private const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
 
-    private sealed record Sample(double AtSec, double CpuMs, double RssMib, double AnonMib, double HeapMib, double ReadMib, double RcharMib, double WriteMib, double SqliteMib);
+    private sealed record Sample(double AtSec, double CpuMs, double RssMib, double? AnonMib, double HeapMib, double? ReadMib, double? RcharMib, double? WriteMib, double SqliteMib);
 
-    public static int Run(string? widePath, string? pgName, int pgPort, string phases, int idleSec, int scanCapSec, int dupCapSec)
+    // До монтирования: оно само может выполнить миграции. Имя коллекции или имя файла
+    // не доказывают, что перед нами одноразовая база.
+    private static void RequireFixture(System.Data.Common.DbConnection connection)
     {
-        AppBuilder.Configure<SmartBase.App>().UseSkia()
+        using (connection)
+        {
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT Value FROM db_meta WHERE Key='test.wide.disposable'";
+            if (cmd.ExecuteScalar() as string != "v1")
+                throw new InvalidOperationException("Нужен новый одноразовый стенд DbGenerator --profile wide --disposable");
+        }
+    }
+
+    private static bool _native;
+
+    // Один и тот же стенд запускается и с прежней сборкой без счетчиков.
+    private static void ReportBatches(string phase)
+    {
+        if (typeof(MainWindow).Assembly.GetType("SmartBase.Core.BackgroundMetrics")?.GetField("CopyBatch") is null) return;
+        WriteBatches(phase);
+        if (phase == "dup" && typeof(MainWindow).Assembly.GetType("SmartBase.Core.BackgroundMetrics")?.GetField("LinkBatch") is not null)
+            WriteLinkBatches();
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void WriteLinkBatches()
+    {
+        var links = BackgroundMetrics.LinkBatch.Read();
+        Console.WriteLine(FormattableString.Invariant(
+            $"wide_batches phase=links count={links.Started} average_ms={links.AverageMs:F1} max_ms={links.MaxMs:F1}"));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void WriteBatches(string phase)
+    {
+        var batches = (phase == "delete" ? BackgroundMetrics.DeleteBatch : BackgroundMetrics.CopyBatch).Read();
+        Console.WriteLine(FormattableString.Invariant(
+            $"wide_batches phase={phase} count={batches.Started} average_ms={batches.AverageMs:F1} max_ms={batches.MaxMs:F1}"));
+    }
+
+    public static int Run(string? widePath, string? pgName, int pgPort, string phases, int idleSec, int scanCapSec,
+        int dupCapSec, bool native, int cycles, bool memoryCheck)
+    {
+        if (cycles is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(cycles));
+        _native = native;
+        if (native) SmartBase.Program.BuildAvaloniaApp().SetupWithoutStarting();
+        else AppBuilder.Configure<SmartBase.App>().UseSkia()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
             .SetupWithoutStarting();
         SQLitePCL.Batteries_V2.Init();
@@ -70,12 +117,18 @@ internal static class WideLoadChecks
             {
                 var password = Environment.GetEnvironmentVariable("SMARTBASE_BENCH_PG")
                     ?? throw new InvalidOperationException("Для стенда нужен отдельный тестовый сервер (SMARTBASE_BENCH_PG).");
-                registry.AddPostgres(pgName, new PgConnectionInfo("localhost", pgPort, pgName, "postgres", password, "Disable"));
+                if (!pgName.StartsWith("sb_wide_", StringComparison.Ordinal) || pgPort == 5432)
+                    throw new InvalidOperationException("Нужна локальная тестовая база sb_wide_* на отдельном порту");
+                var pg = new PgConnectionInfo("127.0.0.1", pgPort, pgName, "postgres", password, "Disable");
+                RequireFixture(new Npgsql.NpgsqlConnection(pg.ToConnectionString()));
+                registry.AddPostgres(pgName, pg);
                 name = pgName;
             }
             else
             {
                 if (widePath is null || !File.Exists(widePath)) throw new FileNotFoundException("Нужен --wide ПУТЬ к стенду", widePath);
+                RequireFixture(SqliteGate.NewConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+                    { DataSource = Path.GetFullPath(widePath), Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly, Pooling = false }.ToString()));
                 name = Path.GetFileNameWithoutExtension(widePath);
                 registry.Add(name, widePath);
             }
@@ -96,13 +149,15 @@ internal static class WideLoadChecks
                 lock (operations) operations.Add((clock.Elapsed.TotalSeconds, op, elapsed.TotalMilliseconds));
             };
             var dialogs = new List<string>();
+            bool deletingOwnCopy = false;
             Window.WindowOpenedEvent.AddClassHandler<Window>((w, _) =>
             {
                 if (w is MainWindow) return;
                 lock (dialogs) dialogs.Add(w.GetType().Name);
                 Dispatcher.UIThread.Post(() =>
                 {
-                    if (w is SmartBase.Controls.Dialogs.ConfirmDialog)
+                    if (deletingOwnCopy && w is SmartBase.Controls.Dialogs.ConfirmDialog &&
+                        w.FindControl<TextBlock>("MessageLabel")?.Text?.StartsWith("Вы удаляете 1 коллекцию.", StringComparison.Ordinal) == true)
                         w.FindControl<Button>("ConfirmBtn")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 }, DispatcherPriority.Background);
             });
@@ -110,24 +165,31 @@ internal static class WideLoadChecks
             // ── Замер раз в секунду на своем потоке ──
             using var process = Process.GetCurrentProcess();
             var samples = new List<Sample>();
-            var sampling = true;
-            var sampler = new Thread(() =>
+            Sample Capture()
             {
-                while (Volatile.Read(ref sampling))
+                lock (process)
                 {
                     process.Refresh();
-                    var (read, rchar, write) = Io();
-                    var s = new Sample(clock.Elapsed.TotalSeconds, process.TotalProcessorTime.TotalMilliseconds,
-                        process.WorkingSet64 / 1048576.0, AnonMib(), GC.GetTotalMemory(false) / 1048576.0, read, rchar, write,
+                    var io = ReadProcessIo();
+                    return new Sample(clock.Elapsed.TotalSeconds, process.TotalProcessorTime.TotalMilliseconds,
+                        process.WorkingSet64 / 1048576.0, AnonMib(), GC.GetTotalMemory(false) / 1048576.0, io?.Read, io?.Rchar, io?.Write,
                         SQLitePCL.raw.sqlite3_memory_used() / 1048576.0);
+                }
+            }
+            var first = Capture();
+            using var stop = new ManualResetEventSlim();
+            var sampler = new Thread(() =>
+            {
+                while (!stop.Wait(1000))
+                {
+                    var s = Capture();
                     lock (samples) samples.Add(s);
-                    Thread.Sleep(1000);
                 }
             }) { IsBackground = true, Name = "wide-sampler" };
             sampler.Start();
 
             SmartBase.Logging.GridTimings.Enabled = true;
-            var window = new MainWindow(ws) { Width = 1600, Height = 900 };
+            var window = new MainWindow(ws) { Width = native ? 1320 : 1600, Height = native ? 820 : 900 };
             _shown = window;
             var phaseStart = 0.0;
             var phaseUtc = DateTime.UtcNow;
@@ -135,24 +197,30 @@ internal static class WideLoadChecks
             var phaseLogs = 0;
             string Phase(string label, string result)
             {
-                var end = clock.Elapsed.TotalSeconds;
-                List<Sample> span;
-                lock (samples) span = samples.Where(s => s.AtSec >= phaseStart - 0.5).ToList();
-                var cpuPct = span.Count < 2 ? 0 : (span[^1].CpuMs - span[0].CpuMs) / ((span[^1].AtSec - span[0].AtSec) * 1000) * 100;
-                var cpuPeak = span.Zip(span.Skip(1), (a, b) => (b.CpuMs - a.CpuMs) / ((b.AtSec - a.AtSec) * 1000) * 100)
-                                  .DefaultIfEmpty(0).Max();
-                var cpuSec = span.Count < 2 ? 0 : (span[^1].CpuMs - span[0].CpuMs) / 1000;
+                // Для быстрых этапов тоже нужны две реальные границы. Иначе при
+                // открытии за 500 мс в отчет регулярно попадали нулевые ЦП и память.
+                var last = Capture();
+                var end = last.AtSec;
+                var span = new List<Sample> { first };
+                lock (samples) span.AddRange(samples.Where(s => s.AtSec > first.AtSec && s.AtSec < end));
+                span.Add(last);
+                var cpuSec = (last.CpuMs - first.CpuMs) / 1000;
+                var cpuPct = 100 * cpuSec / Math.Max(end - first.AtSec, 1e-6);
+                var cpuPeak = span.Zip(span.Skip(1))
+                    .Where(p => p.Second.AtSec - p.First.AtSec >= 0.25)
+                    .Select(p => (p.Second.CpuMs - p.First.CpuMs) / (10 * (p.Second.AtSec - p.First.AtSec)))
+                    .Append(cpuPct).Max();
                 var rssMax = span.Select(s => s.RssMib).DefaultIfEmpty(0).Max();
                 var rssEnd = span.Count > 0 ? span[^1].RssMib : 0;
-                var anonMax = span.Select(s => s.AnonMib).DefaultIfEmpty(0).Max();
-                var anonEnd = span.Count > 0 ? span[^1].AnonMib : 0;
+                var anonMax = span.Max(s => s.AnonMib);
+                var anonEnd = last.AnonMib;
                 // Память самой SQLite (страничные кеши всех подключений, включая простаивающие в пуле).
                 var sqliteMax = span.Select(s => s.SqliteMib).DefaultIfEmpty(0).Max();
                 var sqliteEnd = span.Count > 0 ? span[^1].SqliteMib : 0;
                 var heapMax = span.Select(s => s.HeapMib).DefaultIfEmpty(0).Max();
-                var read = span.Count < 2 ? 0 : span[^1].ReadMib - span[0].ReadMib;
-                var rchar = span.Count < 2 ? 0 : span[^1].RcharMib - span[0].RcharMib;
-                var write = span.Count < 2 ? 0 : span[^1].WriteMib - span[0].WriteMib;
+                var read = last.ReadMib - first.ReadMib;
+                var rchar = last.RcharMib - first.RcharMib;
+                var write = last.WriteMib - first.WriteMib;
                 List<string> said;
                 lock (notices) said = notices.Skip(phaseNotices).Select(n => n.Text).Distinct().ToList();
                 lock (notices) phaseNotices = notices.Count;
@@ -184,13 +252,24 @@ internal static class WideLoadChecks
             }
             void Begin()
             {
-                phaseStart = clock.Elapsed.TotalSeconds;
+                first = Capture();
+                phaseStart = first.AtSec;
                 phaseUtc = DateTime.UtcNow;
                 lock (notices) phaseNotices = notices.Count;
                 lock (logs.Entries) phaseLogs = logs.Entries.Count;
             }
 
             var wanted = phases.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet();
+            var copyOnly = wanted.Remove("copy");
+            if (copyOnly && (cycles != 1 || !wanted.Add("dup")))
+                throw new ArgumentException("Для copy допустим один цикл без фазы dup", nameof(phases));
+            var verify = wanted.Remove("verify");
+            if (verify && !wanted.Contains("dup"))
+                throw new ArgumentException("Для verify нужна фаза dup или copy", nameof(phases));
+            if (wanted.Contains("taskcounts")) wanted.Add("tasks");
+            if (wanted.Contains("rapid")) wanted.Add("open");
+            if (wanted.Count == 0 || wanted.Except(["idle", "open", "scroll", "rapid", "calendar", "tasks", "taskcounts", "scan", "dup"]).Any())
+                throw new ArgumentException("Неизвестная фаза проверки", nameof(phases));
             try
             {
                 Begin();
@@ -202,6 +281,8 @@ internal static class WideLoadChecks
                 var repo = db.Constructor;
                 var wide = repo.GetAllCollections().First(c => c.Name == "Широкая");
                 var wideId = wide.Id!.Value;
+                if (!db.Context.DbMeta.AsNoTracking().Any(m => m.Key == "test.wide.disposable" && m.Value == "v1"))
+                    throw new InvalidOperationException("База стенда сменилась");
                 // Генератор ролей задач не размечает: без исполнителя раздел «Задачи» коллекцию не
                 // показывает. Включаем исполнителем «Пользователь», как переключателем в свойстве
                 // (один раз — флаг остается в стенде).
@@ -214,22 +295,37 @@ internal static class WideLoadChecks
                 if (wanted.Contains("idle"))
                 {
                     Begin();
-                    var scanSeen = false;
-                    var scanDone = double.NaN;
-                    var until = clock.Elapsed.TotalSeconds + idleSec;
-                    var scanUntil = clock.Elapsed.TotalSeconds + scanCapSec;
-                    while (clock.Elapsed.TotalSeconds < Math.Max(until, double.IsNaN(scanDone) ? scanUntil : until))
+                    // Первые секунды и компиляцию .NET не смешиваем с простоем.
+                    // Даже у быстрой проверки дожидаемся очереди подключения и догрузки.
+                    var quiet = double.NaN;
+                    bool StartupSettled()
                     {
-                        Pump(() => false, TimeSpan.FromMilliseconds(500));
-                        var running = (bool)(GetField(window, "_integrityRunning") ?? false);
-                        var pending = (bool)(GetField(window, "_integrityPending") ?? false);
-                        if (running) scanSeen = true;
-                        if (scanSeen && !running && !pending && double.IsNaN(scanDone)) scanDone = clock.Elapsed.TotalSeconds - phaseStart;
-                        if (!double.IsNaN(scanDone) && clock.Elapsed.TotalSeconds >= until) break;
+                        var now = clock.Elapsed.TotalSeconds;
+                        if (now - phaseStart < 3 || SmartBase.Logging.Diag.Busy || DesktopChecks.StartupWork()
+                            || GetField(window, "_integrityRunning") is not false
+                            || GetField(window, "_integrityPending") is not false
+                            || GetField(window, "_relationChangesRunning") is not false
+                            || GetField(window, "_relationRefreshAll") is not false)
+                        {
+                            quiet = double.NaN;
+                            return false;
+                        }
+                        if (double.IsNaN(quiet)) quiet = now;
+                        return now - quiet >= 5;
                     }
-                    var scan = double.IsNaN(scanDone) ? (scanSeen ? $"НЕ завершилась за {scanCapSec} с" : "не запускалась")
-                                                      : $"{scanDone:F0} с";
-                    Phase("idle", $"проверка связей при запуске: {scan}");
+                    var done = Pump(StartupSettled, TimeSpan.FromSeconds(scanCapSec), intervalMs: 250);
+                    Phase("startup", done ? "стартовые задачи завершены, включая 5 с ожидания"
+                        : $"старт не завершился за {scanCapSec} с");
+                    if (!done) throw new TimeoutException("Нельзя измерить простой до завершения запуска.");
+                    Begin();
+                    if (native)
+                    {
+                        // Во время простоя исключаем из замера периодический опрос стенда.
+                        using var end = new CancellationTokenSource(TimeSpan.FromSeconds(idleSec));
+                        Dispatcher.UIThread.MainLoop(end.Token);
+                    }
+                    else Pump(() => false, TimeSpan.FromSeconds(idleSec));
+                    Phase("idle", "после завершения стартовых задач");
                 }
 
                 // ── Полная проверка связей (как «Проверить связи» в настройках, без бережного темпа) ──
@@ -253,9 +349,15 @@ internal static class WideLoadChecks
                         }
                     }
                     var spent = clock.Elapsed.TotalSeconds - started;
+                    if (job.IsCompletedSuccessfully)
+                        foreach (var entry in job.Result.Counts.Where(kv => kv.Value > 0))
+                            Console.WriteLine($"    диагностика связей {entry.Key} {entry.Value}");
                     var outcome = job.IsCompletedSuccessfully
                         ? $"{job.Result.Status}, связей {job.Result.ScannedEdges:N0}, проблем {job.Result.ConfirmedIssues:N0}, за {spent:F0} с"
                         : $"НЕ завершилась за {scanCapSec} с, связей {Interlocked.Read(ref edges):N0}";
+                    if (!job.IsCompletedSuccessfully || job.Result.Status != RelationIntegrityStatus.Completed ||
+                        job.Result.ScannedEdges == 0 || job.Result.ConfirmedIssues > 0 ||
+                        job.Result.UnverifiedIssues > 0) faults++;
                     Phase("scan", $"проверка связей: {outcome}");
                 }
 
@@ -279,11 +381,14 @@ internal static class WideLoadChecks
                     current.SetValue(window, db.DbId);
                     module.OpenFrom(repo, wideId, wide.Name);
                     visibility.Invoke(window, [true]);
+                    var preview = module.FindControl<Control>("TablePreview");
+                    var previewMs = preview?.IsEffectivelyVisible == true ? sw.ElapsedMilliseconds : -1;
                     var gridOk = Pump(Grid, TimeSpan.FromMinutes(3));
                     var gridMs = sw.Elapsed.TotalMilliseconds;
                     var dataOk = Pump(() => Ready() && surface.VisibleCellsLoaded(), TimeSpan.FromMinutes(3));
                     var dataMs = sw.Elapsed.TotalMilliseconds;
-                    if (!dataOk) faults++;
+                    Console.WriteLine($"wide_seen section=constructor preview_ms={previewMs} grid_ms={(gridOk ? (long)gridMs : -1)} data_ms={(dataOk ? (long)dataMs : -1)}");
+                    if (!gridOk || !dataOk) faults++;
                     Pump(() => false, TimeSpan.FromSeconds(5));
                     Phase("open", $"сетка {(gridOk ? $"{gridMs:N0} мс" : "НЕ появилась")}; данные {(dataOk ? $"{dataMs:N0} мс" : "НЕ пришли")}");
                 }
@@ -318,22 +423,89 @@ internal static class WideLoadChecks
                         $"шагов {steps.Count}, без данных {failed}; среднее {times.Average():N0} мс, худший {times.Max():N0} мс; куча после сборки {GC.GetTotalMemory(true) / 1048576.0:N0} МиБ"));
                 }
 
+                if (wanted.Contains("rapid"))
+                {
+                    // Быстрые перемещения без ожидания страниц между ними. При остановке
+                    // сравниваем номера показанных записей с отдельным чтением из базы.
+                    var max = typeof(Views.ConstructorDb.DrawnGrid.GridPanel).GetProperty("MaxOffsetY", Private)!;
+                    foreach (var forward in new[] { true, false })
+                    {
+                        var extent = (double)max.GetValue(grid)!;
+                        if (extent <= 0) throw new InvalidOperationException("Нет строк для прокрутки");
+                        Begin();
+                        var (firstRead, firstRetry) = PageCounters(surface);
+                        const int steps = 24;
+                        for (var i = 0; i < steps; i++)
+                        {
+                            surface.OffsetY = extent * (forward ? 0.32 + i * 0.008 : 0.68 - i * 0.009);
+                            if (i < steps - 1) Pump(() => false, TimeSpan.FromMilliseconds(20), 10);
+                        }
+                        var watch = Stopwatch.StartNew();
+                        var shownAll = Pump(surface.VisibleCellsLoaded, TimeSpan.FromSeconds(30));
+                        var lag = watch.ElapsedMilliseconds;
+                        // Даем опоздавшему ответу время перезаписать окно или вызвать ошибку.
+                        Pump(() => false, TimeSpan.FromSeconds(1));
+                        var (reads, retries) = PageCounters(surface);
+                        var (firstRow, lastRow) = surface.VisibleRows();
+                        int messages;
+                        lock (notices) messages = notices.Count - phaseNotices;
+                        var stable = shownAll && surface.VisibleCellsLoaded() && retries == firstRetry && messages == 0;
+                        Phase(forward ? "dragdown" : "dragup",
+                            $"шагов {steps}, дальних запросов {reads - firstRead}, ожидание после остановки {lag} мс, " +
+                            $"повторов {retries - firstRetry}, сообщений {messages}, готовы все ячейки {stable}");
+                        if (!stable || firstRow < 1 || lastRow < firstRow || surface.Rows is not { } visible)
+                        {
+                            faults++;
+                            continue;
+                        }
+                        var screen = Enumerable.Range(firstRow, lastRow - firstRow + 1)
+                            .Select(i => visible[i].RecordId).ToArray();
+                        var expectedIds = repo.GetRecordsPage(wideId, firstRow, screen.Length)
+                            .Select(r => r.Id!.Value);
+                        if (!screen.SequenceEqual(expectedIds))
+                            throw new InvalidOperationException("После прокрутки отображены записи другой страницы");
+                        Console.WriteLine($"verified range={firstRow}..{lastRow} rows={screen.Length}");
+                    }
+                }
+
                 // ── Календарь и задачи: раздел показывает данные этой базы или сообщает о сбое ──
                 foreach (var section in new[] { "calendar", "tasks" }.Where(wanted.Contains))
                 {
                     Begin();
                     var sw = Stopwatch.StartNew();
                     showModule.Invoke(window, [section]);
-                    var quiet = Settle(window, 3, 300);
+                    Control? View() => GetField(window, section == "calendar" ? "_calendarView" : "_tasksView") as Control;
+                    var firstMs = -1L;
+                    var readyMs = -1L;
+                    int RealRows(bool interactive = true)
+                    {
+                        if (View() is not { } v) return 0;
+                        if (section == "calendar")
+                            return GetField(v, "_gridRecords") is IEnumerable<CalendarRecord> events
+                                ? events.Count(e => e.Id > 0 && e.DbId == db.DbId && e.CollectionId == wideId) : 0;
+                        var cards = v.FindControl<TaskListView>("TaskList")?.FindControl<ItemsControl>("CardsHost");
+                        if (interactive && cards?.IsHitTestVisible != true) return 0;
+                        if (cards?.ItemsSource is TaskVirtualList virtualList)
+                            return virtualList.RealizedTasks().Count(t => t.Id > 0 && t.DbId == db.DbId && t.CollectionId == wideId);
+                        return cards?.Items.OfType<TaskCardVm>().Count(t => !t.IsPlaceholder && t.Task.Id > 0 &&
+                            t.Task.DbId == db.DbId && t.Task.CollectionId == wideId) ?? 0;
+                    }
+                    // Названия могут прийти, пока идет подсчет. Подтверждаем и
+                    // первую порцию, и готовность списка после снятия заглушки.
+                    var quiet = Settle(3, 300, () =>
+                    {
+                        if (firstMs < 0 && RealRows(interactive: false) > 0) firstMs = sw.ElapsedMilliseconds;
+                        if (RealRows() == 0) return false;
+                        if (readyMs < 0) readyMs = sw.ElapsedMilliseconds;
+                        return true;
+                    });
+                    Console.WriteLine($"wide_seen section={section} first_ms={firstMs} ready_ms={readyMs}");
                     var ms = sw.Elapsed.TotalMilliseconds;
-                    var view = section == "calendar" ? (Control?)window.FindControl<Control>("CalendarModule") : window.FindControl<Control>("TasksModule");
-                    view ??= window.GetVisualDescendants().OfType<Control>().FirstOrDefault(c => c.GetType().Name ==
-                        (section == "calendar" ? "CalendarControllerView" : "TasksControllerView"));
+                    var view = View();
+                    if (!quiet || RealRows() == 0) faults++;
                     var mentions = view?.GetVisualDescendants().OfType<TextBlock>().Count(t => t.Text?.Contains("Широкая") == true) ?? -1;
                     var loading = view?.GetVisualDescendants().OfType<TextBlock>().Count(t => t.IsEffectivelyVisible && t.Text == "Загрузка…") ?? -1;
-                    var data = section == "calendar"
-                        ? $"событий в сетке: {(view is null ? -1 : GetField(view, "_gridRecords") is System.Collections.ICollection c ? c.Count : -1)}"
-                        : $"задач прочитано: {(view is null ? -1 : GetField(view, "_loaded") is System.Collections.ICollection t ? t.Count : -1)}";
+                    var data = $"получено из нужной коллекции: {RealRows()}";
                     var still = quiet ? "" : $"; еще идет: {Diag.ActiveOperations}";
                     Phase(section, $"затихло {(quiet ? $"за {ms:N0} мс" : "НЕ за 300 с")}; {data}; «Широкая» в разделе: {mentions}; «Загрузка…» видно: {loading}{still}");
 
@@ -354,22 +526,28 @@ internal static class WideLoadChecks
                             var cw = Stopwatch.StartNew();
                             var counted = repo.CountTaskViewsAsync(typed, [tv], 1000);
                             bool done;
-                            try { done = counted.Wait(TimeSpan.FromSeconds(120)); }
-                            catch (AggregateException e)
+                            try
+                            {
+                                done = Pump(() => counted.IsCompleted, TimeSpan.FromSeconds(120));
+                                if (done) counted.GetAwaiter().GetResult();
+                            }
+                            catch (Exception e)
                             {
                                 faults++;
                                 Phase("taskcount", $"{tv.Key}: ОШИБКА за {cw.Elapsed.TotalMilliseconds:N0} мс — {e.GetBaseException().GetType().Name}: {e.GetBaseException().Message}");
                                 continue;
                             }
                             Phase("taskcount", $"{tv.Key}: {(done ? $"{counted.Result.GetValueOrDefault(tv.Key):N0} за {cw.Elapsed.TotalMilliseconds:N0} мс" : "НЕ за 120 с")}");
-                            if (!done) break;
+                            if (!done) { faults++; break; }
                         }
                     }
                 }
 
                 // ── Дубль коллекции через боковую панель и удаление копии ──
-                if (wanted.Contains("dup"))
+                if (memoryCheck) DesktopChecks.MemoryReport("before");
+                for (var cycle = 1; cycle <= cycles && wanted.Contains("dup") && faults == 0; cycle++)
                 {
+                    Console.WriteLine($"cycle {cycle} of {cycles}");
                     showModule.Invoke(window, ["constructor"]);
                     Pump(() => false, TimeSpan.FromSeconds(2));
                     var sidebar = window.GetVisualDescendants().OfType<SmartBase.Controls.Components.SidebarTree>().First();
@@ -379,49 +557,97 @@ internal static class WideLoadChecks
                         .GetField("BackgroundNodeWork", PrivateStatic)?.GetValue(null);
                     int Active() => CountOf(activeSet);
                     int Background() => backgroundSet is null ? 0 : CountOf(backgroundSet);
-                    var srcCount = repo.CountRecords(wideId);
-                    var srcValues = Values(repo, wideId);
-                    Console.WriteLine($"    источник: записей {srcCount:N0}, значений {srcValues:N0}");
+                    var existing = repo.GetAllCollections().Select(c => c.Id!.Value).ToHashSet();
+                    Begin();
+                    var (srcCount, srcValues) = CheckVolume(repo.DbPath, wideId, dupCapSec);
+                    Phase("source", $"источник: записей {srcCount:N0}, значений {srcValues:N0}");
+                    // Стенд должен работать и с библиотекой 3.0.3 для парного замера.
+                    bool Running() => BackgroundJobs.All.Any(j => !j.Failed &&
+                        (j.Id.StartsWith("sidebar:", StringComparison.Ordinal) ||
+                        j.Id.StartsWith("heavy:", StringComparison.Ordinal) &&
+                        j.GetType().GetProperty("Waiting")?.GetValue(j) is not true &&
+                        j.GetType().GetProperty("Finished")?.GetValue(j) is not true));
                     Begin();
                     var sw = Stopwatch.StartNew();
                     Call(sidebar, "DuplicateSelectionOrNode", Node(sidebar, db.DbId, wideId));
-                    Pump(() => Active() > 0, TimeSpan.FromSeconds(30));
-                    Pump(() => Active() == 0, TimeSpan.FromSeconds(dupCapSec));
-                    var finished = Active() == 0;
+                    // Локальная SQLite в 3.0.3 показывала модальное окно. У архивной DLL
+                    // нет Waiting. Для нее записываем эту разницу, сохраняя длительность
+                    // и все циклы измерения. Текущая сборка обязана показать именно меню.
+                    bool OldDialog() => typeof(BackgroundJob).GetProperty("Waiting") is null &&
+                        window.OwnedWindows.OfType<SmartBase.Controls.Dialogs.ProgressDialog>().Any(w => w.IsVisible);
+                    var seen = Pump(() => Active() > 0 && (Running() || OldDialog()), TimeSpan.FromSeconds(30));
+                    if (seen && OldDialog()) Console.WriteLine("3.0.3 · модальное окно без фонового меню");
+                    var finished = Pump(() => Active() == 0 && !Running(), TimeSpan.FromSeconds(dupCapSec));
+                    if (!seen) { faults++; Console.WriteLine("Дубль не показан в меню во время работы"); }
                     var ms = sw.Elapsed.TotalMilliseconds;
+                    Phase("dup", $"{(finished ? "операция завершена" : $"НЕ кончилось за {dupCapSec} с")} за {ms:N0} мс");
+                    Begin();
                     // Что видно в меню фоновых работ над профилем в этот момент (ход дубля и сбой).
                     var jobs = SmartBase.Core.BackgroundJobs.All;
                     Console.WriteLine("    меню фоновых работ: " + (jobs.Count == 0 ? "пусто" : string.Join("; ",
                         jobs.Select(j => $"{j.Title} — {j.Done}/{j.Total}, {j.Detail}{(j.Failed ? " (сбой)" : "")}"))));
                     Pump(() => false, TimeSpan.FromSeconds(3));
-                    var copy = repo.GetAllCollections().FirstOrDefault(c => c.Name == "Широкая (копия)");
-                    var copyCount = copy is null ? 0 : repo.CountRecords(copy.Id!.Value);
-                    var copyValues = copy is null ? 0 : Values(repo, copy.Id!.Value);
+                    var copies = repo.GetAllCollections().Where(c => !existing.Contains(c.Id!.Value)).ToArray();
+                    var copy = copies.Length == 1 ? copies[0] : null;
+                    var (copyCount, copyValues) = copy is null ? (0, 0L) : CheckVolume(repo.DbPath, copy.Id!.Value, dupCapSec);
                     var ok = finished && copy is not null && copyCount == srcCount && copyValues == srcValues;
                     if (!ok) faults++;
-                    Phase("dup", $"{(ok ? "готово" : finished ? "НЕ ВЫШЛО" : $"НЕ кончилось за {dupCapSec} с")} за {ms:N0} мс; копия: записей {copyCount:N0}, значений {copyValues:N0}");
+                    ReportBatches("dup");
+                    Phase("verifydup", $"{(ok ? "проверено" : "НЕ ВЫШЛО")}, копия: записей {copyCount:N0}, значений {copyValues:N0}");
 
-                    // Остатки неудачного дубля и сама копия — удалением через панель; ждем конца фона.
-                    var leftovers = repo.GetAllCollections().Where(c => c.Name.StartsWith("Широкая (копия)", StringComparison.Ordinal)).ToList();
-                    foreach (var left in leftovers)
+                    if (ok && verify)
                     {
-                        Call(sidebar, "Refresh");
+                        Begin();
+                        var check = Task.Run(() => WideCopyCheck.Compare(repo.DbPath, wideId, copy!.Id!.Value, dupCapSec));
+                        if (!Pump(() => check.IsCompleted, TimeSpan.FromSeconds(dupCapSec), intervalMs: 40))
+                            throw new TimeoutException("Стенд не успел сверить содержимое копии");
+                        Phase("verifydata", check.GetAwaiter().GetResult());
+                    }
+
+                    // Удаляется только сверенная копия с новым номером. Старые одноименные
+                    // коллекции и все остатки неоднозначной операции оставляем для диагностики.
+                    if (ok && !copyOnly)
+                    {
+                        var copyId = copy!.Id!.Value;
+                        sidebar.Refresh();
                         Pump(() => false, TimeSpan.FromSeconds(2));
+                        sidebar.SelectCollection(db.DbId, copyId);
                         Begin();
                         var dw = Stopwatch.StartNew();
-                        Call(sidebar, "DeleteSelectionOrNode", Node(sidebar, db.DbId, left.Id!.Value));
-                        Pump(() => repo.GetAllCollections().All(c => c.Id != left.Id), TimeSpan.FromSeconds(120));
+                        deletingOwnCopy = true;
+                        var delete = (Task)Call(sidebar, "DeleteSelectionOrNode", Node(sidebar, db.DbId, copyId))!;
+                        var hidden = Pump(() => delete.IsCompleted, TimeSpan.FromSeconds(120));
+                        deletingOwnCopy = false;
                         var hiddenMs = dw.Elapsed.TotalMilliseconds;
-                        Pump(() => Active() == 0 && Background() == 0, TimeSpan.FromSeconds(dupCapSec));
-                        var rest = repo.CountRecords(left.Id!.Value);
-                        if (rest > 0) faults++;
-                        Phase("delete", $"пропала из списка за {hiddenMs:N0} мс; удалено целиком за {dw.Elapsed.TotalMilliseconds:N0} мс; осталось записей {rest:N0}");
+                        if (hidden) delete.GetAwaiter().GetResult();
+                        var done = Pump(() => Active() == 0 && Background() == 0 && !Running(), TimeSpan.FromSeconds(dupCapSec));
+                        var rest = repo.CountRecords(copyId);
+                        if (!hidden || !done || rest > 0 || !existing.SetEquals(repo.GetAllCollections().Select(c => c.Id!.Value))
+                            || repo.CountRecords(wideId) != srcCount) faults++;
+                        ReportBatches("delete");
+                        Phase("delete", $"команда за {hiddenMs:N0} мс; удалено целиком за {dw.Elapsed.TotalMilliseconds:N0} мс; осталось записей {rest:N0}");
                     }
+                    if (memoryCheck)
+                    {
+                        Pump(() => false, TimeSpan.FromSeconds(4));
+                        DesktopChecks.MemoryReport($"rest_{cycle}");
+                    }
+                }
+                if (memoryCheck)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    Pump(() => false, TimeSpan.FromSeconds(1));
+                    DesktopChecks.MemoryReport("after_gc", trim: true);
+                    Pump(() => false, TimeSpan.FromSeconds(2));
+                    DesktopChecks.MemoryReport("after_trim");
                 }
             }
             finally
             {
-                Volatile.Write(ref sampling, false);
+                stop.Set();
+                sampler.Join();
                 window.Close();
                 Pump(() => false, TimeSpan.FromSeconds(1));
             }
@@ -437,19 +663,29 @@ internal static class WideLoadChecks
     }
 
     // Значений свойств у записей коллекции — сверка копии с источником.
-    private static long Values(SmartBase.Database.Repositories.ConstructorRepository repo, int collectionId)
+    // Проверка на десятках миллионов значений может длиться дольше порога
+    // сторожа интерфейса. Не блокируем диспетчер стенда и не приписываем
+    // время контрольного чтения самой команде дублирования.
+    private static (int Rows, long Values) CheckVolume(string path, int collectionId, int timeout)
     {
-        using var ctx = new AppDbContext(repo.DbPath);
-        var conn = ctx.Database.GetDbConnection();
-        conn.Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandTimeout = 0;
-        cmd.CommandText = "SELECT COUNT(*) FROM db_field_values v JOIN db_records r ON r.Id = v.RecordId WHERE r.CollectionId = " +
-                          collectionId.ToString(CultureInfo.InvariantCulture);
-        return Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        var check = Task.Run(() =>
+        {
+            using var ctx = new AppDbContext(path);
+            ctx.Database.SetCommandTimeout(timeout);
+            var rows = ctx.DbRecords.Count(r => r.CollectionId == collectionId);
+            ctx.Database.OpenConnection();
+            using var cmd = ctx.Database.GetDbConnection().CreateCommand();
+            cmd.CommandTimeout = timeout;
+            cmd.CommandText = "SELECT COUNT(*) FROM db_field_values v JOIN db_records r ON r.Id = v.RecordId WHERE r.CollectionId = " +
+                              collectionId.ToString(CultureInfo.InvariantCulture);
+            return (rows, Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture));
+        });
+        if (!Pump(() => check.IsCompleted, TimeSpan.FromSeconds(timeout), intervalMs: 40))
+            throw new TimeoutException("Стенд не успел проверить число записей и значений коллекции");
+        return check.GetAwaiter().GetResult();
     }
 
-    private static SmartBase.Controls.Components.SidebarNode Node(object sidebar, int dbId, int id)
+    internal static SmartBase.Controls.Components.SidebarNode Node(object sidebar, int dbId, int id)
     {
         IEnumerable<SmartBase.Controls.Components.SidebarNode> Walk(IEnumerable<SmartBase.Controls.Components.SidebarNode> ns) =>
             ns.SelectMany(n => new[] { n }.Concat(Walk(n.Children)));
@@ -458,14 +694,14 @@ internal static class WideLoadChecks
     }
 
     // Ждать затишья: нет идущих замеров Diag quietSec подряд, не дольше capSec.
-    private static bool Settle(Window window, double quietSec, double capSec)
+    private static bool Settle(double quietSec, double capSec, Func<bool> ready)
     {
         var sw = Stopwatch.StartNew();
         var quietSince = TimeSpan.Zero;
         while (sw.Elapsed.TotalSeconds < capSec)
         {
             Pump(() => false, TimeSpan.FromMilliseconds(100));
-            if (Diag.ActiveOperations.Length > 0) quietSince = sw.Elapsed;
+            if (!ready() || Diag.ActiveOperations.Length > 0) quietSince = sw.Elapsed;
             else if ((sw.Elapsed - quietSince).TotalSeconds >= quietSec) return true;
         }
         return false;
@@ -485,9 +721,36 @@ internal static class WideLoadChecks
         _shown?.UpdateLayout();
     }
 
-    private static bool Pump(Func<bool> done, TimeSpan cap)
+    // Проверки прежних сборок без новых счетчиков запускают только обычную прокрутку.
+    private static (int Reads, int Retries) PageCounters(SmartBase.Controls.DrawnGrid.GridSurface surface)
+    {
+        if (surface.Rows is not SmartBase.ViewModels.ConstructorDb.VirtualRowList rows)
+            throw new InvalidOperationException("Проверка требует виртуального списка строк");
+        return (rows.DeepPageReads, rows.PageRetries);
+    }
+
+    private static bool Pump(Func<bool> done, TimeSpan cap, int intervalMs = 16)
     {
         var sw = Stopwatch.StartNew();
+        if (_native)
+        {
+            // Настоящий диспетчер окон. Принудительный кадр нужен только в Headless.
+            using var exit = new CancellationTokenSource();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(intervalMs) };
+            bool success = false;
+            Exception? failure = null;
+            timer.Tick += (_, _) =>
+            {
+                try { success = done(); }
+                catch (Exception ex) { failure = ex; }
+                if (success || failure is not null || sw.Elapsed >= cap) exit.Cancel();
+            };
+            timer.Start();
+            try { Dispatcher.UIThread.MainLoop(exit.Token); }
+            finally { timer.Stop(); }
+            if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            return success;
+        }
         while (sw.Elapsed < cap)
         {
             Step();
@@ -498,11 +761,12 @@ internal static class WideLoadChecks
         return done();
     }
 
-    private static (double Read, double Rchar, double Write) Io()
+    internal static (double Read, double Rchar, double Write)? ReadProcessIo()
     {
+        if (!OperatingSystem.IsLinux()) return null;
         try
         {
-            double read = 0, rchar = 0, write = 0;
+            double? read = null, rchar = null, write = null;
             foreach (var line in File.ReadLines("/proc/self/io"))
             {
                 var parts = line.Split(':', 2);
@@ -514,23 +778,25 @@ internal static class WideLoadChecks
                     case "write_bytes": write = v / 1048576.0; break;
                 }
             }
-            return (read, rchar, write);
+            return read.HasValue && rchar.HasValue && write.HasValue
+                ? (read.Value, rchar.Value, write.Value) : null;
         }
-        catch (IOException) { return (0, 0, 0); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     // Собственная память процесса без страниц файла базы, отображенных в память (mmap SQLite):
     // ближе всего к столбцу «Память» диспетчера задач Windows (частный рабочий набор).
-    private static double AnonMib()
+    private static double? AnonMib()
     {
+        if (!OperatingSystem.IsLinux()) return null;
         try
         {
             foreach (var line in File.ReadLines("/proc/self/status"))
                 if (line.StartsWith("RssAnon:", StringComparison.Ordinal)
                     && long.TryParse(line[8..].Trim().Split(' ')[0], out var kib)) return kib / 1024.0;
         }
-        catch (IOException) { }
-        return 0;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return null;
     }
 
     private static int CountOf(object collection) => (int)collection.GetType().GetProperty("Count")!.GetValue(collection)!;

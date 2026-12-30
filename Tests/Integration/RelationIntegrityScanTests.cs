@@ -18,6 +18,76 @@ public sealed class RelationIntegrityScanTests
     [SkippableTheory]
     [InlineData("sqlite")]
     [InlineData("postgres")]
+    public void Full_report_tracks_the_end_of_a_long_title_and_the_following_source(string provider)
+    {
+        using var f = new RelationIntegrityFixture(provider);
+        var repo = f.Source.Constructor;
+        var next = SampleData.AddRecord(repo, f.SourceCollection, "Вторая запись").Id!.Value;
+        f.InsertEdge(f.Relation, f.SourceRecord, 0, f.LocalRecords[0]);
+        f.InsertEdge(f.Relation, next, 0, f.LocalRecords[1]);
+
+        string Read()
+        {
+            var report = f.Scan();
+            Assert.Equal(RelationIntegrityStatus.Completed, report.Status);
+            Assert.Equal(2, report.ScannedEdges);
+            Assert.Equal(0, report.ConfirmedIssues);
+            Assert.NotEmpty(report.Fingerprint);
+            return report.Fingerprint;
+        }
+
+        // Длинный JSON, за которым сразу идут короткие значения другого источника.
+        var title = new string('Я', 70_000) + " \t\U0001F30F\n\"Связь\"";
+        repo.SetRecordTitle(f.SourceRecord, title);
+        var original = Read();
+        repo.SetRecordTitle(f.SourceRecord, title + "!");
+        Assert.NotEqual(original, Read());
+        repo.SetRecordTitle(f.SourceRecord, title);
+        repo.SetRecordTitle(next, "Новая запись");
+        Assert.NotEqual(original, Read());
+        repo.SetRecordTitle(next, "Вторая запись");
+        Assert.Equal(original, Read());
+    }
+
+    [SkippableFact]
+    public void Pg_integrity_scan_keeps_the_field_parameter_at_a_page_boundary()
+    {
+        using var enable = new DatePeriodScalingTests.Commands(null);
+        using var f = new RelationIntegrityFixture("postgres");
+        var next = f.RelationField(f.SourceCollection, f.LocalCollection, "Вторая связь");
+        // Первое поле занимает ровно страницу. Координаты связи в следующем поле,
+        // кроме номера поля и самого ребра, совпадают с последней на странице.
+        var ids = SampleData.AddRecords(f.Source.Constructor, f.LocalCollection, 50);
+        foreach (var target in ids)
+            f.InsertEdge(f.Relation, f.SourceRecord, 0, target.Id!.Value, position: 7);
+        f.InsertEdge(next, f.SourceRecord, 0, f.LocalRecords[0], position: 7);
+
+        foreach (int? field in new int?[] { null, f.Relation })
+        {
+            using var commands = new DatePeriodScalingTests.Commands(f.Source.Path);
+            var report = f.Scan(new(PageSize: 50, FieldId: field));
+            Assert.Equal(RelationIntegrityStatus.Completed, report.Status);
+            Assert.Equal(field is null ? 51 : 50, report.ScannedEdges);
+            Assert.Equal(0, report.ConfirmedIssues);
+
+            // На малых таблицах полный проход дешев. Проверяем настоящие команды
+            // программы, без требований к времени или плану тестового сервера.
+            var pages = commands.Snapshot.Select(q => q.ToLowerInvariant())
+                .Where(q => q.Contains("from db_record_links where (")).ToList();
+            Assert.Equal(2, pages.Count);
+            foreach (var sql in pages)
+            {
+                if (field is null)
+                    Assert.Matches(@"\(fieldid, fromrecordid, position, id\)\s*>\s*\(\s*\(\s*select\s+@", sql);
+                else
+                    Assert.Contains("where (fromrecordid, position, id) >", sql);
+            }
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
     public void Scan_distinguishes_confirmed_damage_from_valid_mixed_edges_without_writing(string provider)
     {
         using var f = new RelationIntegrityFixture(provider);

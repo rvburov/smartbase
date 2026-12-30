@@ -68,18 +68,29 @@ public sealed partial class ConstructorRepository
     public sealed record PageData(RecordPage Page,
                                   Dictionary<int, Dictionary<int, string>> Values,
                                   Dictionary<int, Dictionary<string, RowStyle>> CellStyles,
-                                  PageLinks Links);
+                                  PageLinks Links,
+                                  Dictionary<int, RowStyle> RowStyles);
 
     /// <summary>Дочитанные значения колонок и связи по дочитанным полям-связям.</summary>
     public sealed record TopUpData(Dictionary<int, Dictionary<int, string>> Values, PageLinks Links);
 
     // Связи записей по каждому полю-связи — на этом (изолированном) репозитории.
-    private PageLinks ReadPageLinks(IReadOnlyList<int> recordIds, IReadOnlyList<int>? relationFieldIds)
+    // Токен живет только на отдельном читателе страницы. Команду отменяем
+    // до возврата подключения в пул. Совместный контекст окна, запись и экспорт
+    // не получают этот токен даже при закрытии таблицы посреди запроса.
+    private CancellationToken PageReadToken { get; init; }
+
+    private CancellationTokenRegistration CancelPageCommand(DbCommand cmd) =>
+        !PageReadToken.CanBeCanceled ? default : db.IsPostgres
+            ? PageReadToken.Register(cmd.Cancel) : Interrupt(cmd.Connection!, PageReadToken);
+
+    internal PageLinks ReadPageLinks(IReadOnlyList<int> recordIds, IReadOnlyList<int>? relationFieldIds)
     {
         var links = new PageLinks();
         if (relationFieldIds is null || recordIds.Count == 0) return links;
         foreach (var fid in relationFieldIds)
         {
+            PageReadToken.ThrowIfCancellationRequested();
             var targets = GetRelationLinksBatch(fid, recordIds);
             links.Targets[fid] = targets;
             links[fid] = targets.ToDictionary(kv => kv.Key,
@@ -89,8 +100,8 @@ public sealed partial class ConstructorRepository
         return links;
     }
 
-    /// <summary>Окно колонок шире этого читается как «все поля»: матрица точечных проб
-    /// (строки × поля) по первичному ключу дороже одного диапазона на запись.</summary>
+    /// <summary>Предел точечных проб по парам строка и поле. Выше читаем диапазон
+    /// значений SQLite или передаем в PostgreSQL список полей одним параметром.</summary>
     public const int FieldWindowLimit = 400;
 
     // ── Страница: записи + значения окна + оформление ─────────────────────────
@@ -113,7 +124,12 @@ public sealed partial class ConstructorRepository
     /// поля-связи окна, чьи ребра читаются здесь же для табличного кеша связей.
     /// </summary>
     public Task<PageData> LoadPageAsync(int collectionId, Func<ConstructorRepository, RecordPage> records,
-                                        IReadOnlyList<int>? fieldIds, IReadOnlyList<int>? relationFieldIds = null)
+                                        IReadOnlyList<int>? fieldIds, IReadOnlyList<int>? relationFieldIds = null,
+                                        bool hasDerived = true) =>
+        LoadVisiblePageAsync(collectionId, records, fieldIds, relationFieldIds, hasDerived, default);
+
+    internal Task<PageData> LoadVisiblePageAsync(int collectionId, Func<ConstructorRepository, RecordPage> records,
+        IReadOnlyList<int>? fieldIds, IReadOnlyList<int>? relationFieldIds, bool hasDerived, CancellationToken ct)
     {
         var crossPaths = SnapshotGridPaths();
         return Task.Run(() =>
@@ -121,62 +137,141 @@ public sealed partial class ConstructorRepository
             var t0 = GridTimings.Start();
             using var ctx = new AppDbContext(db.DbPath);
             PrepareGridRead(ctx);
-            var repo = new ConstructorRepository(ctx) { Permissions = Permissions };
+            var repo = new ConstructorRepository(ctx) { Permissions = Permissions, PageReadToken = ct };
             using var foreignScope = (ForeignResolver(crossPaths)?.Target as ForeignPropertyReader)?.OpenScope();
             GridTimings.Stop(t0, "страница (фон): подключение");
 
             var t1 = GridTimings.Start();
+            ct.ThrowIfCancellationRequested();
             var page   = records(repo);
+            ct.ThrowIfCancellationRequested();
             GridTimings.Stop(t1, "страница (фон): записи");
             var ids    = page.Records.Select(r => r.Id!.Value).ToList();
             var t2 = GridTimings.Start();
-            var values = repo.GetFieldValuesBatch(ids, fieldIds);
+            var values = repo.ReadPageValues(ids, fieldIds, hasDerived);
+            ct.ThrowIfCancellationRequested();
             GridTimings.Stop(t2, "страница (фон): значения");
             var t3 = GridTimings.Start();
-            var cells  = repo.GetCellStylesBatch(collectionId, ids);
+            var (cells, styles) = repo.ReadPageStyles(collectionId, ids);
             GridTimings.Stop(t3, "страница (фон): оформление ячеек");
             var t4 = GridTimings.Start();
             var links  = repo.ReadPageLinks(ids, relationFieldIds);
             GridTimings.Stop(t4, "страница (фон): связи");
-            return new PageData(page, values, cells, links);
-        });
+            return new PageData(page, values, cells, links, styles);
+        }, ct);
     }
 
     /// <summary>Дочитать значения колонок, которых не было в окне при загрузке страницы (прокрутка
     /// вбок): recordId → (fieldId → значение); записи без значения в словарь не попадают. Плюс связи
     /// по дочитанным полям-связям.</summary>
     public Task<TopUpData> LoadValuesAsync(IReadOnlyList<int> recordIds, IReadOnlyList<int> fieldIds,
-                                           IReadOnlyList<int>? relationFieldIds = null)
+                                           IReadOnlyList<int>? relationFieldIds = null, bool hasDerived = true) =>
+        LoadVisibleValuesAsync(recordIds, fieldIds, relationFieldIds, hasDerived, default);
+
+    internal Task<TopUpData> LoadVisibleValuesAsync(IReadOnlyList<int> recordIds, IReadOnlyList<int> fieldIds,
+        IReadOnlyList<int>? relationFieldIds, bool hasDerived, CancellationToken ct)
     {
         var paths = SnapshotGridPaths();
         return Task.Run(() =>
         {
             using var ctx = new AppDbContext(db.DbPath);
             PrepareGridRead(ctx);
-            var repo = new ConstructorRepository(ctx) { Permissions = Permissions };
+            var repo = new ConstructorRepository(ctx) { Permissions = Permissions, PageReadToken = ct };
             using var foreignScope = (ForeignResolver(paths)?.Target as ForeignPropertyReader)?.OpenScope();
-            return new TopUpData(repo.GetFieldValuesBatch(recordIds, fieldIds), repo.ReadPageLinks(recordIds, relationFieldIds));
-        });
+            ct.ThrowIfCancellationRequested();
+            return new TopUpData(repo.ReadPageValues(recordIds, fieldIds, hasDerived), repo.ReadPageLinks(recordIds, relationFieldIds));
+        }, ct);
     }
 
-    /// <summary>Значения записей только по полям <paramref name="fieldIds"/>; null или шире
-    /// <see cref="FieldWindowLimit"/> — все поля. Сырой SQL: диапазон по первичному ключу
+    // У строки и ячейки общий префикс первичного ключа. Читаем их одним
+    // запросом за страницу. NULL вместо ключа ячейки означает стиль строки.
+    // В том числе нужны метки снятого цвета и сброшенного выравнивания.
+    internal (Dictionary<int, Dictionary<string, RowStyle>> Cells, Dictionary<int, RowStyle> Rows)
+        ReadPageStyles(int collectionId, IReadOnlyList<int> ids)
+    {
+        var cells = new Dictionary<int, Dictionary<string, RowStyle>>();
+        var rows = new Dictionary<int, RowStyle>();
+        if (ids.Count == 0) return (cells, rows);
+
+        var conn = db.Database.GetDbConnection();
+        var opened = conn.State != System.Data.ConnectionState.Open;
+        if (opened) conn.Open();
+        try
+        {
+            const int chunk = 200;
+            for (var start = 0; start < ids.Count; start += chunk)
+            {
+                var count = Math.Min(chunk, ids.Count - start);
+                using var cmd = conn.CreateCommand();
+                var filter = db.IsPostgres ? "RecordId = ANY(@ids)"
+                    : $"RecordId IN ({string.Join(",", Enumerable.Range(0, count).Select(i => $"@i{i}"))})";
+                cmd.CommandText = $"""
+                    SELECT RecordId, Key, Bg, Fg, HAlign, VAlign, NULL, NULL, NULL, NULL
+                    FROM cell_style WHERE CollectionId = @collection AND {filter}
+                    UNION ALL
+                    SELECT RecordId, NULL, Bg, Fg, HAlign, VAlign, BgAt, FgAt, HAlignAt, VAlignAt
+                    FROM record_display WHERE CollectionId = @collection AND {filter}
+                      AND (Bg IS NOT NULL OR Fg IS NOT NULL OR HAlign IS NOT NULL OR VAlign IS NOT NULL
+                        OR BgAt IS NOT NULL OR FgAt IS NOT NULL OR HAlignAt IS NOT NULL OR VAlignAt IS NOT NULL)
+                    """;
+                AddParam(cmd, "@collection").Value = collectionId;
+                if (db.IsPostgres) AddParam(cmd, "@ids").Value = ids.Skip(start).Take(count).ToArray();
+                else for (var i = 0; i < count; i++) AddParam(cmd, $"@i{i}").Value = ids[start + i];
+
+                using var cancel = CancelPageCommand(cmd);
+                PageReadToken.ThrowIfCancellationRequested();
+                using var reader = cmd.ExecuteReader();
+                string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+                long Stamp(int i) => reader.IsDBNull(i) ? 0 : reader.GetInt64(i);
+                while (reader.Read())
+                {
+                    var id = reader.GetInt32(0);
+                    if (reader.IsDBNull(1))
+                    {
+                        rows[id] = RowStyle.Clean(Text(2), Text(3), Text(4), Text(5),
+                            new StyleStamps(Stamp(6), Stamp(7), Stamp(8), Stamp(9)));
+                    }
+                    else
+                    {
+                        if (!cells.TryGetValue(id, out var row)) cells[id] = row = [];
+                        row[reader.GetString(1)] = RowStyle.Clean(Text(2), Text(3), Text(4), Text(5));
+                    }
+                }
+            }
+        }
+        finally { if (opened) conn.Close(); }
+        return (cells, rows);
+    }
+
+    /// <summary>Значения записей только по полям <paramref name="fieldIds"/>. Все поля
+    /// нужны при null. Сырой SQL: диапазон по первичному ключу
     /// (RecordId, FieldId) на запись, а при окне — точечные пробы; порциями по 200 записей. Это
     /// горячий путь каждой страницы, EF-вариант <see cref="GetFieldValuesBatch(IReadOnlyList{int})"/>
     /// с группировкой анонимных объектов здесь вдвое дороже.</summary>
     public Dictionary<int, Dictionary<int, string>> GetFieldValuesBatch(IReadOnlyList<int> recordIds,
-                                                                        IReadOnlyList<int>? fieldIds)
+                                                                        IReadOnlyList<int>? fieldIds) =>
+        ReadPageValues(recordIds, fieldIds, hasDerived: true);
+
+    private Dictionary<int, Dictionary<int, string>> ReadPageValues(IReadOnlyList<int> recordIds,
+                                                                    IReadOnlyList<int>? fieldIds, bool hasDerived)
     {
         var result = new Dictionary<int, Dictionary<int, string>>();
         if (recordIds.Count == 0 || fieldIds is { Count: 0 }) return result;
-        var allFields = fieldIds is null || fieldIds.Count > FieldWindowLimit;
+        // Даже при очень широком окне не материализуем строки вне него.
+        // Особенно важно при дочитке, когда там может быть уже измененное
+        // значение, и при расчетах, способных обратиться к другой базе.
+        var wide = fieldIds is { Count: > FieldWindowLimit };
+        var keep = wide && !db.IsPostgres ? fieldIds!.ToHashSet() : null;
+        var array = wide && db.IsPostgres ? fieldIds!.ToArray() : null;
 
         var conn   = db.Database.GetDbConnection();
         var opened = conn.State != System.Data.ConnectionState.Open;
         if (opened) conn.Open();
         try
         {
-            var fieldFilter = allFields ? "" : $" AND FieldId IN ({string.Join(",", fieldIds!.Select((_, i) => $"@f{i}"))})";
+            var fieldFilter = array is not null ? " AND FieldId = ANY(@fields)"
+                : fieldIds is null || wide ? ""
+                : $" AND FieldId IN ({string.Join(",", fieldIds.Select((_, i) => $"@f{i}"))})";
             const int Chunk = 200;
             for (var start = 0; start < recordIds.Count; start += Chunk)
             {
@@ -185,21 +280,29 @@ public sealed partial class ConstructorRepository
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = $"SELECT RecordId, FieldId, Value FROM db_field_values WHERE RecordId IN ({names}){fieldFilter}";
                 for (var i = 0; i < take; i++) AddParam(cmd, $"@i{i}").Value = recordIds[start + i];
-                if (!allFields)
-                    for (var i = 0; i < fieldIds!.Count; i++) AddParam(cmd, $"@f{i}").Value = fieldIds[i];
+                if (array is not null) AddParam(cmd, "@fields").Value = array;
+                else if (!wide && fieldIds is not null)
+                    for (var i = 0; i < fieldIds.Count; i++) AddParam(cmd, $"@f{i}").Value = fieldIds[i];
 
+                using var cancel = CancelPageCommand(cmd);
+                PageReadToken.ThrowIfCancellationRequested();
                 using var rdr = cmd.ExecuteReader();
                 while (rdr.Read())
                 {
                     var rid = rdr.GetInt32(0);
+                    var field = rdr.GetInt32(1);
+                    if (keep is not null && !keep.Contains(field)) continue;
                     if (!result.TryGetValue(rid, out var byField)) result[rid] = byField = [];
-                    byField[rdr.GetInt32(1)] = rdr.IsDBNull(2) ? "" : rdr.GetString(2);
+                    byField[field] = rdr.IsDBNull(2) ? "" : rdr.GetString(2);
                 }
             }
         }
         finally { if (opened) conn.Close(); }
-        FillRelationComputedValues(recordIds, result, allFields ? null : fieldIds);
-        FillDatePeriodValues(recordIds, result, fieldIds, allValuesLoaded: allFields);
+        if (hasDerived)
+        {
+            FillRelationComputedValues(recordIds, result, fieldIds);
+            FillDatePeriodValues(recordIds, result, fieldIds, allValuesLoaded: fieldIds is null);
+        }
         return result;
     }
 
@@ -346,7 +449,8 @@ public sealed partial class ConstructorRepository
     // в текущем срезе (положение строки — сумма высот строк выше). Ранг — счет записей, идущих в
     // порядке среза раньше данной: по индексу (CollectionId, Position) для порядка таблицы, по
     // индексу (FieldId, Value) для головы сортировки; хвост без значения — как порядок таблицы.
-    // Один запрос на запись; записей с ручной высотой единицы.
+    // По нескольким строкам дешевле точечные запросы, массовая настройка высот
+    // требует одного прохода по порядку строк.
 
     /// <summary>Индекс записи в порядке таблицы (Position, Id) среди показанных; null — записи
     /// в коллекции нет или она скрыта.</summary>
@@ -395,6 +499,8 @@ public sealed partial class ConstructorRepository
             using var ctx = new AppDbContext(db.DbPath);
             PrepareGridRead(ctx);
             var repo   = new ConstructorRepository(ctx);
+            if (recordIds.Count > 12)
+                return repo.RankMany(collectionId, recordIds, excludeHidden, sortFieldId, sortAsc, ct);
             var result = new Dictionary<int, int>();
             var head   = sortFieldId is int f ? repo.CountNonEmptyValues(collectionId, f, excludeHidden) : 0;
             foreach (var rid in recordIds)
@@ -407,6 +513,58 @@ public sealed partial class ConstructorRepository
             }
             return result;
         }, ct);
+
+    // Фильтр номеров идет ПОСЛЕ оконной функции. Иначе ранги считались бы среди
+    // одних строк с заданной высотой. Строки без значения идут после сортированных
+    // и всегда в обычном порядке таблицы, в том числе при обратной сортировке.
+    private Dictionary<int, int> RankMany(int collectionId, IReadOnlyList<int> recordIds, bool excludeHidden,
+        int? sortFieldId, bool asc, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var join = "";
+        var order = "r.Position, r.Id";
+        if (sortFieldId is int fid)
+        {
+            var dir = asc ? "ASC" : "DESC";
+            var values = IsFileField(fid) ? FileSortedValuesSql :
+                "SELECT RecordId, Value FROM db_field_values WHERE FieldId=@f";
+            join = $"LEFT JOIN ({values}) v ON v.RecordId=r.Id AND v.Value <> ''";
+            order = $"CASE WHEN v.RecordId IS NULL THEN 1 ELSE 0 END, v.Value {dir}, v.RecordId {dir}, {order}";
+        }
+        var filter = db.IsPostgres ? "Id = ANY(@ids)" : "Id IN (SELECT value FROM json_each(@ids))";
+        db.Database.OpenConnection();
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                SELECT Id, rn FROM (
+                    SELECT r.Id, ROW_NUMBER() OVER (ORDER BY {order}) AS rn
+                    FROM db_records r {join}
+                    WHERE r.CollectionId=@c{HiddenFilter(excludeHidden)}
+                ) ranked WHERE {filter}
+                """;
+            AddParam(cmd, "@c").Value = collectionId;
+            if (sortFieldId is { } field) AddParam(cmd, "@f").Value = field;
+            AddParam(cmd, "@ids").Value = db.IsPostgres ? recordIds.ToArray()
+                : System.Text.Json.JsonSerializer.Serialize(recordIds);
+            using var stop = db.IsPostgres ? ct.Register(cmd.Cancel) : Interrupt(conn, ct);
+            ct.ThrowIfCancellationRequested();
+            using var reader = cmd.ExecuteReader();
+            var result = new Dictionary<int, int>(recordIds.Count);
+            while (reader.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                result[reader.GetInt32(0)] = checked((int)(reader.GetInt64(1) - 1));
+            }
+            return result;
+        }
+        catch (System.Data.Common.DbException) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
+        finally { db.Database.CloseConnection(); }
+    }
 
     private bool RecordShown(int collectionId, int recordId, bool excludeHidden) =>
         ScalarSql($"SELECT COUNT(*) FROM db_records r WHERE r.Id = @id AND r.CollectionId = @c{HiddenFilter(excludeHidden)}",
@@ -484,6 +642,8 @@ public sealed partial class ConstructorRepository
             using var cmd = conn.CreateCommand();
             cmd.CommandText = sql;
             foreach (var (name, value) in args) AddParam(cmd, name).Value = value;
+            using var cancel = CancelPageCommand(cmd);
+            PageReadToken.ThrowIfCancellationRequested();
             using var rdr = cmd.ExecuteReader();
             while (rdr.Read())
             {

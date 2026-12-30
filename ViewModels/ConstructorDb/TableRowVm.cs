@@ -37,6 +37,8 @@ public class TableRowVm : INotifyPropertyChanged
     private string _updatedBy;
 
     public int  RecordId    { get; private set; }
+    // У чтения в фоне могла остаться версия строки до локальной правки.
+    internal long Revision { get; private set; }
     public int  RowNumber   { get; private set; }
     public bool IsAddRow    { get; }
 
@@ -184,6 +186,7 @@ public class TableRowVm : INotifyPropertyChanged
                      string createdAt = "", string updatedAt = "",
                      string createdBy = "", string updatedBy = "")
     {
+        Revision++;
         _repository  = repository;
         RecordId     = recordId;
         _values      = values;
@@ -214,7 +217,9 @@ public class TableRowVm : INotifyPropertyChanged
     public void MergeValues(IReadOnlyDictionary<int, string> values)
     {
         if (IsLoading || IsAddRow) return;
-        foreach (var (fid, v) in values) _values[fid] = v;
+        // Дочитка заполняет только отсутствующие поля. Редактор или
+        // подтверждение записи могут оказаться быстрее фонового чтения.
+        foreach (var (fid, v) in values) _values.TryAdd(fid, v);
         NotifyAllCells();
     }
 
@@ -233,6 +238,7 @@ public class TableRowVm : INotifyPropertyChanged
     // строки из БД. Значения совпадают с записанными в БД с точностью до момента правки.
     private void BumpUpdatedLocal()
     {
+        Revision++;
         _updatedAt = System.DateTime.Now.ToString("o");
         _updatedBy = CurrentUser.DisplayName;
         NotifyMeta();
@@ -316,6 +322,7 @@ public class TableRowVm : INotifyPropertyChanged
             LastEditedFieldId = field;
             Edited?.Invoke(this, record);
         }, _sharedCollection, field is int fid ? _sharedFieldTypes?.GetValueOrDefault(fid) : null);
+        Revision++;
         if (field is int id) _values[id] = value; else _title = value;
         NotifyAllCells();
         return true;

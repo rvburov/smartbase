@@ -99,6 +99,7 @@ public static class DbErrors
             return true;
         }
         if (ex is Database.Repositories.ConstructorRepository.MoveIncompleteException
+                  or Database.Repositories.ConstructorRepository.CopyChangedException
                   or Database.Repositories.ConstructorRepository.PendingLostException)
         {
             // Массовая копия (перенос, дубль) прервана с исходом, который пользователю нужно знать:

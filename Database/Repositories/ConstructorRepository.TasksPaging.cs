@@ -58,7 +58,7 @@ public partial class ConstructorRepository
     /// перестает быть порядком индекса. Читается общим путем — медленнее, но полностью.
     /// </param>
     /// <param name="FirstRecordId">Наименьший Id записи коллекции: нижняя граница прохода
-    /// страниц «без срока» в порядке Id.</param>
+    /// страниц «без срока» в порядке Id. Ноль, если нижняя граница не запрашивалась.</param>
     public sealed record TaskCollectionStats(int Total, int Done, int? DueFieldId, bool MultiDate,
                                              int FirstRecordId = 0);
 
@@ -106,10 +106,16 @@ public partial class ConstructorRepository
     /// <see cref="TaskCollectionStats"/>. Семантика <paramref name="activeIds"/> — как везде в
     /// разделе: null = все коллекции БД, ПУСТОЙ набор = ни одной.
     /// </summary>
-    public Dictionary<int, TaskCollectionStats> GetTaskCollectionStats(ISet<int>? activeIds = null)
+    public Dictionary<int, TaskCollectionStats> GetTaskCollectionStats(ISet<int>? activeIds = null) =>
+        ReadTaskStats(activeIds, includeFirstId: true);
+
+    internal Dictionary<int, TaskCollectionStats> GetTaskPageStats(ISet<int>? activeIds) =>
+        ReadTaskStats(activeIds, includeFirstId: !db.IsPostgres);
+
+    private Dictionary<int, TaskCollectionStats> ReadTaskStats(ISet<int>? activeIds, bool includeFirstId)
     {
         var roles  = ReadTaskRoleFields();
-        var counts = CountTasksWithFirstId(activeIds, roles);
+        var counts = ReadTaskCounts(activeIds, roles, includeFirstId);
         if (counts.Count == 0) return [];
 
         // Календарные поля-даты по коллекциям — из тех же полей ролей.
@@ -161,7 +167,7 @@ public partial class ConstructorRepository
     public Task<Dictionary<int, TaskCollectionStats>> GetTaskCollectionStatsAsync(ISet<int>? activeIds = null) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx).GetTaskCollectionStats(activeIds);
         });
@@ -317,8 +323,7 @@ public partial class ConstructorRepository
                                                   IReadOnlyList<TaskView> views, int cap)
     {
         var result = new Dictionary<string, int>(views.Count);
-        // Гистограмма статуса и счет потока «со сроком» — одни на все пилюли: виды различаются
-        // условием, а не данными. Выполненные пилюле не нужны.
+        // Для счетчиков панели не нужна разбивка на выполненные и остальные.
         var cache = new CountCache { NeedDone = false };
         foreach (var view in views)
         {
@@ -327,7 +332,7 @@ public partial class ConstructorRepository
             {
                 if (!CanView(colId)) continue;
                 if (sum >= cap) break;                       // дальше считать незачем — уже «999+»
-                if (TryCountPill(colId, s, view, cache, out var whole))
+                if (TryCountPill(colId, s, view, cache, cap - sum, out var whole))
                 {
                     sum += Math.Min(whole, cap - sum);
                     continue;
@@ -347,7 +352,7 @@ public partial class ConstructorRepository
         Dictionary<int, TaskCollectionStats> stats, IReadOnlyList<TaskView> views, int cap) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx).CountTaskViews(stats, views, cap);
         });
@@ -358,9 +363,20 @@ public partial class ConstructorRepository
         if (stats.MultiDate)
             return (int)Scalar($@"SELECT COUNT(*) FROM ({CalStartRecordsSql}) AS d", ("@c", collectionId));
         if (stats.DueFieldId is not int due) return 0;
-        return (int)Scalar($@"SELECT COUNT(*) FROM calendar_index ci
-                              WHERE ci.CollectionId = @c AND ci.FieldId = @due",
-                           ("@c", collectionId), ("@due", due));
+        // У одного поля не больше одной даты на запись. Сумма дневных
+        // счетчиков точна, даже если на этот день назначены миллионы задач.
+        // При нескольких полях выше нужен DISTINCT по записи.
+        var conn = db.Database.GetDbConnection();
+        var opened = conn.State != System.Data.ConnectionState.Open;
+        if (opened) conn.Open();
+        try
+        {
+            var sql = HasCalendarDayCounts(conn)
+                ? "SELECT COALESCE(SUM(Events), 0) FROM calendar_day_counts WHERE CollectionId = @c AND FieldId = @due"
+                : "SELECT COUNT(*) FROM calendar_index WHERE CollectionId = @c AND FieldId = @due";
+            return checked((int)Scalar(sql, ("@c", collectionId), ("@due", due)));
+        }
+        finally { if (opened) conn.Close(); }
     }
 
     // Записи коллекции с хоть одной календарной датой (поток «со сроком» при нескольких
@@ -374,12 +390,10 @@ public partial class ConstructorRepository
         "SELECT 1 FROM calendar_index ci JOIN db_fields fd ON fd.Id = ci.FieldId" +
         " WHERE ci.RecordId = r.Id AND fd.IsCalStart = 1 AND fd.FieldType = 'date'";
 
-    // Счет одного захода (размеры групп вида или пилюли): гистограммы статуса и точные счета
-    // потока «со сроком» переиспользуются между видами и потоками — данные те же, различается
-    // только условие.
+    // Состав полей и точные размеры потока со сроком нужны нескольким пунктам панели.
     private sealed class CountCache
     {
-        public Dictionary<int, Dictionary<string, int>> Histograms { get; } = [];
+        public Dictionary<int, (int? Exec, int? Status)> Roles { get; } = [];
         public Dictionary<string, (int Total, int Done)> Dated     { get; } = [];
 
         /// <summary>Нужен ли счет выполненных. Пилюле — нет: она печатает только число задач, а
@@ -446,14 +460,8 @@ public partial class ConstructorRepository
     // Виды, чье условие — только статус и исполнитель («Все задачи», стадии, «Назначено мне»,
     // «Без срока», со скрытыми выполненными и без), в потоке «без срока» считаются не проходом
     // по записям с подзапросами на каждую, а вычитанием: счет по ВСЕЙ коллекции от индекса
-    // db_field_values(FieldId, Value) — гистограмма статуса (стадия → сколько задач), «без
-    // статуса» = всего − сумма гистограммы, исполнитель — сик по индексу — минус точный счет
-    // потока «со сроком» (он идет по проекции calendar_index и стоит по числу датированных
-    // задач). На коллекции в полмиллиона проход стоил 3–6 с на КАЖДЫЙ вид (восемь пилюль —
-    // восемь проходов), вычитание — десятки миллисекунд на все сразу. Значения без записи не
-    // живут: удаление записи уносит их явно или каскадом. Сумма гистограммы больше числа задач
-    // или отрицательная разность — признак обратного (или устаревшего общего счета), и тогда
-    // поток считается общим путем.
+    // db_field_values(FieldId, Value) минус точный размер потока со сроком.
+    // Если объемы несовместимы, возвращаемся к обычному счету по записям.
     private bool TryCountUndated(int collectionId, TaskCollectionStats stats, TaskView view,
                                  CountCache cache, out (int Total, int Done) result)
     {
@@ -462,7 +470,7 @@ public partial class ConstructorRepository
 
         // «Без срока» в потоке без срока — это «Все задачи» того же потока.
         var basis = view.Kind == "NoDue" ? view with { Kind = "All" } : view;
-        if (!TryCountWhole(collectionId, stats, basis, cache, out var whole)) return false;
+        if (!TryCountWhole(collectionId, stats, basis, cache, 0, out var whole)) return false;
 
         var datedPart = stats.MultiDate || stats.DueFieldId is not null
             ? CountStream(collectionId, stats, basis, dated: true, cap: 0, cache)
@@ -482,49 +490,57 @@ public partial class ConstructorRepository
     // задачи) счет не кончился за 120 с и прочел 14 ГБ, раздел «Задачи» не затихал никогда
     // (аудит 28.12.2026). Так же считает и TryCountUndated: целое = со сроком + без срока.
     private bool TryCountPill(int collectionId, TaskCollectionStats stats, TaskView view,
-                              CountCache cache, out int total)
+                              CountCache cache, int cap, out int total)
     {
         total = 0;
+        if (view.Kind == "NoDue" && !stats.MultiDate && view.Search.Length == 0 && !view.HideDone)
+        {
+            total = stats.Total - CountDated(collectionId, stats);
+            return total >= 0;
+        }
         if (view.Search.Length > 0 || view.Kind is not ("All" or "Stage" or "AssignedToMe")) return false;
-        if (!TryCountWhole(collectionId, stats, view, cache, out var whole) || whole.Total < 0) return false;
+        if (!TryCountWhole(collectionId, stats, view, cache, cap, out var whole) || whole.Total < 0) return false;
         total = whole.Total;
         return true;
     }
 
     // Счет вида по всей коллекции — только от индекса значений (см. TryCountUndated).
     private bool TryCountWhole(int collectionId, TaskCollectionStats stats, TaskView view,
-                               CountCache cache, out (int Total, int Done) result)
+                               CountCache cache, int cap, out (int Total, int Done) result)
     {
         result = (0, 0);
-        var (execId, statusId) = TaskRoleIds(collectionId);
+        if (view.Kind == "All")
+        {
+            // Оба числа уже получены одним запросом на все коллекции.
+            result = view.HideDone ? (stats.Total - stats.Done, 0) : (stats.Total, stats.Done);
+            return result.Total >= 0;
+        }
+        if (!cache.Roles.TryGetValue(collectionId, out var roles))
+            cache.Roles[collectionId] = roles = TaskRoleIds(collectionId);
+        var (execId, statusId) = roles;
         var total    = stats.Total;
         var hideDone = view.HideDone && !view.IsDoneStage && statusId is not null;
 
-        var histogram = statusId is int sid ? StatusHistogram(sid, cache.Histograms) : [];
-        var counted   = histogram.Values.Sum();
-        if (counted > total) return false;
-        int Stage(string value) => histogram.GetValueOrDefault(value);
-        var doneCount = Stage(TaskStatusDone);
-
         switch (view.Kind)
         {
-            case "All":
-                result = hideDone ? (total - doneCount, 0) : (total, doneCount);
-                return true;
-
             case "Stage":
-                // Пустой статус карточка показывает как «Запланировано» (ViewCondition): стадия
-                // берет и записи без значения, и пустые значения.
-                var planned = view.Stage == TaskStatusPlanned;
-                if (statusId is null)       result = (planned ? total : 0, 0);
-                else if (planned)           result = (total - counted + Stage("") + Stage(TaskStatusPlanned), 0);
-                else                        result = (Stage(view.Stage), view.Stage == TaskStatusDone ? Stage(view.Stage) : 0);
+                // Отсутствующий статус относится к «Запланировано».
+                int matches = statusId is int sid
+                    ? CountStage(sid, view.Stage, total, cap)
+                    : view.Stage == TaskStatusPlanned ? total : 0;
+                if (matches < 0 || matches > total) return false;
+                result = (matches, view.IsDoneStage ? matches : 0);
                 return true;
 
             default:   // AssignedToMe
                 if (view.MeVariants.Count == 0 || execId is null) return true;   // (0, 0), как «1 = 0»
                 // Пустой вариант совпал бы с задачами БЕЗ исполнителя — это общий путь.
                 if (view.MeVariants.Any(string.IsNullOrEmpty)) return false;
+                if (cap > 0)
+                {
+                    result = (CountAssignedPill(execId.Value, hideDone ? statusId : null, view.MeVariants, cap), 0);
+                    return result.Total <= total;
+                }
                 var (mine, mineDone) = CountAssigned(execId.Value, statusId, view.MeVariants);
                 if (mine > total) return false;
                 result = hideDone ? (mine - mineDone, 0) : (mine, mineDone);
@@ -532,28 +548,61 @@ public partial class ConstructorRepository
         }
     }
 
-    // Стадия → сколько значений поля-статуса ее несут: только индекс (FieldId, Value).
-    private Dictionary<string, int> StatusHistogram(int statusFieldId,
-                                                    Dictionary<int, Dictionary<string, int>>? cache)
+    // Прямой запрос одной стадии делает ровно столько чтений, сколько нужно
+    // счетчику. Только для «Запланировано» нужны и строки без значения.
+    // Когда явных совпадений хватает, CASE пропускает счет всех значений.
+    private int CountStage(int statusFieldId, string stage, int total, int cap)
     {
-        if (cache is not null && cache.TryGetValue(statusFieldId, out var hit)) return hit;
+        var take = cap > 0 ? cap : int.MaxValue;
+        var args = new List<(string, object)> { ("@field", statusFieldId), ("@stage", stage), ("@take", take) };
+        if (stage != TaskStatusPlanned)
+            return (int)Scalar("""
+                SELECT COUNT(*) FROM (
+                    SELECT 1 FROM db_field_values WHERE FieldId = @field AND Value = @stage LIMIT @take
+                ) AS found
+                """, args.ToArray());
+        args.Add(("@total", total));
+        return (int)Scalar("""
+            SELECT CASE WHEN hits >= @take THEN @take ELSE (
+                SELECT CASE WHEN COUNT(*) > @total THEN -1 ELSE @total - COUNT(*) + hits END
+                FROM db_field_values WHERE FieldId = @field
+            ) END
+            FROM (
+                SELECT COUNT(*) AS hits FROM (
+                    SELECT 1 FROM db_field_values WHERE FieldId = @field AND Value IN ('', @stage) LIMIT @take
+                ) AS found
+            ) AS planned
+            """, args.ToArray());
+    }
 
-        var histogram = new Dictionary<string, int>(StringComparer.Ordinal);
-        var conn = db.Database.GetDbConnection();
-        var opened = conn.State != System.Data.ConnectionState.Open;
-        if (opened) conn.Open();
-        try
+    // Показателю «Назначено мне» достаточно первых подходящих задач.
+    // Когда выполненные видимы, не требуется даже соединение со статусом.
+    private int CountAssignedPill(int exec, int? hideDoneField, IReadOnlyCollection<string> me, int cap)
+    {
+        var args = new List<(string, object)> { ("@exec", exec), ("@cap", cap) };
+        var names = new List<string>(me.Count);
+        foreach (var user in me)
         {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT Value, COUNT(*) FROM db_field_values WHERE FieldId = @f GROUP BY Value";
-            AddParam(cmd, "@f").Value = statusFieldId;
-            using var rdr = cmd.ExecuteReader();
-            while (rdr.Read()) histogram[rdr.GetString(0)] = rdr.GetInt32(1);
+            string key = "@me" + names.Count;
+            args.Add((key, user));
+            names.Add(key);
         }
-        finally { if (opened) conn.Close(); }
-
-        if (cache is not null) cache[statusFieldId] = histogram;
-        return histogram;
+        var condition = "";
+        if (hideDoneField is int status)
+        {
+            args.Add(("@field", status));
+            args.Add(("@done", TaskStatusDone));
+            condition = """
+                AND NOT EXISTS (SELECT 1 FROM db_field_values vs
+                    WHERE vs.RecordId = ve.RecordId AND vs.FieldId = @field AND vs.Value = @done)
+                """;
+        }
+        return (int)Scalar($"""
+            SELECT COUNT(*) FROM (
+                SELECT 1 FROM db_field_values ve WHERE ve.FieldId = @exec
+                  AND ve.Value IN ({string.Join(",", names)}) {condition} LIMIT @cap
+            ) AS found
+            """, args.ToArray());
     }
 
     // Задачи, где исполнитель — один из вариантов текущего пользователя, и сколько из них
@@ -896,7 +945,8 @@ public partial class ConstructorRepository
 
     private List<TaskRecord> ReadTaskCards(int collectionId, IReadOnlyList<int> recordIds, int? executor)
     {
-        if (recordIds.Count == 0 || !CanView(collectionId)) return [];
+        if (recordIds.Count == 0 || !CanView(collectionId)
+            || VanishingCollectionIds()?.Contains(collectionId) == true) return [];
 
         // SQLite иначе выбирает (CollectionId, Position) и проверяет IN на КАЖДОЙ
         // записи коллекции. Страница уже знает свои Id, читаем прямо по INTEGER PRIMARY KEY.
@@ -961,7 +1011,7 @@ public partial class ConstructorRepository
                                                     TaskView view, bool dated, int skip, int take) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var repo = SectionReader(ctx);
             var ids  = repo.GetTaskPageIds(collectionId, stats, view, dated, skip, take);
@@ -973,7 +1023,7 @@ public partial class ConstructorRepository
         Dictionary<int, TaskCollectionStats> stats, TaskView view) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var repo   = SectionReader(ctx);
             var result = new Dictionary<int, TaskViewSize>(stats.Count);

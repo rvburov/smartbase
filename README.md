@@ -270,6 +270,8 @@ dotnet run -c Release --project Tests/DbGenerator                # генера�
 dotnet run -c Release --project Tests/MultiProcess -- <режим>    # многопроцессные проверки
 ```
 
+Проверка реального окна с девятью синтетическими базами, контрольные снимки и сравнение
+двух сборок описаны в [инструкции к стенду](Tests/README.md#девять-баз-в-настоящем-окне).
 Обзор и принципы разделения тестов — [docs/developer/testing/overview.md](docs/developer/testing/overview.md).
 Проверка одновременного создания, правок, дублирования, переноса и удаления на SQLite и
 PostgreSQL (до 1000 сессий, для `mixed` на PostgreSQL до 2000), критерии успеха и ограничения стенда —

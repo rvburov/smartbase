@@ -412,13 +412,20 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
         }
     }
 
+    internal void Cancel()
+    {
+        _generation++;
+        _loadTimer?.Stop();
+        _pending.Clear();
+        _needLoad.Clear();
+    }
+
     private async Task LoadPageBackgroundAsync(int gen, int page)
     {
-        await _loadGate.WaitAsync();
-        try
+        if (!_pages.TryGetValue(page, out var owner)) return;
+        bool OwnsPage() => gen == _generation && ReferenceEquals(_pages.GetValueOrDefault(page), owner);
+        await SectionRead.FillPageAsync(_loadGate, () => OwnsPage() && _pending.Contains(page), async () =>
         {
-            if (gen != _generation) return;
-            if (!_pending.Contains(page) || !_pages.ContainsKey(page)) return;
 
             // Сегменты страницы по дням: (индекс дня, смещение в событиях дня, сколько, слот страницы).
             var start = page * PageSize;
@@ -450,11 +457,11 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
                     if (allFilled) continue;
                 }
                 var part = await LoadDaySlice(d, evOffset, n);
-                if (gen != _generation) return;
+                if (!OwnsPage()) return;
                 var isPast = d.Date < DateTime.Today;
                 Dispatcher.UIThread.Post(() =>
                 {
-                    if (gen != _generation) return;
+                    if (!OwnsPage()) return;
                     if (!_pages.TryGetValue(page, out var rows)) return;
                     for (var i = 0; i < part.Count && slot + i < rows.Length; i++)
                     {
@@ -464,15 +471,12 @@ internal sealed class JournalVirtualList : IList<JournalRow>, IList, INotifyColl
                 });
             }
             _pending.Remove(page);
-        }
-        catch
+        }, () =>
         {
-            // Фоновая ошибка — строки останутся «Загрузка…» до повторного запроса.
-        }
-        finally
-        {
-            _loadGate.Release();
-        }
+            _pending.Remove(page);
+            foreach (var row in owner)
+                if (row.IsLoadingPlaceholder) row.LoadingText = "Не удалось прочитать запись";
+        });
     }
 
     // Дни ≤ этого сливаются ПО ВРЕМЕНИ между БД целиком (слитый день кешируется). Гигантские

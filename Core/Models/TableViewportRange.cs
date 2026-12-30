@@ -19,8 +19,10 @@ namespace SmartBase.Core.Models;
 /// </summary>
 public readonly record struct TableViewportRange(int First, int Last, int Total)
 {
-    /// <summary>Ничего не видно: пустая коллекция, список еще не загружен.</summary>
+    /// <summary>Подтверждено отсутствие записей.</summary>
     public static readonly TableViewportRange Empty = new(0, 0, 0);
+    public static readonly TableViewportRange Loading = Empty with { Pending = true };
+    public bool Pending { get; init; }
 
     /// <summary>
     /// Диапазон с нормализацией: отрицательные значения, «последняя меньше первой» и
@@ -62,7 +64,8 @@ public readonly record struct TableViewportRange(int First, int Last, int Total)
     public bool AtEnd => !HasRows || Last >= Total;
 
     /// <summary>Текст индикатора нижней панели.</summary>
-    public string Label => Total <= 0        ? "Нет записей"
+    public string Label => Pending           ? "Загрузка…"
+                         : Total <= 0        ? "Нет записей"
                          : !HasRows          ? $"0 из {Format(Total)}"
                          : First == Last     ? $"{Format(First)} из {Format(Total)}"
                          : $"{Format(First)} – {Format(Last)} из {Format(Total)}";

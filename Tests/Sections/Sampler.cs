@@ -22,7 +22,7 @@ sealed class Sampler
 
     public string Path { get; }
 
-    public Sampler(string path)
+    public Sampler(string path, int bufferMb = 1024)
     {
         Path = path;
         var providers = new List<EventPipeProvider>
@@ -33,7 +33,7 @@ sealed class Sampler
                 (long)(ClrTraceEventParser.Keywords.Jit | ClrTraceEventParser.Keywords.Loader)),
         };
         var client = new DiagnosticsClient(Environment.ProcessId);
-        _session = client.StartEventPipeSession(providers, requestRundown: true, circularBufferMB: 1024);
+        _session = client.StartEventPipeSession(providers, requestRundown: true, circularBufferMB: bufferMb);
         _file    = File.Create(path);
         _copy    = Task.Run(() => _session.EventStream.CopyTo(_file));
     }
@@ -54,14 +54,22 @@ sealed class Sampler
     }
 
     /// <summary>Разложить выборки UI-потока (<paramref name="threadId"/> — системный номер) по окнам.</summary>
-    public static void Collect(string path, int threadId, IReadOnlyList<Span> spans)
+    public static void Collect(string path, int threadId, IReadOnlyList<Span> spans,
+        Action<DateTime, int, Span, string[]>? observe = null, bool streamOnly = false)
     {
         if (spans.Count == 0) return;
+        if (streamOnly) ArgumentNullException.ThrowIfNull(observe);
         var sorted = spans.OrderBy(s => s.StartUtc).ToArray();
         var starts = sorted.Select(s => s.StartUtc).ToArray();
 
         var etlx = TraceLog.CreateFromEventPipeDataFile(path);
         using var log = new TraceLog(etlx);
+        if (log.EventsLost > 0)
+        {
+            var problem = $"Профиль неполный, потеряно событий: {log.EventsLost}";
+            if (streamOnly) throw new InvalidDataException(problem);
+            Console.Error.WriteLine(problem);
+        }
         foreach (var ev in log.Events)
         {
             if (ev.ProviderName != SampleProvider) continue;
@@ -78,7 +86,8 @@ sealed class Sampler
                 frames ??= Frames(ev.CallStack());
                 // Фоновые потоки без кадров программы — простой пула и таймеров, не работа замера.
                 if (s.AnyThread && !frames.Any(IsApp)) continue;
-                s.Samples.Add(frames);
+                if (!streamOnly) s.Samples.Add(frames);
+                observe?.Invoke(t, ev.ThreadID, s, frames);
             }
         }
     }
@@ -128,6 +137,9 @@ sealed class Sampler
             var b = name.IndexOf('>', a);
             if (b > a) { name = name[..a] + "." + name[(a + 2)..b]; suffix = " λ"; }
         }
+        // У конструктора два разделителя. Иначе все типы попадали в общую строку «.ctor».
+        if (name.EndsWith("..ctor", StringComparison.Ordinal) || name.EndsWith("..cctor", StringComparison.Ordinal))
+            name = name.Remove(name.LastIndexOf('.'), 1);
         var parts = name.Split('.');
         var shortName = parts.Length >= 2 ? parts[^2] + "." + parts[^1] : name;
         return shortName + suffix;

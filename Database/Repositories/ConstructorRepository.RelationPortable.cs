@@ -13,7 +13,7 @@ public partial class ConstructorRepository
         bool excludeHidden = false)
     {
         Demand(PermAction.ViewCollection, collectionId);
-        using var ctx = new AppDbContext(DbPath);
+        using var ctx = db.Fork();
         var repo = new ConstructorRepository(ctx) { Permissions = Permissions };
         var fields = columns.Where(c => c.FieldId.HasValue)
             .Select(c => new RelationPortableField(c.FieldId!.Value, c.Header, c.FieldType, c.ConfigJson)).ToList();
@@ -135,7 +135,7 @@ public partial class ConstructorRepository
             SetSystemFieldNameCore(collection.Id, TitleKey, portable.TitleHeader, "Название");
             WriteColumnOrderCore(collection.Id, [TitleKey, .. fields.Select(f => f.Id.ToString())]);
             long sequence = 0;
-            WriteRowsBatched(collection.Id, fields.Select(f => f.Id).ToList(), schema, rows, ct, progress, batchSize,
+            var written = WriteRowsBatched(collection.Id, fields.Select(f => f.Id).ToList(), schema, rows, ct, progress, batchSize,
                 (batch, ids) =>
                 {
                     var recordMap = new Dictionary<int, int>();
@@ -207,7 +207,7 @@ public partial class ConstructorRepository
                 InsertRows(db, "db_record_links", "FieldId,FromRecordId,ToRecordId,TargetDbId,Position", edges);
                 after = staged[^1].Seq;
             }
-            Log("import", "collection", name, count: schema.RowCount);
+            Log("import", "collection", name, count: written, scope: ChangeScope.For(collection.Id));
             db.SaveChanges();
             db.Database.ExecuteSqlRaw("DROP TABLE _portable_relation_edges");
             NotifyRelationDataChanged(collection.Id);

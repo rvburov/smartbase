@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using Microsoft.EntityFrameworkCore;
 using Serilog;
 using SmartBase.Logging;
 using SmartBase.Utils;
@@ -26,133 +24,270 @@ namespace SmartBase.Database;
 /// </summary>
 public static class WalCheckpointer
 {
-    private static readonly ConcurrentDictionary<string, byte> _running = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, byte> _again   = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, byte> _watched = new(StringComparer.OrdinalIgnoreCase);
-    // Раньше какого времени перенос не начинать (см. Schedule с отсрочкой).
-    private static readonly ConcurrentDictionary<string, DateTime> _notBefore = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record Stamp(long Size, DateTime Written);
+
+    // Один объект на открытый файл или на еще не завершенную команду. Состояние
+    // меняем под короткой блокировкой, все обращения к диску остаются за ней.
+    private sealed class Journal
+    {
+        public int Watchers;
+        public bool Watched => Watchers > 0;
+        public bool Again;
+        public long NotBefore;
+        public Stamp? Transferred;
+        public long Revision;
+        public CancellationTokenSource? Run;
+    }
+
+    private static readonly Dictionary<string, Journal> Journals = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private static Timer? _timer;
+    private static int _checking;
 
-    /// <summary>Идет ли фоновый перенос журнала какой-нибудь базы (для стендов и ожиданий).</summary>
-    public static bool Busy => !_running.IsEmpty;
+    public static bool Busy { get { lock (Journals) return Journals.Values.Any(j => j.Run is not null); } }
 
-    /// <summary>Следить за журналом открытой базы: вырос больше предела — перенести в фоне.</summary>
+    private static Journal Get(string path) =>
+        Journals.TryGetValue(path, out var current) ? current : Journals[path] = new();
+
     public static void Watch(string dbPath)
     {
         if (PgConnectionInfo.IsPostgresConnectionString(dbPath) || NetworkPath.IsNetwork(dbPath)) return;
-        lock (_watched)
+        lock (Journals)
         {
-            if (!_watched.TryAdd(dbPath, 0)) return;
+            Get(dbPath).Watchers++;
             _timer ??= new Timer(_ => Tick(), null, 1000, 1000);
         }
     }
 
-    /// <summary>База закрывается: перестать следить и дождаться идущего переноса (не дольше
-    /// 30 с), чтобы его соединение не держало файл.</summary>
+    // Файл мог измениться без изменения длины и времени в каталоге. На уже
+    // открытом соединении поллер замечает это по PRAGMA data_version.
+    internal static void Changed(string dbPath)
+    {
+        lock (Journals)
+            if (Journals.TryGetValue(dbPath, out var state))
+            {
+                state.Transferred = null;
+                state.Revision++;
+            }
+    }
+
+    // Команда в очереди и пауза между попытками еще не держат файл, их можно
+    // снять. Сам checkpoint не прерываем. Дожидаемся закрытия его дескриптора.
     public static void Unwatch(string dbPath)
     {
-        lock (_watched)
+        lock (Journals)
         {
-            _watched.TryRemove(dbPath, out _);
-            if (_watched.IsEmpty) { _timer?.Dispose(); _timer = null; }
+            if (!Journals.TryGetValue(dbPath, out var state)) return;
+            if (state.Watched && --state.Watchers > 0) return;
+            state.Again = false;
+            if (!Journals.Values.Any(j => j.Watched)) { _timer?.Dispose(); _timer = null; }
+            if (state.Run is not { } running) { Journals.Remove(dbPath); return; }
+            state.NotBefore = 0;
+            running.Cancel();
+            WaitWhile(() => state.Run == running, TimeSpan.FromSeconds(30));
         }
-        _again.TryRemove(dbPath, out _);
-        _notBefore.TryRemove(dbPath, out _);
-        var wait = System.Diagnostics.Stopwatch.StartNew();
-        while (_running.ContainsKey(dbPath) && wait.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(20);
     }
 
     /// <summary>Дождаться, пока фоновых переносов не останется (тесты, стенды).</summary>
     public static bool WaitIdle(TimeSpan timeout)
     {
+        lock (Journals) return WaitWhile(() => Busy, timeout);
+    }
+
+    private static bool WaitWhile(Func<bool> busy, TimeSpan timeout)
+    {
         var wait = System.Diagnostics.Stopwatch.StartNew();
-        while (Busy && wait.Elapsed < timeout) Thread.Sleep(20);
-        return !Busy;
+        while (busy())
+        {
+            var left = timeout - wait.Elapsed;
+            if (left <= TimeSpan.Zero) return false;
+            Monitor.Wait(Journals, left);
+        }
+        return true;
+    }
+
+    private static Stamp? FileStamp(string path)
+    {
+        try
+        {
+            var wal = new FileInfo(path + "-wal");
+            if (wal.Exists) return new Stamp(wal.Length, wal.LastWriteTimeUtc);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return null;
     }
 
     private static void Tick()
     {
-        foreach (var (path, _) in _watched)
+        if (Interlocked.Exchange(ref _checking, 1) != 0) return;
+        try
         {
-            // Размер сам по себе не повод ставить повтор каждую секунду, пока
-            // предыдущий перенос ждет читателей. Новые записи смогут вызвать Schedule.
-            if (_running.ContainsKey(path)) continue;
-            try
-            {
-                var wal = new FileInfo(path + "-wal");
-                if (wal.Exists && wal.Length > AppDbContext.WalSizeLimitBytes && _watched.ContainsKey(path))
-                    Schedule(path);
-            }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
+            string[] paths;
+            lock (Journals)
+                paths = Journals.Where(kv => kv.Value.Watched && kv.Value.Run is null).Select(kv => kv.Key).ToArray();
+            foreach (var path in paths) CheckSize(path);
+        }
+        finally { Volatile.Write(ref _checking, 0); }
+    }
+
+    internal static bool CheckSize(string path, long limit = AppDbContext.WalSizeLimitBytes)
+    {
+        var current = FileStamp(path);
+        lock (Journals)
+        {
+            if (!Journals.TryGetValue(path, out var state) || !state.Watched || state.Run is not null) return false;
+            if (current != state.Transferred) state.Transferred = null;
+            if (current is null || current.Size <= limit) return false;
+            // PASSIVE не обязан уменьшать файл. Если все кадры уже перенесены,
+            // сам размер такого журнала не требует еще одной команды каждую секунду.
+            if (current == state.Transferred) return false;
+            Start(path, state);
+            return true;
         }
     }
 
-    /// <summary>Перенос после массовой правки — с отсрочкой: сразу за правкой интерфейс
-    /// перечитывает колонки и строки, а перенос гигабайта журнала занимает диск целиком (замер на
-    /// базе 31 ГБ: чтение колонок после удаления столбца ждало диск 7 с на UI-потоке). Проверка
-    /// размера журнала раньше срока перенос тоже не начинает.</summary>
+    // Отложенная команда после массовой правки дает интерфейсу время на первые
+    // строки. Явное обращение писателя всегда важнее сохраненной метки файла.
+    public static void Schedule(string dbPath) => Schedule(dbPath, TimeSpan.Zero);
+
     public static void Schedule(string dbPath, TimeSpan delay)
     {
-        _notBefore[dbPath] = DateTime.UtcNow + delay;
-        Schedule(dbPath);
-    }
-
-    public static void Schedule(string dbPath)
-    {
         if (PgConnectionInfo.IsPostgresConnectionString(dbPath) || NetworkPath.IsNetwork(dbPath)) return;
-        // Уже переносится — пусть после этого пройдет еще раз: журнал мог вырасти за время переноса.
-        if (!_running.TryAdd(dbPath, 0)) { _again[dbPath] = 0; return; }
-        _ = Task.Run(() => Run(dbPath));
+        lock (Journals)
+        {
+            var state = Get(dbPath);
+            state.Transferred = null;
+            if (delay > TimeSpan.Zero) state.NotBefore = Environment.TickCount64 + (long)delay.TotalMilliseconds;
+            if (state.Run is not null) state.Again = true;
+            else Start(dbPath, state);
+        }
     }
 
-    private static async Task Run(string dbPath)
+    private static void Start(string path, Journal state)
+    {
+        state.Run = new();
+        state.Again = false;
+        var token = state.Run.Token;
+        _ = Task.Run(() => Run(path, state, token));
+    }
+
+    private static async Task Run(string path, Journal state, CancellationToken token)
     {
         try
         {
-            await Hold(dbPath);
-            using var slow = Diag.Measure("перенос журнала базы", Diag.Background, DbErrors.Display(dbPath));
-            do
+            while (true)
             {
-                _again.TryRemove(dbPath, out _);
-                await Hold(dbPath);   // отсрочку могли заказать, пока шел прошлый проход
-                using var conn = SqliteGate.NewConnection(
-                    new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
-                    {
-                        DataSource = dbPath, Pooling = false, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite
-                    }.ToString());
-                conn.Open();
-                for (var attempt = 0; attempt < 120; attempt++)
+                long wait;
+                lock (Journals)
                 {
-                    // (busy, кадров в журнале, перенесено) — перенесено все, что есть, — готово.
-                    var (log, done) = Checkpoint(conn);
-                    if (log <= 0 || done >= log) break;
-                    await Task.Delay(500);   // читатель держит старый снимок — подождать его
+                    wait = state.NotBefore - Environment.TickCount64;
+                    if (wait <= 0) { state.Again = false; state.NotBefore = 0; break; }
                 }
+                await Task.Delay(TimeSpan.FromMilliseconds(wait), token).ConfigureAwait(false);
             }
-            while (_again.ContainsKey(dbPath));
+            for (var attempt = 0; attempt < 18; attempt++)
+            {
+                var complete = await Core.HeavyWorkQueue.Shared.RunServiceAsync("Перенос журнала SQLite",
+                    Path.GetFileNameWithoutExtension(path), () => TryCheckpoint(path, state), token).ConfigureAwait(false);
+                if (complete) break;
+                // Старый снимок у читателя. Не занимаем ни очередь, ни файловый дескриптор.
+                await Task.Delay(500 << Math.Min(attempt, 3), token).ConfigureAwait(false);
+            }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             if (ex is not Microsoft.Data.Sqlite.SqliteException sq || !DbHealthMonitor.IsBusyError(sq))
-                Log.Warning(ex, "Фоновый перенос журнала не выполнен: {Path:l}", DbErrors.Display(dbPath));
+                Log.Warning(ex, "Фоновый перенос журнала не выполнен: {Path:l}", DbErrors.Display(path));
         }
         finally
         {
-            _running.TryRemove(dbPath, out _);
+            lock (Journals)
+            {
+                state.Run!.Dispose();
+                state.Run = null;
+                if (state.Again) Start(path, state);
+                else if (!state.Watched) Journals.Remove(path);
+                Monitor.PulseAll(Journals);
+            }
         }
     }
 
-    // Отсрочка, заказанная Schedule с задержкой, — перед очередным проходом переноса.
-    private static Task Hold(string dbPath) =>
-        _notBefore.TryRemove(dbPath, out var at) && at > DateTime.UtcNow ? Task.Delay(at - DateTime.UtcNow) : Task.CompletedTask;
+    private static bool TryCheckpoint(string path, Journal state)
+    {
+        long revision;
+        lock (Journals)
+        {
+            // Обязательная пауза могла начаться уже в очереди. Освобождаем
+            // место, отложенный запуск подхватит finally в Run.
+            if (state.NotBefore > Environment.TickCount64) return true;
+            state.Again = false;
+            revision = state.Revision;
+        }
+        var before = FileStamp(path);
+        if (before is null && !File.Exists(path)) return true;
+        // В активные операции и предупреждения о медленной базе попадает только
+        // сама попытка. Пока мы в очереди или ждем читателя, база доступна.
+        using var slow = Diag.Measure("перенос журнала базы", Diag.Background, DbErrors.Display(path));
+        using var metric = Core.BackgroundMetrics.Wal.Measure();
+        using var conn = NewCheckpointConnection(path);
+        conn.Open();
+        var (busy, log, done) = Checkpoint(conn);
+        if (busy || log > 0 && done < log) return false;
+        if (before is not null && log >= 0 && done >= log && FileStamp(path) == before)
+        {
+            lock (Journals)
+                if (state.Revision == revision && !state.Again) state.Transferred = before;
+        }
+        return true;
+    }
 
-    private static (long Log, long Done) Checkpoint(Microsoft.Data.Sqlite.SqliteConnection conn)
+    // После PASSIVE сосед успевает дописать несколько страниц. Еще один
+    // PASSIVE в той же ситуации снова оставит хвост. RESTART берем только
+    // для малого остатка между большими пакетами и без ожидания читателей
+    // и писателя. Таймауты самого импорта и соседей не меняем.
+    internal static bool TryRestartSmallTail(string path)
+    {
+        if (NetworkPath.IsNetwork(path)) return false;
+        try
+        {
+            using var measure = Core.BackgroundMetrics.Wal.Measure();
+            using var conn = NewCheckpointConnection(path);
+            conn.DefaultTimeout = 1;
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA busy_timeout=0; PRAGMA synchronous=NORMAL;";
+            cmd.ExecuteNonQuery();
+            cmd.CommandText = "PRAGMA main.wal_checkpoint(NOOP);";
+            using (var state = cmd.ExecuteReader())
+            {
+                if (!state.Read() || state.GetInt32(0) != 0) return false;
+                long log = state.GetInt64(1), done = state.GetInt64(2);
+                // Если занят другой перенос или старый читатель удерживает
+                // большое число страниц, оставляем их обычному процессу.
+                if (done < 0 || log - done is <= 0 or > 256) return false;
+            }
+            cmd.CommandText = "PRAGMA main.wal_checkpoint(RESTART);";
+            using var result = cmd.ExecuteReader();
+            return result.Read() && result.GetInt32(0) == 0 && result.GetInt64(1) > 0
+                && result.GetInt64(1) == result.GetInt64(2);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex) when (DbHealthMonitor.IsBusyError(ex)) { return false; }
+    }
+
+    private static Microsoft.Data.Sqlite.SqliteConnection NewCheckpointConnection(string path) =>
+        SqliteGate.NewConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        {
+            DataSource = path, Pooling = false, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite
+        }.ToString());
+
+    private static (bool Busy, long Log, long Done) Checkpoint(Microsoft.Data.Sqlite.SqliteConnection conn)
     {
         using var cmd = conn.CreateCommand();
         // synchronous=NORMAL — как у подключений программы: перенос синхронизирует файл базы.
         cmd.CommandText = "PRAGMA synchronous=NORMAL; PRAGMA wal_checkpoint(PASSIVE);";
         using var rd = cmd.ExecuteReader();
-        return rd.Read() ? (rd.GetInt64(1), rd.GetInt64(2)) : (0, 0);
+        return rd.Read() ? (rd.GetInt64(0) != 0, rd.GetInt64(1), rd.GetInt64(2)) : (false, -1, -1);
     }
 }

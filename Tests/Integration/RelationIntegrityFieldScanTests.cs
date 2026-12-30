@@ -1,5 +1,6 @@
 using SmartBase.Core.Models;
 using SmartBase.Database.Backup;
+using SmartBase.Database.Repositories;
 
 namespace SmartBase.Tests.Integration;
 
@@ -7,6 +8,42 @@ namespace SmartBase.Tests.Integration;
 /// свойства и его столбцы данных, исправление идет тем же путем с резервной копией.</summary>
 public sealed class RelationIntegrityFieldScanTests
 {
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public async Task Startup_and_full_scan_use_the_same_period_and_date_rules_as_the_editor(string provider)
+    {
+        using var f = new RelationIntegrityFixture(provider);
+        var repo = f.Source.Constructor;
+        int date = f.InsertField(f.LocalCollection, "Начало", "date");
+        int period = f.InsertField(f.LocalCollection, "Интервал", "date_period",
+            new DatePeriodConfig(date, Automatic: true).ToConfigJson());
+        int number = f.InsertField(f.LocalCollection, "Количество", "number");
+        int Rollup(int target, string function, bool valid)
+        {
+            var field = new DbField
+            {
+                CollectionId = f.SourceCollection, Name = $"{function} {target}", FieldType = "rollup",
+                ConfigJson = new RelationComputedConfig(f.Relation, target.ToString(), function).ToConfigJson(),
+            };
+            if (valid) repo.ValidateRelationComputedField(field);
+            else Assert.Throws<InvalidOperationException>(() => repo.ValidateRelationComputedField(field));
+            return f.InsertField(f.SourceCollection, field.Name, field.FieldType, field.ConfigJson);
+        }
+        int[] correct = [Rollup(period, "sum", true), Rollup(date, "earliest", true),
+            Rollup(date, "latest", true), Rollup(number, "max", true)];
+        int[] broken = [Rollup(date, "avg", false), Rollup(number, "latest", false)];
+        var startup = await ConstructorRepository.CaptureStartupIntegrityScan()(repo, CancellationToken.None);
+        Assert.NotNull(startup);
+        foreach (var result in new[] { startup, f.Scan(new(FieldId: f.Relation)) })
+        {
+            Assert.Equal(RelationIntegrityStatus.Completed, result.Status);
+            foreach (var id in correct) Assert.DoesNotContain(result.Issues, i => i.FieldId == id);
+            foreach (var id in broken)
+                Assert.Contains(result.Issues, i => i.FieldId == id && i.Kind == RelationIntegrityIssueKind.InvalidDependency);
+        }
+    }
+
     [Fact]
     public void A_field_scan_reports_only_that_relation_and_its_data_columns()
     {

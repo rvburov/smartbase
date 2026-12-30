@@ -131,6 +131,42 @@ public sealed class RelationComputedTests
         Assert.Equal("0", repo.GetRelationComputedValues([s.Record])[s.Record][count.Id.Value]);
     }
 
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public async Task Wide_window_keeps_only_requested_values_and_rollups_across_top_up(string provider)
+    {
+        using var db = new MultiUserTestDatabase(provider);
+        var repo = db.Repo;
+        var s = Seed(repo);
+        var count = Computed(repo, s, "rollup", "__title__", "count").Id!.Value;
+        var lookup = Computed(repo, s, "lookup", "__title__").Id!.Value;
+        using var ctx = db.OpenContext();
+        var columns = Enumerable.Range(1, ConstructorRepository.FieldWindowLimit + 1)
+            .Select(i => new SmartBase.Database.Entities.DbFieldEntity
+                { CollectionId = s.Source, Name = $"Код {i}", Position = 10000 + i }).ToArray();
+        ctx.DbFields.AddRange(columns);
+        ctx.SaveChanges();
+        var inside = columns[0].Id;
+        var outside = columns[^1].Id;
+        repo.SetFieldValue(s.Record, inside, "Внутри");
+        repo.SetFieldValue(s.Record, outside, "Снаружи");
+        var window = columns.SkipLast(1).Select(f => f.Id).Append(count).ToArray();
+        var partial = await repo.LoadValuesAsync([s.Record], window);
+        var values = partial.Values[s.Record];
+        Assert.Equal(2, values.Count);
+        Assert.Equal("Внутри", values[inside]);
+        Assert.Equal("2", values[count]);
+        var all = repo.GetFieldValuesBatch([s.Record], null)[s.Record];
+        Assert.Equal("Снаружи", all[outside]);
+        Assert.Contains(lookup, all.Keys);
+        var row = new SmartBase.ViewModels.ConstructorDb.TableRowVm(repo, s.Record, 1,
+            new() { [inside] = "Свой ввод" }, "Клиент");
+        row.MergeValues(values);
+        Assert.Equal("Свой ввод", row.GetRaw(inside));
+        Assert.Equal("2", row.GetRaw(count));
+    }
+
     [Fact]
     public void Computed_values_obey_the_field_window_and_never_come_from_stale_scalar_storage()
     {

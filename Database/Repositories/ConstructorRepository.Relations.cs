@@ -208,6 +208,7 @@ public partial class ConstructorRepository
         if (source is null && expected is not null) throw new DbUpdateConcurrencyException("Запись удалена.");
         if (source is null) return;
         if (db.Entry(source).State == EntityState.Unchanged) db.Entry(source).Reload();
+        RequireEditableCollection(source.CollectionId);
         var field = db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fieldId);
         if (expected is not null && (field is null || field.FieldType != "relation" ||
             RelationConfig.FromConfig(field.ConfigJson)?.ToConfigJson() != expectedConfig))
@@ -237,7 +238,8 @@ public partial class ConstructorRepository
         string Join(IEnumerable<RelationTarget> edges) => string.Join(", ", edges.Select(t =>
             labels.GetValueOrDefault(t, $"#{t.RecordId}")));
         Log("update", "record", source.Title, CollectionNameOf(source.CollectionId),
-            detail: ChangeDetail.Value(source.Title, field.Name, Join(previous), Join(wanted)));
+            detail: ChangeDetail.Value(source.Title, field.Name, Join(previous), Join(wanted)),
+            scope: ChangeScope.For(source.CollectionId, fieldId, fromRecordId));
 
         var wantedSet = wanted.ToHashSet();
         var byTarget = new Dictionary<RelationTarget, DbRecordLinkEntity>();
@@ -436,8 +438,8 @@ public partial class ConstructorRepository
             || HasIncomingLinksToCollections(collectionIds));
 
     /// <summary>Межбазовые цели ЭТОЙ базы в базу <paramref name="targetDbId"/>: recordId (в той базе) →
-    /// число ребер. Множество целей межбазовых связей мало (их не заводят миллионами) — вернуть карту
-    /// безопасно; вызывающий пересечет ключи с удаляемыми записями/коллекциями.</summary>
+    /// число ребер. Возвращает всю карту. Для проверки удаления коллекции на большой базе
+    /// используйте <see cref="IncomingAcrossBases"/>, где пересечение разбито на порции.</summary>
     public Dictionary<int, int> IncomingLinkCountsByTarget(int targetDbId) =>
         db.DbRecordLinks.Where(l => l.TargetDbId == targetDbId)
           .GroupBy(l => l.ToRecordId)

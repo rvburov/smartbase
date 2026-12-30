@@ -37,7 +37,10 @@ public static class ChangeBus
     /// <paramref name="CollectionName"/> — как в журнале: есть у строк журнала, у правок сущностей
     /// без него пусто.
     /// </summary>
-    public sealed record Change(string Action, string TargetType, string? CollectionName);
+    public sealed record Change(string Action, string TargetType, string? CollectionName)
+    {
+        internal ChangeScope? Scope { get; init; }
+    }
 
     /// <summary>Коммит в базу (путь базы / строка подключения PostgreSQL, что изменилось).
     /// Поднимается из потока записи — подписчик маршалит в UI сам.</summary>

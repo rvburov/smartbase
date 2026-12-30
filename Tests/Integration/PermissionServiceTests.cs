@@ -422,6 +422,54 @@ public sealed class PermissionServiceTests
         Assert.Contains("Администратор", role.Detail);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Mounting_skips_a_locked_last_seen_quickly_and_restores_timeouts(bool atCommit)
+    {
+        using var db = new MultiUserTestDatabase("sqlite-shared");
+        db.Manager.WaitMaintenance();
+        using var ctx = db.OpenContext();
+        var permissions = new Database.Repositories.PermissionService(ctx) { DbId = 1 };
+        ctx.Database.OpenConnection();
+        var connection = Assert.IsAssignableFrom<Microsoft.Data.Sqlite.SqliteConnection>(ctx.Database.GetDbConnection());
+        using var check = connection.CreateCommand();
+        check.CommandText = "PRAGMA busy_timeout;";
+        int busy = Convert.ToInt32(check.ExecuteScalar());
+        Assert.Equal(15000, busy);
+        var timeout = connection.DefaultTimeout;
+        string LastSeen() => ctx.DbUsers.AsNoTracking().Single(u => u.UserKey == CurrentUser.Key).LastSeenAt;
+        var before = LastSeen();
+        var logSize = ctx.ChangeLog.Count();
+        using (var holder = SqliteGate.NewConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+               { DataSource = db.Path, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite, Pooling = false }.ToString()))
+        {
+            holder.Open();
+            // Чужой писатель блокирует BEGIN IMMEDIATE, читатель общего файла блокирует COMMIT.
+            using var transaction = holder.BeginTransaction(deferred: atCommit);
+            using var read = holder.CreateCommand();
+            read.Transaction = transaction;
+            read.CommandText = "SELECT COUNT(*) FROM db_users";
+            Assert.True(Convert.ToInt32(read.ExecuteScalar()) > 0);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            permissions.EnsureCurrentUserRegistered();
+            watch.Stop();
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(6), $"Ожидание отметки входа {watch.Elapsed}");
+            Assert.True(permissions.AccessGranted);
+            Assert.False(ctx.ChangeTracker.HasChanges());
+            Assert.Equal(before, LastSeen());
+            Assert.Equal(timeout, connection.DefaultTimeout);
+            Assert.Equal(20, ctx.Database.GetCommandTimeout());
+            Assert.Equal(busy, Convert.ToInt32(check.ExecuteScalar()));
+        }
+        permissions.EnsureCurrentUserRegistered();
+        Assert.True(string.CompareOrdinal(LastSeen(), before) > 0);
+        Assert.Equal(logSize, ctx.ChangeLog.Count());
+        Assert.Equal(timeout, connection.DefaultTimeout);
+        Assert.Equal(20, ctx.Database.GetCommandTimeout());
+        Assert.Equal(busy, Convert.ToInt32(check.ExecuteScalar()));
+    }
+
     [Fact]
     public void Mounting_marks_last_seen_without_journal_rows()
     {

@@ -231,7 +231,7 @@ public partial class ConstructorRepository
     {
         owned = null;
         if (dbId == 0 || RelationDbResolver.HasScopedResolver) return targetRepo;
-        owned = new AppDbContext(targetRepo.DbPath);
+        owned = targetRepo.AutoContext.Fork();
         owned.ApplyPerformancePragmas();
         return new ConstructorRepository(owned) { Permissions = targetRepo.Permissions };
     }

@@ -36,6 +36,7 @@ public sealed partial class DatabaseManager : IDisposable
     public CategoryRepository    Categories  { get; }
     public ConstructorRepository Constructor { get; }
     public PermissionService     Permissions { get; }
+    internal ChangePoller.Position LogAtMount { get; }
 
     /// <summary>Режим журнала SQLite после монтирования («wal» локально, «delete» на сетевом
     /// пути); у PostgreSQL — пусто. Расхождение с ожидаемым пишется в журнал диагностики.</summary>
@@ -47,6 +48,8 @@ public sealed partial class DatabaseManager : IDisposable
     // Фоновые чистки, запущенные при монтировании (автоочистка журнала и очереди задач).
     // Их обязан дождаться Dispose — см. WaitMaintenance.
     private readonly List<Task> _maintenance = [];
+    private readonly CancellationTokenSource _stopMaintenance = new();
+    private readonly CancellationTokenSource? _stopRepair;
     private static int _sqliteCount;
     private int _disposed;
     internal static int OpenSqliteCount => Volatile.Read(ref _sqliteCount);
@@ -70,18 +73,21 @@ public sealed partial class DatabaseManager : IDisposable
             // Серверная БД: журнал/прагмы/VACUUM — забота сервера (MVCC, autovacuum).
             // Схему внутри уже созданной администратором базы строит Migrate() —
             // набор миграций PgAppDbContext (Database/Migrations/Pg). Замок миграций
-            // на PG — advisory-lock сессии: смерть убитого процесса снимает его сама,
-            // аналог ClearStaleMigrationsLock не нужен.
+            // на PG действует только в транзакции. При актуальной схеме не блокируем
+            // таблицу истории обновлений даже на время холостого вызова Migrate.
             IsShared = true;
             Context  = new PgAppDbContext(path);
             stage?.Invoke($"Подключаюсь к серверу «{name}»…", null);
             var pending = Context.Database.GetPendingMigrations().ToList();
-            var t       = Stopwatch.StartNew();
-            Context.Database.Migrate();
             if (pending.Count > 0)
+            {
+                using var slot = MountQueue.EnterHeavyStage(stage, "Обновление базы", name);
+                var t = Stopwatch.StartNew();
+                Context.Database.Migrate();
                 migrated = new MigrationReport(
                     Context.Database.GetAppliedMigrations().Where(m => !pending.Contains(m)).LastOrDefault() ?? "(пусто)",
                     pending[^1], pending.Count, t.Elapsed);
+            }
         }
         else
         {
@@ -143,10 +149,6 @@ public sealed partial class DatabaseManager : IDisposable
                 CompactWithProgress(Context, path, name, stage,
                                     minFreeBytes: CompactMinFreeBytes, minFreeRatio: CompactMinFreeRatio,
                                     alwaysAboveBytes: CompactAlwaysAboveBytes, maxLiveBytes: AutoCompactMaxLiveBytes);
-
-            // Автоперенос журнала на подключениях выключен — журнал открытой базы переносит в
-            // файл фоновый WalCheckpointer (см. AppDbContext.ApplyConnectionPragmas).
-            WalCheckpointer.Watch(path);
         }
 
         // Пользователи/права этой базы: регистрируем текущего пользователя (первый
@@ -172,11 +174,6 @@ public sealed partial class DatabaseManager : IDisposable
 
         if (IsShared && !Context.IsPostgres) Context.ExpectedBaseId = Constructor.MountedBaseId;
 
-        // Незавершенный generic-перенос (kill посреди пакетной заливки из БД другого
-        // провайдера) оставляет частичную копию под маркером crossmove.pending.* —
-        // доудаляем ее при монтировании (источник переносом не тронут).
-        Constructor.SweepUnfinishedCrossMove();
-
         // Сводка дней календаря: пустые дни после удалений (триггер удаления только уменьшает
         // счетчик) убираются здесь. Сбой не мешает работе — чтение нули и так пропускает, а
         // общая база в этот момент может быть занята чужой записью.
@@ -188,11 +185,25 @@ public sealed partial class DatabaseManager : IDisposable
         // базах первое построение проекции календаря — минуты: репортим этап и процент по
         // обработанным строкам (total=0 — тяжелая фаза началась, объем еще неизвестен).
         var calendarWatch = Stopwatch.StartNew();
-        Constructor.MigrateAndBackfillCalendarDates((done, total) => stage?.Invoke(
-            total > 0
-                ? $"Индексирую календарь «{name}»\n{done:N0} из {total:N0}"
-                : $"Индексирую календарь «{name}»…",
-            total > 0 ? Math.Min(0.99, done / (double)total) : null));
+        IDisposable? calendarSlot = null;
+        var lastPercent = -1;
+        long lastUpdate = 0;
+        try
+        {
+            Constructor.MigrateAndBackfillCalendarDates((done, total) =>
+            {
+                if (stage is null) return;
+                calendarSlot ??= MountQueue.EnterHeavyStage(stage, "Индексирую календарь", name);
+                var part = total > 0 ? Math.Min(0.99, done / (double)total) : (double?)null;
+                var percent = (int)((part ?? -1) * 100);
+                if (lastPercent == percent && Stopwatch.GetElapsedTime(lastUpdate).TotalSeconds < 5) return;
+                lastPercent = percent;
+                lastUpdate = Stopwatch.GetTimestamp();
+                stage(total > 0 ? $"Индексирую календарь «{name}»\n{done:N0} из {total:N0}"
+                    : $"Индексирую календарь «{name}»…", part);
+            });
+        }
+        finally { calendarSlot?.Dispose(); }
         var calendar = calendarWatch.Elapsed;
 
         // Разметка ролей разделов: поля с двумя ролями сразу, лишние исполнители (раньше их
@@ -202,28 +213,53 @@ public sealed partial class DatabaseManager : IDisposable
         // календарных дат: та переводит legacy-«Дату» из text в date, и до нее починка сняла
         // бы с такого поля роль как с несовместимого.
         Constructor.RepairTaskFieldRoles();
-        // Автоочистка журнала по возрасту (политика в db_meta, задается администратором):
-        // в фоне на свежем подключении — старт не блокируется.
-        _maintenance.Add(
-            Constructor.ApplyChangeLogRetention(Permissions.RetentionEnabled, Permissions.RetentionMonths));
-
-        // Очередь уведомлений по задачам: события старше квартала доставлять уже некому и
-        // незачем. Тоже в фоне и тоже best-effort.
-        _maintenance.Add(Constructor.ApplyTaskEventsRetention());
-
-        // NULL в «Названии» записей старых файлов и числа, записанные показом, — разовые ремонты
-        // в фоне, друг за другом на одном подключении (см. RepairNullTitles, RepairFormattedNumbers).
-        if (provider != "postgres")
-            _maintenance.Add(RepairNullTitles(Context).ContinueWith(_ => RepairFormattedNumbers(Context)).Unwrap());
-
         Categories.SeedDefaults();
 
         // Сведения о файле для «Управления базой данных» — снимаем здесь, на потоке монтирования.
         if (provider != "postgres") ReadStorage();
 
+        // Правка между показом первого экрана и первым тиком поллера тоже должна дойти.
+        // Используем уже открытое подключение и для двух отметок ремонта старого файла.
+        bool repair;
+        Context.Database.OpenConnection();
+        try
+        {
+            var connection = Context.Database.GetDbConnection();
+            LogAtMount = ChangePoller.ReadPosition(connection, Context.IsPostgres);
+            repair = !Context.IsPostgres && NeedsLegacyRepair(connection);
+        }
+        finally { Context.Database.CloseConnection(); }
         MountDuration = watch.Elapsed;
         LogMounted(migrated, calendar);
-        if (provider == "sqlite") Interlocked.Increment(ref _sqliteCount);
+
+        // До успешного подключения база не принадлежит окну. При отказе
+        // наблюдателю и фоновым задачам было бы некому послать остановку.
+        if (provider == "sqlite")
+        {
+            WalCheckpointer.Watch(path);
+            Interlocked.Increment(ref _sqliteCount);
+        }
+
+        // Незавершенный generic-перенос (kill посреди пакетной заливки из БД другого
+        // провайдера) оставляет частичную копию под маркером crossmove.pending.* —
+        // доудаляем ее при монтировании (источник переносом не тронут).
+        _maintenance.Add(Constructor.ResumePendingAsync(name, _stopMaintenance.Token));
+
+        if (repair)
+        {
+            _stopRepair = new();
+            _maintenance.Add(RepairLegacyValuesAsync(path, Context.ExpectedBaseId, name, _stopRepair.Token));
+        }
+
+        // Автоочистка журнала по возрасту (политика в db_meta, задается администратором):
+        // в фоне на свежем подключении — старт не блокируется.
+        _maintenance.Add(
+            Constructor.ApplyChangeLogRetention(Permissions.RetentionEnabled, Permissions.RetentionMonths,
+                                                name, _stopMaintenance.Token));
+
+        // Очередь уведомлений по задачам: события старше квартала доставлять уже некому и
+        // незачем. Тоже в фоне и тоже best-effort.
+        _maintenance.Add(Constructor.ApplyTaskEventsRetention(name, _stopMaintenance.Token));
     }
 
     // Одна запись на монтирование — история работы с базами в журнале диагностики: где лежит,
@@ -298,8 +334,15 @@ public sealed partial class DatabaseManager : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _stopMaintenance.Cancel();
         if (Provider == "sqlite") Interlocked.Decrement(ref _sqliteCount);
+        // Небольшой начатый ремонт, как и раньше, успевает завершиться при
+        // быстром закрытии. Если он еще в очереди, не ждем чужих операций.
+        _stopRepair?.CancelAfter(TimeSpan.FromSeconds(1));
         WaitMaintenance();
+        _stopRepair?.Cancel();
+        _stopRepair?.Dispose();
+        _stopMaintenance.Dispose();
         // Файл по этому адресу могут подменить другой базой — номер связи перечитается.
         ConstructorRepository.ForgetRelationBaseId(Context.DbPath);
         Context.Dispose();
@@ -387,150 +430,6 @@ public sealed partial class DatabaseManager : IDisposable
         }
     }
 
-    // Разовый ремонт данных: в старых файлах встречаются записи с NULL в db_records.Title
-    // (колонка объявлена NOT NULL DEFAULT '' с миграции AddRecordTitleAndDescription, но
-    // файлы, созданные до нее иным путем, ограничения не несут). EF при чтении такой строки
-    // в сущность падает «The data is NULL at ordinal» — так рушилось открытие панели записи
-    // (crash.log). Проекции страниц терпят NULL сами (COALESCE), а здесь чиним источник:
-    // один раз на файл (флаг в db_meta), в фоне на свежем подключении, и сначала ЧТЕНИЕМ —
-    // UPDATE держал бы write-замок общей базы на весь скан таблицы, а NULL в ней, как
-    // правило, нет.
-    private const string TitleRepairKey = "repair.title-null";
-
-    private static Task RepairNullTitles(AppDbContext db)
-    {
-        var path = db.DbPath;
-        return Task.Run(() =>
-        {
-            try
-            {
-                using var ctx = new AppDbContext(path) { ExpectedBaseId = db.ExpectedBaseId };
-                ctx.ApplyPerformancePragmas();
-                ctx.Database.OpenConnection();
-                try
-                {
-                    var conn = ctx.Database.GetDbConnection();
-                    if (ReadMetaLong(conn, TitleRepairKey) is not null) return;
-                    using (var probe = conn.CreateCommand())
-                    {
-                        probe.CommandText = "SELECT 1 FROM db_records WHERE \"Title\" IS NULL LIMIT 1;";
-                        if (probe.ExecuteScalar() is not null)
-                        {
-                            using var fix = conn.CreateCommand();
-                            fix.CommandText = "UPDATE db_records SET \"Title\" = '' WHERE \"Title\" IS NULL;";
-                            var n = fix.ExecuteNonQuery();
-                            Log.Information("Ремонт «Название» в {Path:l}: пустых значений вместо NULL — {Count}", path, n);
-                        }
-                    }
-                    using var mark = conn.CreateCommand();
-                    mark.CommandText = "INSERT INTO db_meta (\"Key\", \"Value\") VALUES ('" + TitleRepairKey + "', '1') " +
-                                       "ON CONFLICT(\"Key\") DO UPDATE SET \"Value\" = '1';";
-                    mark.ExecuteNonQuery();
-                }
-                finally { ctx.Database.CloseConnection(); }
-            }
-            catch { /* best-effort: повторится при следующем монтировании */ }
-        });
-    }
-
-    // Разовый ремонт данных: числа, записанные ПОКАЗОМ. До 15.09.2026 панель записи при каждом
-    // открытии принимала отложенный TextChanged поля «Число» за правку и писала в базу
-    // отформатированную строку («1 234 567,50 ₽») вместо числа — у всех свойств с форматом показа
-    // (разряды, деньги, проценты; «обычное число» показывается как есть и не пострадало). На
-    // экране такое значение выглядит так же, но для сортировки, фильтра, экспорта и расширений
-    // это текст, а в панели его нельзя править: фильтр ввода числа не пропускает буквы.
-    // Чинятся значения таких полей, которые не число, но разбираются TryParseDisplay по формату
-    // поля; прочий текст (после смены типа из текстового) не трогается. Один раз на файл (флаг в
-    // db_meta), в фоне на свежем подключении, сначала чтением — как RepairNullTitles. Кандидаты
-    // отбираются GLOB по индексу (FieldId, Value): в здоровом поле совпадений нет, и запись не идет.
-    private const string NumberRepairKey = "repair.number-display";
-
-    private static Task RepairFormattedNumbers(AppDbContext db)
-    {
-        var path = db.DbPath;
-        return Task.Run(() =>
-        {
-            try
-            {
-                using var ctx = new AppDbContext(path) { ExpectedBaseId = db.ExpectedBaseId };
-                ctx.ApplyPerformancePragmas();
-                ctx.Database.OpenConnection();
-                try
-                {
-                    var conn = ctx.Database.GetDbConnection();
-                    if (ReadMetaLong(conn, NumberRepairKey) is not null) return;
-
-                    var repaired = 0;
-                    foreach (var (fieldId, format) in FormattedNumberFields(conn))
-                        repaired += RepairFieldValues(conn, fieldId, format);
-                    if (repaired > 0)
-                        Log.Information("Ремонт чисел в {Path:l}: значений, записанных показом вместо числа, — {Count}", path, repaired);
-
-                    using var mark = conn.CreateCommand();
-                    mark.CommandText = "INSERT INTO db_meta (\"Key\", \"Value\") VALUES ('" + NumberRepairKey + "', '1') " +
-                                       "ON CONFLICT(\"Key\") DO UPDATE SET \"Value\" = '1';";
-                    mark.ExecuteNonQuery();
-                }
-                finally { ctx.Database.CloseConnection(); }
-            }
-            catch { /* best-effort: повторится при следующем монтировании */ }
-        });
-    }
-
-    // Поля «Число» с форматом показа: у «обычного числа» показ равен хранению, чинить нечего.
-    private static List<(int Id, Core.Models.NumberFormat Format)> FormattedNumberFields(System.Data.Common.DbConnection conn)
-    {
-        var fields = new List<(int, Core.Models.NumberFormat)>();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT \"Id\", \"ConfigJson\" FROM db_fields WHERE \"FieldType\" = 'number';";
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read())
-        {
-            var format = Core.Models.NumberFormatValue.FromConfig(reader.IsDBNull(1) ? null : reader.GetString(1));
-            if (format.Kind != Core.Models.NumberFormatKind.Plain) fields.Add((reader.GetInt32(0), format));
-        }
-        return fields;
-    }
-
-    private static int RepairFieldValues(System.Data.Common.DbConnection conn, int fieldId, Core.Models.NumberFormat format)
-    {
-        var fixes = new List<(int RecordId, string Value)>();
-        using (var cmd = conn.CreateCommand())
-        {
-            // Кандидаты — значения, в которых есть что-то кроме цифр, знака и разделителей.
-            cmd.CommandText = "SELECT \"RecordId\", \"Value\" FROM db_field_values WHERE \"FieldId\" = @f AND \"Value\" GLOB '*[^0-9.,-]*';";
-            var pf = cmd.CreateParameter(); pf.ParameterName = "@f"; pf.Value = fieldId; cmd.Parameters.Add(pf);
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-            {
-                var raw = reader.IsDBNull(1) ? "" : reader.GetString(1);
-                if (Core.Exporters.TableWriters.WriterHelpers.TryNumber(raw, out _)) continue;
-                if (!Core.Models.NumberFormatValue.TryParseDisplay(raw, format, format.DecimalSeparator, out var storage)) continue;
-                if (!Core.Exporters.TableWriters.WriterHelpers.TryNumber(storage, out _)) continue;
-                fixes.Add((reader.GetInt32(0), storage));
-            }
-        }
-        if (fixes.Count == 0) return 0;
-
-        using var tx = conn.BeginTransaction();
-        using (var upd = conn.CreateCommand())
-        {
-            upd.Transaction = tx;
-            upd.CommandText = "UPDATE db_field_values SET \"Value\" = @v WHERE \"RecordId\" = @r AND \"FieldId\" = @f;";
-            var pv = upd.CreateParameter(); pv.ParameterName = "@v"; upd.Parameters.Add(pv);
-            var pr = upd.CreateParameter(); pr.ParameterName = "@r"; upd.Parameters.Add(pr);
-            var pf = upd.CreateParameter(); pf.ParameterName = "@f"; pf.Value = fieldId; upd.Parameters.Add(pf);
-            foreach (var (recordId, value) in fixes)
-            {
-                pv.Value = value;
-                pr.Value = recordId;
-                upd.ExecuteNonQuery();
-            }
-        }
-        tx.Commit();
-        return fixes.Count;
-    }
-
     // Прагмы скорости (на соединение):
     //  • synchronous=NORMAL — с WAL безопасно и заметно быстрее коммитов (импорт пачками);
     //  • temp_store=MEMORY  — временные индексы/сортировки в RAM, не на диск;
@@ -590,45 +489,51 @@ public sealed partial class DatabaseManager : IDisposable
         var pending = db.Database.GetPendingMigrations().ToList();
 
         // Для записи в журнал: откуда и куда двигаем схему и сколько это заняло.
-        var from    = db.Database.GetAppliedMigrations().LastOrDefault() ?? "(пусто)";
+        var from    = pending.Count > 0 ? db.Database.GetAppliedMigrations().LastOrDefault() ?? "(пусто)" : "";
         var to      = pending.Count > 0 ? pending[^1] : "";
         var planned = pending.Count;
         var watch   = Stopwatch.StartNew();
 
-        // Тяжелая SchemaCompact (разовая перекладка миллионов строк) идет СОБСТВЕННЫМ
-        // возобновляемым конвейером (партиал DatabaseManager.SchemaCompact.cs): порции с
-        // чекпоинтами — выключение программы в любой момент теряет максимум последнюю
-        // порцию, при следующем запуске перекладка продолжается с места остановки.
-        // Одна EF-транзакция на все, как раньше, при убийстве процесса откатывалась
-        // целиком — на больших базах обновление могло не завершиться никогда.
-        if (pending.Contains(SchemaCompactId))
+        if (planned > 0)
         {
-            // Дешевые миграции ДО SchemaCompact (мосты со старых схем) — обычным путем.
-            var idx = pending.IndexOf(SchemaCompactId);
-            if (idx > 0)
-                db.GetService<IMigrator>().Migrate(pending[idx - 1]);
-
-            RunResumableSchemaCompact(db, path, name, stage);
-            pending = db.Database.GetPendingMigrations().ToList();
-        }
-
-        // Остальные (дешевые) миграции — обычным Migrate().
-        if (pending.Count > 0)
-        {
-            // Держим соединение открытым: прагмы, счетчик прогресса и Migrate()
-            // гарантированно работают на ОДНОМ физическом подключении (а не через пул).
-            db.Database.OpenConnection();
-            try
+            using var slot = MountQueue.EnterHeavyStage(stage, "Обновление базы", name);
+            // Во время ожидания другой экземпляр мог завершить прежние этапы.
+            if (slot is not null) pending = db.Database.GetPendingMigrations().ToList();
+            // Тяжелая SchemaCompact (разовая перекладка миллионов строк) идет СОБСТВЕННЫМ
+            // возобновляемым конвейером (партиал DatabaseManager.SchemaCompact.cs): порции с
+            // чекпоинтами — выключение программы в любой момент теряет максимум последнюю
+            // порцию, при следующем запуске перекладка продолжается с места остановки.
+            // Одна EF-транзакция на все, как раньше, при убийстве процесса откатывалась
+            // целиком — на больших базах обновление могло не завершиться никогда.
+            if (pending.Contains(SchemaCompactId))
             {
-                db.ApplyMigrationPragmas();
-                using (SqliteStageProgress.ForMigration(db, path, name, stage))
-                    db.Database.Migrate();
+                // Дешевые миграции ДО SchemaCompact (мосты со старых схем) — обычным путем.
+                var idx = pending.IndexOf(SchemaCompactId);
+                if (idx > 0)
+                    db.GetService<IMigrator>().Migrate(pending[idx - 1]);
+
+                RunResumableSchemaCompact(db, path, name, stage);
+                pending = db.Database.GetPendingMigrations().ToList();
             }
-            finally
+
+            // Остальные (дешевые) миграции — обычным Migrate().
+            if (pending.Count > 0)
             {
-                db.Database.CloseConnection();
+                // Держим соединение открытым: прагмы, счетчик прогресса и Migrate()
+                // гарантированно работают на ОДНОМ физическом подключении (а не через пул).
+                db.Database.OpenConnection();
+                try
+                {
+                    db.ApplyMigrationPragmas();
+                    using (SqliteStageProgress.ForMigration(db, path, name, stage))
+                        db.Database.Migrate();
+                }
+                finally
+                {
+                    db.Database.CloseConnection();
+                }
+                SetNeedsCompact(db);
             }
-            SetNeedsCompact(db);
         }
         // История актуальна — Migrate() НЕ зовем. Холостой вызов не бесплатен: EF 9 и без ожидающих
         // миграций берет замок __EFMigrationsLock (две записи в общий файл на каждое монтирование
@@ -768,6 +673,16 @@ public sealed partial class DatabaseManager : IDisposable
             return;
         }
 
+        using var slot = MountQueue.EnterHeavyStage(stage, "Сжимаю файл", name);
+        using var measure = Core.BackgroundMetrics.Compact.Measure();
+        if (slot is not null)
+        {
+            // Решение о сжатии могло устареть за время ожидания.
+            (freeBytes, freeRatio) = SqliteMaintenance.ReadFreeSpace(db);
+            liveBytes = Math.Max(0, new FileInfo(path).Length - freeBytes);
+            if (freeBytes <= minFreeBytes || freeRatio < minFreeRatio && freeBytes < alwaysAboveBytes
+                || liveBytes > maxLiveBytes || CompactRoomProblem(path, liveBytes) is not null) return;
+        }
         Vacuum(db, path, name, stage);
     }
 
@@ -825,11 +740,18 @@ public sealed partial class DatabaseManager : IDisposable
     /// busy_timeout истек) — SqliteException «database is locked» наверх, файл цел: VACUUM
     /// транзакционен.
     /// </summary>
-    public static void CompactFile(string path, string name, Action<string, double?>? stage)
+    public static void CompactFile(string path, string name, Action<string, double?>? stage, int expectedBaseId = 0)
     {
         AppDbContext.ResetPool(path);
-        using var db = new AppDbContext(path);
+        using var db = new AppDbContext(path) { ExpectedBaseId = expectedBaseId };
         db.ApplyBulkPerformancePragmas();
+        if (expectedBaseId > 0)
+        {
+            var rights = new PermissionService(db);
+            rights.Reload(notify: false);
+            if (!rights.IsAdmin)
+                throw new InvalidOperationException("Сжать файл может только администратор базы.");
+        }
         Vacuum(db, path, name, stage);
         AppDbContext.ResetPool(path);
     }

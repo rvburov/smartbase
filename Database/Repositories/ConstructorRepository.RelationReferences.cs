@@ -77,20 +77,81 @@ public partial class ConstructorRepository
         return CountReferences(edges, restrictOnly);
     }
 
-    // Ссылки по свойствам-связям этой базы: один запрос группирует найденные ребра по свойству и
-    // считает разных источников, отбор свойств (запрет, есть ли такое свойство) — в памяти.
-    private List<RelationReference> CountReferences(IQueryable<DbRecordLinkEntity> edges, bool restrictOnly)
+    private const int TargetPage = 4096;
+
+    // У соседней базы может быть несколько миллионов разных целей. Для вопроса
+    // «есть ли ссылка» достаточно первой подходящей порции. Обе базы открыты
+    // отдельно, поэтому чтение целей не прерывает перебор ссылок.
+    internal bool HasIncomingAcrossBases(ConstructorRepository owner, int targetDbId, IReadOnlyCollection<int> collections)
+    {
+        var targets = db.DbRecordLinks.Where(l => l.TargetDbId == targetDbId).Select(l => l.ToRecordId).Distinct();
+        return targets.AsEnumerable().Chunk(TargetPage).Any(ids => owner.RecordIdsInCollections(ids, collections).Count != 0);
+    }
+
+    internal List<RelationReference> IncomingAcrossBases(ConstructorRepository owner, int targetDbId,
+        IReadOnlyCollection<int> collections, IReadOnlyCollection<int> exclude)
+    {
+        if (collections.Count == 0) return [];
+        var edges = db.DbRecordLinks.AsNoTracking().Where(l => l.TargetDbId == targetDbId);
+        var sample = edges.Select(l => l.ToRecordId).Distinct().OrderBy(id => id).Take(TargetPage + 1).ToList();
+        if (sample.Count <= TargetPage)
+        {
+            var matches = owner.RecordIdsInCollections(sample, collections);
+            return IncomingReferences(matches, [targetDbId], excludedSourceCollections: exclude);
+        }
+
+        if (exclude.Count != 0)
+        {
+            var excluded = exclude.ToList();
+            edges = edges.Where(l => !db.DbRecords.Any(r => r.Id == l.FromRecordId && excluded.Contains(r.CollectionId)));
+        }
+
+        // Для плотных связей читаем по индексу (поле, источник, база, цель).
+        // Один источник может ссылаться на тысячи целей в нескольких порциях.
+        // Не складываем COUNT(DISTINCT ...) по порциям, а считаем совпавшую пару
+        // «поле + источник» один раз во всем упорядоченном потоке.
+        Dictionary<int, int> Counts()
+        {
+            var byField = new Dictionary<int, int>();
+            (int Field, int Source)? last = null;
+            var rows = edges.OrderBy(l => l.FieldId).ThenBy(l => l.FromRecordId).ThenBy(l => l.ToRecordId)
+                .Select(l => new { l.FieldId, l.FromRecordId, l.ToRecordId });
+            foreach (var part in rows.AsEnumerable().Chunk(TargetPage))
+            {
+                var ids = part.Select(l => l.ToRecordId).Distinct().ToArray();
+                var found = owner.RecordIdsInCollections(ids, collections).ToHashSet();
+                foreach (var edge in part)
+                {
+                    var pair = (edge.FieldId, edge.FromRecordId);
+                    if (last == pair || !found.Contains(edge.ToRecordId)) continue;
+                    last = pair;
+                    byField[edge.FieldId] = byField.GetValueOrDefault(edge.FieldId) + 1;
+                }
+            }
+            return byField;
+        }
+        var target = owner.RelationLifecycleContext.Database;
+        target.OpenConnection();
+        try { return CountReferences(edges, restrictOnly: false, stream: Counts); }
+        finally { target.CloseConnection(); }
+    }
+
+    // Для небольшого числа целей группировку выполняет сама база.
+    private List<RelationReference> CountReferences(IQueryable<DbRecordLinkEntity> edges, bool restrictOnly,
+        Func<Dictionary<int, int>>? stream = null)
     {
         var fields = db.DbFields.AsNoTracking().Where(f => f.FieldType == "relation").ToList()
             .Select(f => (Field: f, Config: RelationConfig.FromConfig(f.ConfigJson)))
             .Where(p => !restrictOnly || p.Config?.RestrictDelete == true)
             .ToDictionary(p => p.Field.Id);
         if (fields.Count == 0) return [];
-        var counts = edges.GroupBy(l => l.FieldId)
-            .Select(g => new { FieldId = g.Key, Sources = g.Select(l => l.FromRecordId).Distinct().Count() })
-            .ToList();
-        var counted = counts.Where(c => fields.ContainsKey(c.FieldId))
-            .Select(c => (fields[c.FieldId].Field, Restrict: fields[c.FieldId].Config?.RestrictDelete == true, c.Sources))
+        var counts = stream is null
+            ? edges.GroupBy(l => l.FieldId)
+                .Select(g => new { FieldId = g.Key, Sources = g.Select(l => l.FromRecordId).Distinct().Count() })
+                .ToDictionary(c => c.FieldId, c => c.Sources)
+            : stream();
+        var counted = counts.Where(c => fields.ContainsKey(c.Key))
+            .Select(c => (fields[c.Key].Field, Restrict: fields[c.Key].Config?.RestrictDelete == true, Sources: c.Value))
             .ToList();
         if (counted.Count == 0) return [];
         var collectionIds = counted.Select(c => c.Field.CollectionId).Distinct().ToList();
@@ -138,15 +199,16 @@ public partial class ConstructorRepository
 
     // Перенос коллекции или ветки в другую базу удаляет оригинал: ссылки извне на ее записи
     // обрываются, и связь с запретом удаления держит перенос так же, как удаление.
-    private void EnsureMoveAllowed(string sourceDbPath, Func<ConstructorRepository, IReadOnlyCollection<int>> collections,
+    private IReadOnlyCollection<int> EnsureMoveAllowed(string sourceDbPath, int sourceDbId, Func<ConstructorRepository, IReadOnlyCollection<int>> collections,
                                    bool group = false)
     {
-        using var context = new AppDbContext(sourceDbPath);
+        using var context = OpenTransferSource(sourceDbPath, sourceDbId);
         var source = TransferRepository(context);
         if (group) source.Demand(PermAction.DeleteCollection);
         var ids = collections(source);
         foreach (var id in ids) source.Demand(PermAction.DeleteCollection, id);
         source.EnsureDeleteAllowedForCollections(ids, move: true);
+        return ids;
     }
 
     private ConstructorRepository TransferRepository(AppDbContext context)

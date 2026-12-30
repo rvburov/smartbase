@@ -36,6 +36,35 @@ public sealed class MountQueue : IDisposable
     private bool _disposed;
     private readonly HashSet<int> _forgotten = [];
 
+    private const string WaitingForWork = "В очереди · ";
+
+    // Вызывается потоком монтирования перед самой тяжелой фазой, без транзакции.
+    // Обычное открытие файла не ждет дублирования другой базы. Вложенное открытие
+    // из текущей команды (без канала прогресса) не занимает второе место.
+    internal static IDisposable? EnterHeavyStage(Action<string, double?>? stage, string phase, string name)
+    {
+        if (stage is null) return null;
+        using var cancel = new CancellationTokenSource();
+        var entry = Core.HeavyWorkQueue.Shared.EnterAsync(phase, name, ct: cancel.Token, publish: false);
+        try
+        {
+            // От ожидания места не должен сработать сторож зависшей сетевой базы.
+            while (!entry.IsCompleted)
+            {
+                stage(WaitingForWork + phase, null);
+                entry.Wait(TimeSpan.FromSeconds(5));
+            }
+            stage(phase + $" «{name}»…", null);
+            return entry.GetAwaiter().GetResult();
+        }
+        catch
+        {
+            cancel.Cancel();
+            entry.GetAwaiter().GetResult()?.Dispose();
+            throw;
+        }
+    }
+
     public MountQueue(Workspace ws)
     {
         _ws = ws;
@@ -48,16 +77,18 @@ public sealed class MountQueue : IDisposable
         {
             if (_disposed) return;
             var id = _jobPrefix + dbId;
-            if (_forgotten.Contains(dbId) || !_status.TryGetValue(dbId, out var status)) Core.BackgroundJobs.Finish(id);
+            // Сжатие файла уже отображает общая очередь, включая ожидание и результат.
+            if (_forgotten.Contains(dbId) || !_status.TryGetValue(dbId, out var status)
+                || status.State == ItemState.Maintenance) Core.BackgroundJobs.Finish(id);
             else if (status.State == ItemState.Failed)
             {
                 // «Убрать» подтверждает ошибку: новый текст обратного отсчета не возвращает ее.
                 if (!stateChanged && !Core.BackgroundJobs.All.Any(j => j.Id == id)) return;
                 Core.BackgroundJobs.Fail(id, "Подключение базы", $"{status.Name}: {status.Text}");
             }
-            else Core.BackgroundJobs.Report(id,
-                status.State == ItemState.Maintenance ? "Обслуживание базы" : "Подключение базы",
-                $"{status.Name}: {status.Text}");
+            else Core.BackgroundJobs.Report(id, "Подключение базы",
+                $"{status.Name}: {status.Text}", waiting: status.State == ItemState.Queued ||
+                    status.Text.StartsWith(WaitingForWork, StringComparison.Ordinal));
         }
     }
 
@@ -144,21 +175,22 @@ public sealed class MountQueue : IDisposable
     /// <paramref name="work"/> получает stage-колбэк формата DatabaseManager.Open («Фаза\nинфо»)
     /// и возвращает текст ошибки (null — успех); исключения тоже становятся ошибкой. Ошибка
     /// уходит в <see cref="MaintenanceFinished"/> — MainWindow покажет карточку. Базу, которая
-    /// сейчас в очереди или монтируется, не трогаем (false).
+    /// сейчас в очереди или монтируется, не трогаем (null). Место общей очереди
+    /// удерживаем до окончания работы с файлом.
     /// </summary>
-    public bool RunMaintenance(DatabaseRefEntity entry, Func<Action<string, double?>, string?> work)
+    internal Task<bool>? RunMaintenance(DatabaseRefEntity entry, Func<Action<string, double?>, string?> work)
     {
         lock (_gate)
         {
-            if (_ws.Get(entry.Id) is not null) return false;              // не отцеплена
-            if (_disposed || _active.Contains(entry.Id)) return false;
+            if (_ws.Get(entry.Id) is not null) return null;              // не отцеплена
+            if (_disposed || _active.Contains(entry.Id)) return null;
             if (_status.TryGetValue(entry.Id, out var s) && s.State is ItemState.Mounting or ItemState.Maintenance)
-                return false;
+                return null;
             _status[entry.Id] = new ItemStatus(entry.Id, entry.Name, ItemState.Maintenance, "сжимаю файл…");
         }
         Changed?.Invoke(entry.Id, true);
 
-        Task.Run(() =>
+        return Task.Run(() =>
         {
             string? error;
             try { error = work((msg, frac) => OnMaintenanceStage(entry, msg, frac)); }
@@ -172,8 +204,8 @@ public sealed class MountQueue : IDisposable
             // списке настроек. Отключенную за время обслуживания базу не подключаем заново.
             Enqueue(entry, afterMaintenance: true);
             MaintenanceFinished?.Invoke(entry.Id, error);
+            return error is null;
         });
-        return true;
     }
 
     /// <summary>Обслуживание завершено: (dbId, текст ошибки или null при успехе). Из фонового потока.</summary>
@@ -362,6 +394,7 @@ public sealed class MountQueue : IDisposable
     // с процентами «≈ 2 мин» читается однозначно).
     private static string ShortText(string phase, string info, double? frac)
     {
+        if (phase.StartsWith(WaitingForWork, StringComparison.Ordinal)) return phase;
         var p = phase.StartsWith("Обновление")           ? "Обновление"
               : phase.StartsWith("Сжимаю файл")          ? "Сжатие"
               : phase.StartsWith("Индексирую календарь") ? "Индексация"

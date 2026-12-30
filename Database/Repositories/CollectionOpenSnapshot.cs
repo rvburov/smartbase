@@ -30,4 +30,7 @@ public sealed record CollectionOpenSnapshot(
     int                                          RecordCount,
     int                                          VisibleRecordCount,
     bool                                         CountIsEstimate = false,
-    List<string>?                                UserOptions = null);
+    List<string>?                                UserOptions = null,
+    // При отложенном счете вместо оформления всей коллекции читаем только наличие
+    // скрытых записей. Цвета и выравнивание придут со страницами видимого окна.
+    bool?                                        HasHidden = null);

@@ -10,18 +10,7 @@
              навбаром не рисуем — ее рисует MainWindow (как в календаре). -->
         <comp:NavbarTasks Grid.Row="0" x:Name="NavbarControl" />
 
-        <Grid Grid.Row="1">
-            <tasks:TaskListView x:Name="TaskList" />
-
-            <!-- Блокируем повторные команды только во время массовой записи. -->
-            <Border x:Name="LoadingOverlay" IsVisible="False" Background="{StaticResource BrushBg}">
-                <TextBlock Text="Загрузка…"
-                           Foreground="{StaticResource BrushSecondaryText}"
-                           Margin="24,16"
-                           HorizontalAlignment="Left"
-                           VerticalAlignment="Top" />
-            </Border>
-        </Grid>
+        <tasks:TaskListView Grid.Row="1" x:Name="TaskList" />
 
     </Grid>
 

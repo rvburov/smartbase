@@ -31,21 +31,44 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     private const int ShallowSkip = 2_000;
 
     /// <summary>До скольких строк выделение диапазона читается СИНХРОННО, без фона
-    /// (<c>TableView.CellSelection</c> берет значение отсюда). Кеш обязан вмещать такой диапазон,
-    /// иначе синхронный путь пойдет читать строки из базы прямо на UI-потоке.</summary>
+    /// из готового кеша. При промахе <c>TableView.CellSelection</c> читает
+    /// диапазон в фоне, даже если он небольшой.</summary>
     internal const int SyncRangeRows = RowPaging.SyncRangeRows;
 
     private int _maxPages;
 
     private readonly ConstructorRepository _repo;
+    private readonly Task _priorEdits = Task.CompletedTask;
     private readonly int                   _collectionId;
     private List<DbField>                  _fields;          // меняется SetFields (свойство создано, удалено, сменило тип)
+    private bool _hasDerived;
+    private bool _directCaptions;
     private readonly bool                  _excludeHidden;   // исключать скрытые записи (окно «Отображение записей»)
     private readonly RowSource             _source;
     private readonly IReadOnlyList<int>?   _recordIds;       // режим списка id
     private readonly SortedRowSource?      _sorted;          // режим сортировки по индексу
 
     private readonly Dictionary<int, TableRowVm[]> _pages = [];
+    // Стили имеют тот же срок жизни, что и строки. Нельзя накапливать их с каждой
+    // прокрученной страницей: в коллекции могут быть оформлены миллионы записей.
+    private readonly Dictionary<int, RowStyle> _styles = [];
+    internal RowStyle StyleOf(int id) => _styles.GetValueOrDefault(id);
+
+    private void ForgetPageData(IEnumerable<TableRowVm> rows)
+    {
+        foreach (var row in rows)
+        {
+            _styles.Remove(row.RecordId);
+            _relLinks?.ForgetRecord(row.RecordId);
+        }
+    }
+
+    private void RememberStyles(IEnumerable<int> ids, Dictionary<int, RowStyle> styles)
+    {
+        foreach (var id in ids)
+            if (styles.TryGetValue(id, out var style)) _styles[id] = style;
+            else _styles.Remove(id);
+    }
     private readonly LinkedList<int> _lru = new();
     // page → курсор последней/первой строки страницы: keyset-загрузка соседних страниц при
     // последовательной прокрутке (конец предыдущей → вперед; начало следующей → назад). Живут и
@@ -56,23 +79,29 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     private readonly Dictionary<int, int[]?> _pageFields = [];
     // Страницы, ожидающие отложенного заполнения (показывают «Загрузка…»).
     private readonly HashSet<int> _pending = [];
+    // Прыжок вглубь нередко открывает две страницы и буфер. Только первая
+    // ищет смещение по индексу. Соседи ждут ее курсора без подключения к базе.
+    private readonly Dictionary<int, TaskCompletionSource> _seeking = [];
+    private long _dragUntil;
+    internal int DeepPageReads { get; private set; }
+    internal int PageRetries { get; private set; }
     // У страницы одна дочитка. Следующая берет уже актуальное окно колонок.
     private readonly HashSet<int> _topping = [];
     private readonly Dictionary<int, CancellationTokenSource> _pageWork = [];
     private IReadOnlyDictionary<int, string>? _sharedSchema;
-    private int[]? _allFieldIds;
+    private int[] _allFieldIds;
     // Поколение кеша: растет при Reset; фоновые загрузки со старым поколением отбрасываются.
     private int _generation;
     private int _firstPage, _lastPage = -1;
     internal void StopLoading()
     {
+        FinishOpening(false);
         _generation++;
-        foreach (var work in _pageWork.Values)
-        {
-            work.Cancel();
-            work.Dispose();
-        }
+        _dragUntil = 0;
+        foreach (var work in _pageWork.Values) _ = CancelWorkAsync(work);
         _pageWork.Clear();
+        foreach (var signal in _seeking.Values) signal.TrySetResult();
+        _seeking.Clear();
     }
 
     private CancellationToken PageToken(int page)
@@ -83,9 +112,19 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
     private void CancelPageWork(int page)
     {
+        FinishSeek(page);
         if (!_pageWork.Remove(page, out var work)) return;
-        work.Cancel();
-        work.Dispose();
+        _ = CancelWorkAsync(work);
+    }
+
+    // Запрос на отмену отмечается сразу. Обращение к серверу за отменой
+    // не должно занимать поток окна при перетаскивании полосы прокрутки.
+    private static async Task CancelWorkAsync(CancellationTokenSource work)
+    {
+        try { await work.CancelAsync().ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { Log.Debug("Не удалось прервать чтение страницы, ее ответ будет отброшен ({Error})", ex.GetType().Name); }
+        finally { work.Dispose(); }
     }
     private bool SamePage(int gen, int page, TableRowVm owner) => gen == _generation
         && _pages.TryGetValue(page, out var rows) && rows.Length > 0 && ReferenceEquals(rows[0], owner);
@@ -167,8 +206,17 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         _repo          = repo;
         _collectionId  = collectionId;
         _fields        = fields;
+        _allFieldIds   = FieldIds(fields);
+        _hasDerived    = HasDerivedFields(fields);
+        _directCaptions = DirectCaptions(fields);
         _loadGate = repo.UsesSharedCellQueue ? SharedPageReaders.GetValue(repo, static _ => new(4, 4)) : new(4, 4);
-        if (repo.UsesQueuedCellEdits) _sharedSchema = FieldTypes(fields);
+        if (repo.UsesQueuedCellEdits)
+        {
+            _sharedSchema = FieldTypes(fields);
+            // Быстрый возврат к таблице без фильтра обходит планирование запроса.
+            // Разметка готова сразу, запрос страницы видит завершение прежней правки.
+            _priorEdits = SharedCellEdits.BeforeRead(repo, collectionId);
+        }
         _excludeHidden = excludeHidden;
         _source        = source ?? (recordIds is not null ? new IdListRowSource(recordIds) : RowSource.Plain);
         _recordIds     = (_source as IdListRowSource)?.Ids;
@@ -184,6 +232,18 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
     private static Dictionary<int, string> FieldTypes(IEnumerable<DbField> fields) =>
         fields.Where(f => f.Id.HasValue).ToDictionary(f => f.Id!.Value, f => f.FieldType);
+
+    private static int[] FieldIds(IEnumerable<DbField> fields) =>
+        fields.Where(f => f.Id.HasValue).Select(f => f.Id!.Value).Order().ToArray();
+
+    // Снимок таблицы уже содержит типы всех ее полей. Без снимка
+    // (например, у отдельной проверки списка) оставляем проверку в базе.
+    private static bool DirectCaptions(List<DbField> fields) => fields.All(f => f.FieldType != "relation"
+        || RelationConfig.FromConfig(f.ConfigJson) is
+            { Auto: null, HasCondition: false, DisplayField: RelationConfig.TitleField });
+
+    private static bool HasDerivedFields(List<DbField> fields) =>
+        fields.Count == 0 || fields.Any(f => f.FieldType is "lookup" or "rollup" or "date_period");
 
     // ── Окно колонок и видимый диапазон ────────────────────────────────────────
 
@@ -214,7 +274,17 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     {
         var before = _relationFieldIds;
         _fields           = fields;
-        _allFieldIds      = null;
+        _hasDerived       = HasDerivedFields(fields);
+        _directCaptions   = DirectCaptions(fields);
+        var current = FieldIds(fields);
+        if (current.Except(_allFieldIds).Any())
+        {
+            // «Все поля» относится к прежнему снимку. Новый итог или период
+            // дочитываем при показе, даже если раньше вся таблица помещалась по ширине.
+            foreach (var page in _pages.Keys)
+                if (_pageFields.GetValueOrDefault(page) is null) _pageFields[page] = _allFieldIds;
+        }
+        _allFieldIds = current;
         if (_sharedSchema is not null)
         {
             _sharedSchema = FieldTypes(fields);
@@ -225,6 +295,8 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
                                   .Select(f => f.Id!.Value).ToArray();
         SetFieldWindow(_window);
 
+        if (_relLinks is not null)
+            foreach (var removed in before.Except(_relationFieldIds)) _relLinks.ForgetField(removed);
         var added = _relationFieldIds.Except(before).ToList();
         if (added.Count == 0 || _relLinks is null) return;
         var rows = _pages.Where(kv => !_pending.Contains(kv.Key))
@@ -247,11 +319,33 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         var p0 = first / PageSize;
         var p1 = last  / PageSize;
 
+        var moved = _firstPage != p0 || _lastPage != p1;
         (_firstPage, _lastPage) = (p0, p1);
+        if (moved)
+        {
+            // При быстром драге не оставляем за очередью десятки уже невидимых
+            // дальних страниц. Сохраняем соседний буфер в обоих направлениях.
+            if (_seeking.Count != 0)
+                foreach (var page in _seeking.Keys.ToArray())
+                    if (page < p0 - 1 || page > p1 + 1)
+                    {
+                        // Первый переход без паузы. Если пользователь увел ползунок
+                        // до ответа, ждем остановки лишь перед новым дальним поиском.
+                        if (page >= 10_000 / PageSize) _dragUntil = Environment.TickCount64 + 50;
+                        EvictPage(page);
+                    }
+            TrimLoadedColumns();
+        }
         for (var p = p0; p <= p1; p++)
         {
             if (_pages.ContainsKey(p)) { Touch(p); TopUp(p); }
             else LoadPage(p);
+            // В окно могла войти страница, которую заранее прочитали в буфер.
+            if (_opening is not null && !_pending.Contains(p) && _pages.TryGetValue(p, out var ready))
+            {
+                int slot = p == p0 ? first % PageSize : 0;
+                if (slot < ready.Length && !ready[slot].IsLoading) FinishOpening(true);
+            }
         }
 
         var ahead = RowPaging.PrefetchPage(p0, p1, _lastFirstRow, first, RowPaging.PageCount(_dataCount));
@@ -276,6 +370,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     /// краем, укоротить страницу на краю. Заполненные страницы остаются теплыми.</summary>
     public void SetCount(int exact)
     {
+        if (exact == 0) FinishOpening(false);
         _countIsEstimate = false;
         if (exact == _dataCount) return;
         ResizeTo(exact);
@@ -294,7 +389,11 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
             if (skip >= _dataCount) { DropPage(page); continue; }
             var rows = _pages[page];
             var take = Math.Min(PageSize, _dataCount - skip);
-            if (rows.Length > take) _pages[page] = rows[..take];
+            if (rows.Length > take)
+            {
+                ForgetPageData(rows.Skip(take));
+                _pages[page] = rows[..take];
+            }
         }
         CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
     }
@@ -312,12 +411,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
                 _ = RefreshLinkBatchAsync(recordIds, fields);
             return;
         }
-        foreach (var fid in _relationFieldIds)
-        {
-            if (onlyFields is not null && !onlyFields.Contains(fid)) continue;
-            _relLinks.Prime(fid, recordIds, _repo.GetLinksBatch(fid, recordIds));
-            _relLinks.PrimeTargets(fid, recordIds, _repo.GetRelationLinksBatch(fid, recordIds));
-        }
+        PrimeFromPage(recordIds, _repo.ReadPageLinks(recordIds, RelationFieldsIn(onlyFields)));
     }
 
     private readonly Dictionary<(int Record, int Field), object> _linkRequests = [];
@@ -346,7 +440,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
             {
                 var fresh = current.Where(row => _linkRequests.GetValueOrDefault((row.RecordId, field)) == token)
                     .Select(row => row.RecordId).ToList();
-                if (data.Links.TryGetValue(field, out var links)) _relLinks?.Prime(field, fresh, links);
+                if (!_relationFieldIds.Contains(field)) continue;
                 if (data.Links.Targets.TryGetValue(field, out var targets)) _relLinks?.PrimeTargets(field, fresh, targets);
             }
             foreach (var row in current) row.NotifyCellsChanged();
@@ -378,6 +472,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
                 new ConstructorRepository.RecordPage(reader.GetRecord(id) is { } r && r.CollectionId == _collectionId ? [r] : []), null);
             if (!Current() || !_repo.CanReadRelationCollection(_collectionId) || SharedCellEdits.Busy(_repo)
                 || data.Page.Records.FirstOrDefault() is not { } rec) return;
+            RememberStyles([id], data.RowStyles);
             row.SetStyle(data.CellStyles.GetValueOrDefault(id), notify: false);
             row.Fill(_repo, id, data.Values.GetValueOrDefault(id) ?? [], rec.Title ?? "",
                 rec.CreatedAt ?? "", rec.UpdatedAt ?? "", rec.CreatedBy ?? "", rec.UpdatedBy ?? "");
@@ -397,8 +492,8 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     private void PrimeFromPage(IReadOnlyList<int> recordIds, ConstructorRepository.PageLinks links)
     {
         if (_relLinks is null || recordIds.Count == 0) return;
-        foreach (var (fid, batch) in links) _relLinks.Prime(fid, recordIds, batch);
-        foreach (var (fid, batch) in links.Targets) _relLinks.PrimeTargets(fid, recordIds, batch);
+        foreach (var (fid, batch) in links.Targets)
+            if (_relationFieldIds.Contains(fid)) _relLinks.PrimeTargets(fid, recordIds, batch);
     }
 
     // Поля-связи среди запрошенных полей (null — все поля-связи коллекции); null, если связей нет.
@@ -450,8 +545,20 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     /// <summary>Сколько страниц заполнено данными за время жизни списка (для стендов).</summary>
     public int PagesFilled { get; private set; }
 
-    /// <summary>Один раз — когда первая страница заполнена данными (замер открытия таблицы).</summary>
-    public Action? FirstFilled { get; set; }
+    /// <summary>Один раз при появлении первых данных в видимой области таблицы.</summary>
+    private Action<bool>? _opening;
+    public void MeasureOpening(Action<bool>? finish)
+    {
+        _opening = finish;
+        if (_dataCount == 0 && !_countIsEstimate) FinishOpening(false);
+    }
+
+    private void FinishOpening(bool filled)
+    {
+        var finish = _opening;
+        _opening = null;
+        finish?.Invoke(filled);
+    }
 
     /// <summary>Сколько раз список менял длину и слал Reset (для стендов).</summary>
     public int Resets { get; private set; }
@@ -471,24 +578,76 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     // Стартует фоновую загрузку уже созданной страницы-заглушки: выбор записей собирается на
     // UI-потоке (без гонки с курсорами и списком id) и выполняется на изолированном репозитории.
     // Поколение фиксируем сейчас — если до прихода данных был Reset, результат отбрасывается.
-    private void BeginBackgroundLoad(int page, int skip, int take, int attempt = 0)
+    private void BeginBackgroundLoad(int page, int skip, int take, int attempt = 0, bool waitForCursor = true)
     {
+        if (take == 0) { DropPage(page); return; }
+        if (!_pages[page][0].IsLoading)
+        {
+            // Повтор после ошибки уже показанной страницы. За время
+            // ожидания на ее старых позициях могут быть совсем другие строки.
+            RefreshPage(page, _pages[page], null, attempt);
+            return;
+        }
         PageCursor? after  = page > 0 && _pageEnd.TryGetValue(page - 1, out var cur) ? cur : null;
         PageCursor? before = after is null && _pageStart.TryGetValue(page + 1, out var nxt) ? nxt : null;
+        // При открытии сначала отдаем экран, потом запрашиваем буфер.
+        // Две первые страницы иначе одновременно готовят одни и те же запросы.
+        bool opening = page == 0 || page == 1 && _seeking.ContainsKey(0);
+        bool deep = skip >= 10_000 && (_countIsEstimate || _dataCount - skip - take >= 10_000);
+        if (_source is PlainRowSource && after is null && before is null && (opening || deep))
+        {
+            if (waitForCursor)
+            {
+                var neighbor = _seeking.GetValueOrDefault(page - 1) ?? _seeking.GetValueOrDefault(page + 1);
+                _seeking[page] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var delay = deep ? Math.Clamp(_dragUntil - Environment.TickCount64, 0, 50) : 0;
+                if (neighbor is not null || delay > 0)
+                {
+                    var token = PageToken(page);
+                    var ready = neighbor?.Task ?? Task.Delay((int)delay, token);
+                    _ = LoadAfterNeighborAsync(ready, _generation, page, _pages[page][0], attempt, token);
+                    return;
+                }
+            }
+            if (deep) DeepPageReads++;
+        }
         var query = RecordsQuery(skip, take, after, before);
-        if (take == 0) { DropPage(page); return; }
         _pageFields[page] = _window;
         _ = LoadPageBackgroundAsync(_generation, page, _pages[page][0], attempt, query, _window, RelationFieldsIn(_window));
+    }
+
+    private void FinishSeek(int page)
+    {
+        if (_seeking.Remove(page, out var signal)) signal.TrySetResult();
+    }
+
+    private async Task LoadAfterNeighborAsync(Task neighbor, int gen, int page, TableRowVm owner,
+                                              int attempt, CancellationToken ct)
+    {
+        try { await neighbor.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!SamePage(gen, page, owner) || !_pending.Contains(page)) return;
+            // Соседа могли вытеснить или не прочитать. Своя страница в этом
+            // случае ищет позицию сама и не начинает ждать соседей по кругу.
+            BeginBackgroundLoad(page, page * PageSize, _pages[page].Length, attempt, waitForCursor: false);
+        });
     }
 
     // Фоновая загрузка страницы с ограничением параллелизма (семафор): при очень быстром
     // драге скроллбара не плодим сотни подключений/задач. Чтение — в фоне, заполнение — на UI.
     private async Task LoadPageBackgroundAsync(int gen, int page, TableRowVm owner, int attempt,
                                                Func<ConstructorRepository, ConstructorRepository.RecordPage> query,
-                                               int[]? fields, int[]? relationFields)
+                                               int[]? fields, int[]? relationFields,
+                                               Dictionary<int, (TableRowVm Row, long Revision)>? refreshing = null)
     {
         var ct = PageToken(page);
-        try { await _loadGate.WaitAsync(ct); }
+        try
+        {
+            if (!_priorEdits.IsCompleted) await _priorEdits.WaitAsync(ct);
+            await _loadGate.WaitAsync(ct);
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         try
         {
@@ -502,14 +661,19 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
             using var slow = Diag.Measure("страница таблицы", Diag.UiPage,
                                           $"{SmartBase.Utils.DbErrors.Display(_repo.DbPath)}, коллекция {_collectionId}, страница {page}");
             var tq = GridTimings.Start();
-            var data = await _repo.LoadPageAsync(_collectionId, query, fields, relationFields);
+            var data = await _repo.LoadVisiblePageAsync(_collectionId, query, fields, relationFields, _hasDerived, ct);
             GridTimings.Stop(tq, "страница (фон, запрос)", $"страница {page}, {(_sorted is not null ? "сортировка" : _recordIds is not null ? "список id" : "порядок таблицы")}, полей {fields?.Length.ToString() ?? "все"}");
-            Dispatcher.UIThread.Post(() => { if (SamePage(gen, page, owner)) FillFromData(gen, page, data); });
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!SamePage(gen, page, owner)) return;
+                if (refreshing is null) FillFromData(gen, page, data);
+                else ApplyRefresh(page, refreshing, data);
+            });
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             if (ct.IsCancellationRequested) return;
-            _ = RetryPageAsync(gen, page, owner, CanRetryRead(ex) ? attempt : 3, ct);
+            _ = RetryPageAsync(gen, page, owner, CanRetryRead(ex) ? attempt : 3, ct, refreshing: refreshing);
             SmartBase.Utils.DbErrors.HandleRead(ex, _repo.DbPath);
             if (!Database.DbHealthMonitor.IsUnavailableError(ex) && !Database.DbHealthMonitor.IsBusyError(ex)
                 && Diag.Throttle("page-load-fail:" + _repo.DbPath, TimeSpan.FromMinutes(1)))
@@ -527,8 +691,10 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         Database.DbHealthMonitor.IsUnavailableError(error) && !Database.DbHealthMonitor.IsCorruptionError(error);
 
     private async Task RetryPageAsync(int gen, int page, TableRowVm owner, int attempt, CancellationToken ct,
-                                      bool columns = false)
+                                      bool columns = false,
+                                      Dictionary<int, (TableRowVm Row, long Revision)>? refreshing = null)
     {
+        if (attempt < 3) PageRetries++;
         try { if (attempt < 3) await Task.Delay(500 << attempt, ct).ConfigureAwait(false); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         Dispatcher.UIThread.Post(() =>
@@ -544,15 +710,18 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
                 return;
             }
             if (!_pending.Contains(page)) return;
+            FinishSeek(page);
             if (!visible || attempt >= 3)
             {
+                if (visible) FinishOpening(false);
                 DropPage(page);
                 if (visible && Diag.Throttle("page-retry:" + _repo.DbPath, TimeSpan.FromMinutes(1)))
                     SmartBase.Utils.DbErrors.Notify?.Invoke("Не удалось прочитать строки. Прокрутите таблицу для повтора.");
                 return;
             }
             if (_headCountTask is { IsFaulted: true } or { IsCanceled: true }) _headCountTask = null;
-            BeginBackgroundLoad(page, page * PageSize, _pages[page].Length, attempt + 1);
+            if (refreshing is null) BeginBackgroundLoad(page, page * PageSize, _pages[page].Length, attempt + 1);
+            else RequestRefresh(page, owner, refreshing, attempt + 1);
         });
     }
 
@@ -565,6 +734,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
         var t0 = GridTimings.Start();
         var records = data.Page.Records;
+        if (page == 0 && records.Count == 0) FinishOpening(false);
         if (data.Page.HeadCount is int h && _headCount is null) _headCount = h;
 
         // Оценочная длина: край выясняется прочитанными страницами — короткая страница значит
@@ -589,7 +759,8 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
         // Строки-заглушки заполняем реальными данными; на будущее (редактирование ячеек)
         // отдаем ОСНОВНОЙ репозиторий — фоновый контекст использовался только для чтения.
-        var ids = records.Select(r => r.Id!.Value).ToList();
+        var ids = records.Take(rows.Length).Select(r => r.Id!.Value).ToList();
+        RememberStyles(ids, data.RowStyles);
         PrimeFromPage(ids, data.Links);
         for (var i = 0; i < records.Count && i < rows.Length; i++)
         {
@@ -602,13 +773,11 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         }
 
         RememberCursor(page, data.Page);
+        FinishSeek(page);
+        TrimLoadedColumns();
         TopUp(page);   // окно колонок могло сдвинуться, пока страница ехала
         GridTimings.Stop(t0, "заполнение страницы (UI)", $"страница {page}, строк {records.Count}");
-        if (FirstFilled is { } first)
-        {
-            FirstFilled = null;
-            first();
-        }
+        if (records.Count > 0 && page >= _firstPage && page <= _lastPage) FinishOpening(true);
     }
 
     // Дочитать поля окна, которых у загруженной страницы нет (прокрутка вбок после загрузки).
@@ -616,7 +785,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     {
         if (_pending.Contains(page) || _topping.Contains(page) || !_pages.TryGetValue(page, out var rows)) return;
         if (!_pageFields.TryGetValue(page, out var loaded) || loaded is null) return;   // все поля уже есть
-        var wanted = _window ?? (_allFieldIds ??= _fields.Where(f => f.Id.HasValue).Select(f => f.Id!.Value).ToArray());
+        var wanted = _window ?? _allFieldIds;
         var missing = RowPaging.MissingFields(loaded, wanted, null);
         if (missing is null) return;
         var ids = rows.Where(r => r.RecordId > 0).Select(r => r.RecordId).ToList();
@@ -635,7 +804,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         {
             if (!SamePage(gen, page, owner)) return;
             var t0 = GridTimings.Start();
-            var data = await _repo.LoadValuesAsync(ids, fields, RelationFieldsIn(fields));
+            var data = await _repo.LoadVisibleValuesAsync(ids, fields, RelationFieldsIn(fields), _hasDerived, ct);
             GridTimings.Stop(t0, "дочитка колонок (фон, запрос)", $"страница {page}, полей {fields.Length}");
             Dispatcher.UIThread.Post(() => { if (SamePage(gen, page, owner)) ApplyTopUp(gen, page, ids, fields, data); });
         }
@@ -660,6 +829,13 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         if (!_pages.TryGetValue(page, out var rows) || _pending.Contains(page)) return;
 
         var t0 = GridTimings.Start();
+        // Пока шло чтение, последняя страница могла укоротиться или сменить записи.
+        // В этом случае прежний ответ не подходит даже для прогрева пустых ячеек.
+        if (!rows.Where(r => r.RecordId > 0).Select(r => r.RecordId).SequenceEqual(ids))
+        {
+            if (page >= _firstPage && page <= _lastPage) TopUp(page);
+            return;
+        }
         _pageFields[page] = RowPaging.Union(_pageFields.GetValueOrDefault(page), fields);
         PrimeFromPage(ids, data.Links);
         var touched = data.Links.Count > 0;   // связи дочитаны — ячейки-связи перечитают кеш даже без значений
@@ -669,6 +845,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
             if (data.Values.TryGetValue(row.RecordId, out var v)) row.MergeValues(v);
             else if (touched) row.NotifyCellsChanged();
         }
+        TrimLoadedColumns();
         if (page >= _firstPage && page <= _lastPage) TopUp(page);
         GridTimings.Stop(t0, "дочитка колонок (UI)", $"страница {page}, полей {fields.Length}, значений {data.Values.Count}");
     }
@@ -807,6 +984,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         var ids     = records.Select(r => r.Id!.Value).ToList();
         var valMap  = _repo.GetFieldValuesBatch(ids, _window);
         var cellMap = _repo.GetCellStylesBatch(_collectionId, ids);
+        RememberStyles(ids, _repo.GetRowStyles(_collectionId, ids.ToArray()));
         PrimeRelationLinks(ids, _window);
 
         var rows = new TableRowVm[records.Count];
@@ -854,14 +1032,40 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
     private void EvictOldestIfFull()
     {
-        if (_pages.Count < _maxPages) return;
-        var oldest = _lru.First!.Value;
-        _lru.RemoveFirst();
-        CancelPageWork(oldest);
-        _pages.Remove(oldest);
-        _pageFields.Remove(oldest);
-        _topping.Remove(oldest);
-        _pending.Remove(oldest);   // вытесненную страницу ее фоновая загрузка пропустит (см. выше)
+        if (_pages.Count >= _maxPages) EvictPage(_lru.First!.Value);
+    }
+
+    // После нескольких горизонтальных прокруток страница хранит объединение
+    // окон. Считаем все загруженные колонки, включая подписи связей, а не
+    // ширину последнего окна. Курсоры для повторного чтения оставляем.
+    internal long CachedCells
+    {
+        get
+        {
+            long count = 0;
+            foreach (var (page, rows) in _pages)
+                if (!_pending.Contains(page)) count += PageCells(page, rows);
+            return count;
+        }
+    }
+
+    private long PageCells(int page, TableRowVm[] rows) =>
+        (long)rows.Length * (_pageFields.GetValueOrDefault(page)?.Length ?? _fields.Count);
+
+    private void TrimLoadedColumns()
+    {
+        if (_lastPage < 0 || (long)_pages.Count * PageSize * _fields.Count <= RowPaging.CellBudget) return;
+        var cells = CachedCells;
+        for (var node = _lru.First; node is not null && cells > RowPaging.CellBudget;)
+        {
+            var page = node.Value;
+            node = node.Next;
+            // Видимые строки и буфер имеют приоритет. Вытесняем целую
+            // страницу, чтобы кеш не выдавал пропущенное поле за пустое.
+            if (page >= _firstPage - 1 && page <= _lastPage + 1 || _pending.Contains(page)) continue;
+            cells -= PageCells(page, _pages[page]);
+            EvictPage(page);
+        }
     }
 
     /// <summary>Уведомить ВСЕ загруженные строки, что их ячейки надо перечитать — для правок,
@@ -993,7 +1197,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
         if (_repo.NeedsRelationSnapshot)
         {
-            PrimeRelationLinks([recordId], null);
+            PrimeRelationLinks([recordId], _relLinks?.LoadedFields(recordId) ?? _window);
             _ = RefreshRecordAsync(recordId, row);
             return;
         }
@@ -1002,7 +1206,7 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
         var values = _repo.GetFieldValues(recordId);
         var cells  = _repo.GetCellStylesBatch(_collectionId, [recordId]);
-        PrimeRelationLinks([recordId], null);   // связи записи могли измениться (правка в панели записи)
+        PrimeRelationLinks([recordId], _relLinks?.LoadedFields(recordId) ?? _window);   // связи записи могли измениться (правка в панели записи)
         row.SetStyle(cells.GetValueOrDefault(recordId), notify: false);
         row.Fill(_repo, recordId, values, rec.Title ?? "",
                  rec.CreatedAt ?? "", rec.UpdatedAt ?? "", rec.CreatedBy ?? "", rec.UpdatedBy ?? "");
@@ -1011,35 +1215,131 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     /// <summary>Связи записи изменены правкой ячейки: редактор связи пишет их сам и выбрасывает запись из
     /// кеша, а рисованная ячейка читает только кеш — перечитываем связи этой записи и перерисовываем
     /// ее строку. Записи нет в кеше строк — ничего (прочитается при загрузке).</summary>
-    public void RefreshLinks(int recordId)
+    public void RefreshLinks(int recordId, int? fieldId = null)
     {
         if (_relLinks is null || _relationFieldIds.Length == 0 || FindCachedByRecordId(recordId) is not { } row) return;
-        PrimeRelationLinks([recordId], null);
+        PrimeRelationLinks([recordId], fieldId is int field ? [field] : _relLinks.LoadedFields(recordId) ?? _window);
         row.NotifyCellsChanged();
     }
 
-    /// <summary>Запись <paramref name="targetId"/> изменилась (напр., переименована в панели): строки,
-    /// чьи связи ССЫЛАЮТСЯ на нее, показывают устаревшее название из батч-кеша. Пере-праймим связи этих
-    /// строк свежими названиями и уведомляем — их read-ячейки-связи перечитают показ. Точечно, без Reset
-    /// и без мелькания «Загрузка…»; если на targetId никто из загруженных строк не ссылается — ничего.</summary>
+    /// <summary>После переименования цели в этой базе обновляем только видимые ссылки на нее.</summary>
     public void RefreshRelationTargets(int targetId)
     {
         if (_relLinks is null || _relationFieldIds.Length == 0) return;
-
-        // Ссылающиеся строки ищем по ТЕКУЩЕМУ кешу: id целей в нем верны, устарел лишь Title.
-        var referencing = new List<TableRowVm>();
+        var byField = new Dictionary<int, List<int>>();
+        var affected = new HashSet<TableRowVm>();
         foreach (var rows in _pages.Values)
             foreach (var row in rows)
             {
                 if (row.RecordId <= 0) continue;
-                if (_relationFieldIds.Any(fid => _relLinks.TryGet(fid, row.RecordId, out var links)
-                                                 && links.Any(l => l.Id == targetId)))
-                    referencing.Add(row);
+                foreach (var field in _relationFieldIds)
+                {
+                    if (_relLinks.Targets(field, row.RecordId) is not { } links ||
+                        !links.Any(l => l.Target.DbId == 0 && l.Target.RecordId == targetId)) continue;
+                    if (!byField.TryGetValue(field, out var ids)) byField[field] = ids = [];
+                    ids.Add(row.RecordId);
+                    affected.Add(row);
+                }
             }
-        if (referencing.Count == 0) return;
+        foreach (var (field, ids) in byField) PrimeRelationLinks(ids, [field]);
+        foreach (var row in affected) row.NotifyCellsChanged();
+    }
 
-        PrimeRelationLinks(referencing.Select(r => r.RecordId).ToList(), null);   // свежие названия целей
-        foreach (var row in referencing) row.NotifyCellsChanged();
+    // Удаленная правка ячейки не меняет состав обычной таблицы. Запрашиваем только
+    // затронутые записи окна, без COUNT и сброса курсоров. Для простой подписи
+    // достаточно источника и строк, действительно ссылающихся на измененную цель.
+    // У вычислений и правил зависимость бывает косвенной. Запасной путь
+    // ограничивается видимыми страницами и буфером.
+    internal bool TryRefreshCells(IReadOnlySet<int> ids) => TryRefreshCells(ids, 0);
+
+    internal bool TryRefreshCells(IReadOnlySet<int> ids, int changedDb)
+    {
+        if (_source is not PlainRowSource || _pending.Count != 0 || _topping.Count != 0
+            || _recordRequests.Count != 0 || SharedCellEdits.Busy(_repo)) return false;
+        var linked = _relationFieldIds.Length != 0;
+        var broad = linked && (!_directCaptions || _relLinks is null)
+            || _hasDerived && _fields.Any(f => f.FieldType is "lookup" or "rollup");
+        foreach (var (page, rows) in _pages.ToArray())
+        {
+            if (rows.Length == 0) continue;
+            HashSet<int>? affected = null;
+            if (!broad)
+            {
+                foreach (var row in rows)
+                    if (changedDb == 0 && ids.Contains(row.RecordId)
+                        || linked && _relLinks!.References(row.RecordId, changedDb, ids, _repo.MountedBaseId))
+                        (affected ??= []).Add(row.RecordId);
+                if (affected is null) continue;
+            }
+            if (_lastPage >= 0 && (page < _firstPage - 1 || page > _lastPage + 1))
+            {
+                EvictPage(page);
+                continue;
+            }
+            RefreshPage(page, rows, affected);
+        }
+        return true;
+    }
+
+    // Окно правки и отложенные сохранения привязаны к объекту строки.
+    // Никогда не подменяем его записью с таким же номером по порядку.
+    private void RefreshPage(int page, TableRowVm[] rows, IReadOnlySet<int>? changed, int attempt = 0)
+    {
+        var owners = new Dictionary<int, (TableRowVm Row, long Revision)>();
+        foreach (var row in rows)
+            if (row.RecordId > 0 && (changed is null || changed.Contains(row.RecordId)))
+                owners[row.RecordId] = (row, row.Revision);
+        if (owners.Count == 0) { _pending.Remove(page); return; }
+        _pending.Add(page);
+        RequestRefresh(page, rows[0], owners, attempt);
+    }
+
+    // В том числе после временной блокировки читаем те же записи
+    // и сверяем правки с первого запроса, включая время паузы.
+    private void RequestRefresh(int page, TableRowVm owner,
+                                Dictionary<int, (TableRowVm Row, long Revision)> owners, int attempt)
+    {
+        var ids = owners.Keys.ToArray();
+        var fields = _pageFields.GetValueOrDefault(page);
+        _ = LoadPageBackgroundAsync(_generation, page, owner, attempt, repo =>
+            new ConstructorRepository.RecordPage(repo.GetRecordsByIdsOrdered(ids)
+                .Where(r => r.CollectionId == _collectionId).ToList()), fields, RelationFieldsIn(fields), owners);
+    }
+
+    private void ApplyRefresh(int page, Dictionary<int, (TableRowVm Row, long Revision)> owners,
+                              ConstructorRepository.PageData data)
+    {
+        if (!_pending.Remove(page) || !_repo.CanReadRelationCollection(_collectionId)) return;
+        var ids = new List<int>();
+        foreach (var record in data.Page.Records)
+        {
+            if (record.Id is not int id || !owners.TryGetValue(id, out var prior) || prior.Row.RecordId != id) continue;
+            if (prior.Row.Revision != prior.Revision)
+            {
+                _ = ReadAfterEditAsync(id, prior.Row);
+                continue;
+            }
+            ids.Add(id);
+        }
+        RememberStyles(ids, data.RowStyles);
+        PrimeFromPage(ids, data.Links);
+        foreach (var record in data.Page.Records)
+        {
+            if (record.Id is not int id || !owners.TryGetValue(id, out var prior)
+                || prior.Row.RecordId != id || prior.Row.Revision != prior.Revision) continue;
+            prior.Row.SetStyle(data.CellStyles.GetValueOrDefault(id), notify: false);
+            prior.Row.Fill(_repo, id, data.Values.GetValueOrDefault(id) ?? [], record.Title ?? "",
+                record.CreatedAt ?? "", record.UpdatedAt ?? "", record.CreatedBy ?? "", record.UpdatedBy ?? "");
+        }
+        TopUp(page);
+    }
+
+    private async Task ReadAfterEditAsync(int id, TableRowVm row)
+    {
+        var gen = _generation;
+        if (!await SharedCellEdits.ConfirmPendingAsync(_repo) || gen != _generation
+            || !ReferenceEquals(row, FindCachedByRecordId(id)) || SharedCellEdits.Busy(_repo)) return;
+        await RefreshRecordAsync(id, row);
     }
 
     /// <summary>Перечитывает ЗАГРУЖЕННЫЕ страницы из БД и обновляет строки НА МЕСТЕ (Fill), без Reset —
@@ -1049,6 +1349,9 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     public void RefreshLoadedPages()
     {
         if (_repo.NeedsRelationSnapshot) { Reset(); return; }
+        // При перестановке запись может остаться на экране на другой странице.
+        // Вычищаем только ушедшие номера после обновления всех страниц.
+        var previous = new HashSet<int>();
         foreach (var page in _pages.Keys.ToList())
         {
             if (_pending.Contains(page)) continue;                 // еще грузится — придет свежей
@@ -1060,6 +1363,8 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
             var pageIds = records.Select(r => r.Id!.Value).ToList();
             var valMap  = _repo.GetFieldValuesBatch(pageIds, _pageFields.GetValueOrDefault(page));
             var cellMap = _repo.GetCellStylesBatch(_collectionId, pageIds);
+            foreach (var row in rows) previous.Add(row.RecordId);
+            RememberStyles(pageIds, _repo.GetRowStyles(_collectionId, pageIds.ToArray()));
             PrimeRelationLinks(pageIds, _pageFields.GetValueOrDefault(page));
 
             for (var i = 0; i < records.Count && i < rows.Length; i++)
@@ -1072,6 +1377,13 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
                          rec.CreatedAt ?? "", rec.UpdatedAt ?? "", rec.CreatedBy ?? "", rec.UpdatedBy ?? "");
             }
             RememberCursor(page, data);
+        }
+        foreach (var rows in _pages.Values)
+            foreach (var row in rows) previous.Remove(row.RecordId);
+        foreach (var id in previous)
+        {
+            _styles.Remove(id);
+            _relLinks?.ForgetRecord(id);
         }
     }
 
@@ -1109,12 +1421,13 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
         _pageEnd.Clear();
         _pageStart.Clear();
 
-        // Страницы целиком вне нового диапазона — выкидываем; остальные перестраиваем реальными строками.
+        // Сначала убираем все старые данные. Иначе удаление следующей страницы
+        // затрет новую подпись и оформление записи, сдвинутой на предыдущую.
         foreach (var page in _pages.Keys.ToList())
-        {
             if (page * PageSize >= _dataCount) DropPage(page);
-            else                               RebuildPageSync(page);
-        }
+        _styles.Clear();
+        _relLinks?.Clear();
+        foreach (var page in _pages.Keys.ToList()) RebuildPageSync(page);
         // Прогреваем страницу 0 на случай прокрутки в начало после Reset — чтобы и там были данные.
         if (_dataCount > 0 && !_pages.ContainsKey(0)) RebuildPageSync(0);
 
@@ -1139,14 +1452,19 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
 
     private void DropPage(int page)
     {
+        EvictPage(page);
+        _pageEnd.Remove(page);
+        _pageStart.Remove(page);
+    }
+
+    private void EvictPage(int page)
+    {
         CancelPageWork(page);
-        _pages.Remove(page);
+        if (_pages.Remove(page, out var removed)) ForgetPageData(removed);
         _pageFields.Remove(page);
         _topping.Remove(page);
         _lru.Remove(page);
         _pending.Remove(page);
-        _pageEnd.Remove(page);
-        _pageStart.Remove(page);
     }
 
     /// <summary>Сбрасывает кеш и сигнализирует сетке о полной перестройке.</summary>
@@ -1154,6 +1472,8 @@ internal sealed class VirtualRowList : IList<TableRowVm>, IList, INotifyCollecti
     {
         StopLoading();          // отбрасываем фоновые загрузки и дочитки, начатые до сброса
         _pages.Clear();
+        _styles.Clear();
+        _relLinks?.Clear();
         _pageFields.Clear();
         _topping.Clear();
         _lru.Clear();

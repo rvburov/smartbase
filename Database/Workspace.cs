@@ -179,12 +179,13 @@ public sealed class Workspace : IDisposable
     /// мгновенно, а закрытие (<see cref="Release"/>) можно сделать в фоне. Нужно при потере базы
     /// на ходу — Dispose ждет фоновые чистки до 5 с, и на мертвой сетевой папке это ожидание не
     /// должно лечь на UI-поток. Дефолтную отцепить нельзя (null).</summary>
-    public DatabaseManager? Detach(int dbId)
+    public DatabaseManager? Detach(int dbId, DatabaseManager? expected = null)
     {
         if (dbId == Default.DbId) return null;
         lock (_gate)
         {
             var manager = _mounted.FirstOrDefault(m => m.DbId == dbId);
+            if (expected is not null && expected != manager) return null;
             if (manager is not null) _mounted.Remove(manager);
             return manager;
         }

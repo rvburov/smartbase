@@ -350,6 +350,7 @@ public partial class ConstructorControllerView : UserControl
     // коллекцию сами и показывают строки «Загрузка…» с первого кадра.
     private void ShowOpening(ConstructorRepository repository, int collectionId, string? name)
     {
+        OpeningTimer.CancelTable();
         if (_currentCollectionId.HasValue) ClearRecords();
         else ListViewCtrl.Clear();   // предыдущая коллекция еще могла открываться
         NavbarConstructor.SetTitle(name ?? "");
@@ -358,8 +359,9 @@ public partial class ConstructorControllerView : UserControl
         var records = mode is CollectionViewLayout.List or CollectionViewLayout.Cards;
         TableViewCtrl.IsVisible = !records;
         ListViewCtrl.IsVisible  = records;
+        TablePreview.IsVisible = !records;
         NavbarConstructor.ShowViewProperties(mode);
-        FooterConstructor.SetRange(TableViewportRange.Empty);
+        FooterConstructor.SetRange(TableViewportRange.Loading);
         FooterConstructor.SetSelection(null);
         if (records) ListViewCtrl.Load(repository, collectionId, mode: mode);
     }
@@ -414,6 +416,14 @@ public partial class ConstructorControllerView : UserControl
     /// синхронизация): обновить строки открытой коллекции на месте — без пересборки
     /// колонок и мелькания (число записей могло измениться → структурный путь).</summary>
     public void RefreshRowsRemote() => RefreshRows(structural: true, external: true);
+
+    internal bool TryRefreshCells(IReadOnlySet<int> ids, int changedDb)
+    {
+        if (_currentCollectionId is null || !TableViewCtrl.IsVisible || !TableViewCtrl.TryRefreshCells(ids, changedDb)) return false;
+        ++_externalRevision;
+        Touch();
+        return true;
+    }
 
     /// <summary>Показана таблица, и обновление строк пересчитает весь ее список (отбор, сортировка).</summary>
     public bool RowsReloadAll => _currentCollectionId is not null && TableViewCtrl.IsVisible && TableViewCtrl.ReloadsAllRows;
@@ -484,6 +494,8 @@ public partial class ConstructorControllerView : UserControl
 
     private void ClearView()
     {
+        OpeningTimer.CancelTable();
+        TablePreview.IsVisible = false;
         ++_openGeneration;
         _opening?.Cancel();
         NavbarConstructor.SetTitle("");
@@ -522,6 +534,8 @@ public partial class ConstructorControllerView : UserControl
         var records = mode is CollectionViewLayout.List or CollectionViewLayout.Cards;
         var generation = ++_switchGeneration;
         var wasRecords = RecordsShown;
+        TablePreview.IsVisible = !records && snapshot is null && wasRecords;
+        if (records) OpeningTimer.CancelTable();
         if (records && !wasRecords) TableViewCtrl.CommitCellEdit();
         var selection = wasRecords ? ListViewCtrl.SelectedRecordIds.ToList() : TableViewCtrl.SelectedRecordIds();
         var known = wasRecords ? ListViewCtrl.KnownCount : TableViewCtrl.VisibleRowRange().Total;
@@ -533,7 +547,8 @@ public partial class ConstructorControllerView : UserControl
             // Диапазон прежнего вида врал бы про видимые записи: ставим диапазон нового вида, а
             // свежий он отдаст сам первым же проходом разметки. Выделение ячеек — у таблицы, в
             // «Списке» и «Карточках» его нет.
-            FooterConstructor.SetRange(records ? ListViewCtrl.Range : TableViewCtrl.VisibleRowRange());
+            FooterConstructor.SetRange(TablePreview.IsVisible ? TableViewportRange.Loading
+                : records ? ListViewCtrl.Range : TableViewCtrl.VisibleRowRange());
             FooterConstructor.SetSelection(null);
         }
 
@@ -566,15 +581,21 @@ public partial class ConstructorControllerView : UserControl
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                if (generation == _switchGeneration && StillOn(source, collection)) DbErrors.HandleRead(ex, source.DbPath);
+                if (generation == _switchGeneration && StillOn(source, collection))
+                {
+                    TablePreview.IsVisible = false;
+                    DbErrors.HandleRead(ex, source.DbPath);
+                }
                 return;
             }
             // Пока снимок читался, человек мог сменить вид или коллекцию.
-            if (generation != _switchGeneration || !StillOn(source, collection) || !TableViewCtrl.IsVisible
-                || snapshot.Collection is null) return;
+            if (generation != _switchGeneration || !StillOn(source, collection) || !TableViewCtrl.IsVisible) return;
+            if (snapshot.Collection is null) { ClearView(); return; }
         }
+        TablePreview.IsVisible = false;
         ListViewCtrl.Clear();
         TableViewCtrl.Load(source, collection, snapshot);
+        FooterConstructor.SetRange(TableViewCtrl.VisibleRowRange());
         if (external is { } before) CatchUpRows(before);
         if (wasRecords && selection.Count > 0) TableViewCtrl.SelectRecords(selection);
         TryRevealFoundRecord();
@@ -722,7 +743,7 @@ public partial class ConstructorControllerView : UserControl
                 setPhase(many ? "Удаление записей" : "Удаление записи");
                 repo.DeleteRecordsIsolated(ids, new IntProgress(done => p.Report((done, ids.Count))));
                 p.Report((ids.Count, ids.Count));   // финал → «Сохранение…»
-            });
+            }, ids.Count);
         // Отказ (связь с запретом, поставленная, пока шел вопрос, занятость базы) — записи на месте:
         // счетчик не уменьшаем и выделение не снимаем.
         if (!StillOn(repo, collectionId)) return;
@@ -760,7 +781,7 @@ public partial class ConstructorControllerView : UserControl
             }
             else newIds = source.DuplicateRecordsIsolated(colId, ids,
                 new IntProgress(done => p.Report((done, ids.Count))));
-        }) || !StillOn(source, colId)) return;
+        }, ids.Count) || !StillOn(source, colId)) return;
 
         RefreshRows(structural: true, countDelta: newIds.Count, counted: counted);
         CollectionsChanged?.Invoke(this, EventArgs.Empty);
@@ -856,7 +877,7 @@ public partial class ConstructorControllerView : UserControl
                 targetRepo.MoveRecordsToCollectionIsolated(sourcePath, sourceCollectionId, ids, res.CollectionId,
                     res.CreateMissingFields, sourceLinkId, targetLinkId, new IntProgress(done => p.Report((done, ids.Count))));
                 p.Report((ids.Count, ids.Count));   // финал → «Сохранение…»
-            });
+            }, ids.Count, targetRepo);
 
         if (!StillOn(repo, sourceCollectionId)) return;
         RefreshRows(structural: true);
@@ -924,40 +945,17 @@ public partial class ConstructorControllerView : UserControl
     public void RedrawOpenRecord() => TableViewCtrl.RecordsGrid.Surface.InvalidateVisual();
 
     // «Обновить привязку» файла: пересканировать папку, пересобрать значения и перечитать строки.
-    // Окно прогресса — только если долго (маленькая коллекция обновляется без мелькания).
+    // Ход поиска и безопасная отмена доступны из общего списка над профилем.
     private async void RefreshAutoFileFromMenu(int fieldId)
     {
         if (_repository is not { } source || _currentCollectionId is not int collection) return;
         var win = VisualRoot as Window;
         bool Current() => StillOn(source, collection);
-        using var cts = new CancellationTokenSource();
-        ProgressDialog? dlg = null;
-        var progress = new Progress<double>(f =>
-        {
-            if (double.IsNaN(f)) dlg?.SetSaving("Индексирование каталога…");
-            else dlg?.SetProgress(f, "Поиск файлов…");
-        });
         ConstructorRepository.FileAutoResolveResult result;
         try
         {
-            var bg = source.ResolveAutoFileFieldAsync(fieldId, progress, cts.Token);
-            if (win is not null && await Task.WhenAny(bg, Task.Delay(400)) != bg && Current())
-            {
-                dlg = new ProgressDialog { Title = "Привязка файлов" };
-                dlg.SetSaving("Индексирование каталога…");
-                // Драйвер может задержать возврат. После отмены освобождаем окно,
-                // а фактический исход записи по-прежнему получаем от фоновой задачи.
-                dlg.EnableCancel(() => { cts.Cancel(); dlg?.Done(); });
-                var closed = dlg.ShowDialog(win);
-                try { result = await bg; }
-                finally
-                {
-                    if (!closed.IsCompleted) dlg.Done();
-                    dlg = null;
-                    await closed;
-                }
-            }
-            else result = await bg;
+            var name = _dbs.FirstOrDefault(d => ReferenceEquals(d.Repo, source))?.Name;
+            result = await source.ResolveAutoFileFieldAsync(fieldId, target: $"{name} / коллекция {collection} / поле {fieldId}");
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -1259,30 +1257,25 @@ public partial class ConstructorControllerView : UserControl
         var copies = new List<(int Src, int Copy)>();   // исходник → созданная копия
         var many   = ids.Count > 1;
 
-        // Всю тяжелую работу (подсчет значений + копирование) делаем в фоне на изолированных
-        // подключениях — на главном потоке ничего не считаем, поэтому UI не «висит» до окна.
-        // Окно прогресса покажется само, если работа не уложится в короткий момент (RunFieldOp).
+        // Процент относится к текущему столбцу. Считаем записи по снимку ключей,
+        // чтобы не читать значения всех столбцов дважды и учесть строки только со связями.
         await RunBulkOp(many ? "Дублирование столбцов" : "Дублирование столбца",
             (p, setPhase) =>
             {
-                var counts = source.CountFieldValuesIsolated(ids);
-                var total  = counts.Sum(c => (long)c);
-                long basis = 0;
                 for (var i = 0; i < ids.Count; i++)
                 {
                     setPhase(many ? $"Дублирование {i + 1}/{ids.Count} столбцов" : "Дублирование столбца");
-                    var b = basis;
+                    var total = 0;
                     var copy = source.DuplicateFieldIsolated(ids[i],
-                        new IntProgress(done => p.Report((b + done, total))));
+                        new IntProgress(done => p.Report((done, total))), count => total = count);
                     if (copy.Id is { } cid) copies.Add((ids[i], cid));
-                    basis += counts[i];
                 }
-                p.Report((total, total));   // финал → «Сохранение…»
             });
 
         // Каждую копию — сразу за ее исходником, одним пересохранением порядка колонок.
         if (!Current()) return;
-        if (copies.Count > 0 && source.Permissions?.Can(PermAction.EditField, collection) != false)
+        if (copies.Count > 0 && source.Permissions?.Can(PermAction.EditField, collection) != false
+            && CurrentColumns().Select(c => c.Key).SequenceEqual(orderBefore))
         {
             var copyBySrc  = copies.ToDictionary(c => c.Src.ToString(), c => c.Copy.ToString());
             var finalOrder = new List<string>();
@@ -1373,27 +1366,19 @@ public partial class ConstructorControllerView : UserControl
             if (await new ConfirmDialog(message).ShowDialog<bool>(win) != true) return;
         }
 
-        // Надежно (без осиротевших данных) и без фриза UI: подсчет значений и удаление идут
-        // в фоне на изолированных подключениях, на главном потоке ничего не считаем. Окно
-        // прогресса покажется само, если работа не уложится в короткий момент (RunFieldOp).
+        // Каждый столбец удаляем на отдельном подключении в общей очереди.
         if (!Current()) return;
         var manyCols = deletable.Count > 1;
         await RunBulkOp(manyCols ? "Удаление столбцов" : "Удаление столбца",
             (p, setPhase) =>
             {
-                var counts = source.CountFieldValuesIsolated(deletable);
-                var total  = counts.Sum(c => (long)c);
-                // Поля удаляем по очереди (каждое — на своем подключении), показывая «N/M».
-                long basis = 0;
                 for (var i = 0; i < deletable.Count; i++)
                 {
                     setPhase(manyCols ? $"Удаление {i + 1}/{deletable.Count} столбцов" : "Удаление столбца");
-                    var b = basis;
+                    var total = 0;
                     source.DeleteFieldIsolated(deletable[i],
-                        new IntProgress(done => p.Report((b + done, total))));
-                    basis += counts[i];
+                        new IntProgress(done => p.Report((done, total))), count => total = count);
                 }
-                p.Report((total, total));   // финал → «Сохранение…»
             });
 
         if (!Current()) return;
@@ -1407,38 +1392,12 @@ public partial class ConstructorControllerView : UserControl
             CollectionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    // Сентинел для lastShown: фаза «Сохранение…» (коммит) показана. Не пересекается с 0..100.
-    private const int SavingPhase = -2;
-
-    // Через сколько мс работы показывать окно прогресса. Мелкие операции (пара значений/записей)
-    // укладываются раньше — для них окно не появляется вовсе. На больших объемах окно всплывает
-    // почти сразу, но UI при этом НЕ висит: вся работа уже в фоне.
+    // Подсказка при подготовке диалога свойства.
     private const int FieldOpDialogDelayMs = 200;
 
-    // Выполняет тяжелую bulk-операцию (удаление/дубль свойств ИЛИ записей) ПОЛНОСТЬЮ в фоне (подсчет +
-    // сама работа — на изолированных подключениях; главный контекст из фонового потока не трогаем).
-    // Окно прогресса показываем, только если работа не уложилась в FieldOpDialogDelayMs: раньше счет/
-    // удаление шли СИНХРОННО на UI-потоке (на сотнях тысяч строк — фриз на несколько секунд, и лишь
-    // потом индикатор). work репортит (готово, всего); пока всего неизвестно/0 — индикатор крутится
-    // «Подсчет значений…». Окно МОДАЛЬНОЕ — вторую операцию нельзя начать, пока текущая не закрылась.
-    /// <summary>Массовая операция в фоне с отложенным окном прогресса. false — операция упала: ошибку
-    /// показывает DbErrors (занятость, недоступность, запрет удаления связью), остальное — в журнал.</summary>
-    private async Task<bool> RunBulkOp(string windowTitle,
-                                       Action<IProgress<(long Done, long Total)>, Action<string>> work)
-    {
-        // Порог медленности: массовая правка столбцов или записей дольше Diag.UiQuery — в журнал
-        // (время самой правки: перенос журнала базы идет после нее, в фоне).
-        if (_repository is not { } source) return false;
-        if (!_bulkWork.Add(source))
-        {
-            DbErrors.Notify?.Invoke("Предыдущая операция с базой еще не завершилась.");
-            return false;
-        }
-        try { return await RunBulkCore(source, windowTitle, work); }
-        finally { _bulkWork.Remove(source); }
-    }
-
-    private readonly HashSet<ConstructorRepository> _bulkWork = [];
+    // Отдельную запись можно обработать и при занятой очереди. Сотни записей
+    // и столбцы целиком используют общее место с переносом коллекций.
+    private readonly HashSet<ConstructorRepository> _smallWrites = [];
 
     private static void ReportCommand(ConstructorRepository source, Exception ex)
     {
@@ -1447,74 +1406,46 @@ public partial class ConstructorControllerView : UserControl
         DbErrors.Notify?.Invoke("Не удалось сохранить изменения. Проверьте доступ к базе.");
     }
 
-    private async Task<bool> RunBulkCore(ConstructorRepository source, string windowTitle,
-        Action<IProgress<(long Done, long Total)>, Action<string>> work)
+    private async Task<bool> RunBulkOp(string windowTitle,
+        Action<IProgress<(long Done, long Total)>, Action<string>> work,
+        int? records = null, ConstructorRepository? destination = null)
     {
-        using var slow = SmartBase.Logging.Diag.Measure(char.ToLowerInvariant(windowTitle[0]) + windowTitle[1..],
-            SmartBase.Logging.Diag.UiQuery,
-            $"{DbErrors.Display(_repository?.DbPath ?? "")}, коллекция {_currentCollectionId}");
-        ProgressDialog? dlg = null;
-        var lastShown = -1;          // -1 еще не показывали %, -2 «Сохранение…», 0..100 — проценты
-        var phase     = windowTitle;
+        if (_repository is not { } source) return false;
+        var origin = _dbs.FirstOrDefault(d => d.Repo == source);
+        var target = _dbs.FirstOrDefault(d => d.Repo == destination);
+        var label = $"{origin?.Name ?? DbErrors.Display(source.DbPath)} · {NavbarConstructor.CurrentTitle}";
+        if (target is not null && target.Repo != source) label += $" → {target.Name}";
+        bool Current() => (origin is null ? _repository == source : RepoFor(origin.Id) == source)
+            && (destination is null || target is not null && RepoFor(target.Id) == destination)
+            && source.Permissions?.AccessGranted != false && destination?.Permissions?.AccessGranted != false;
 
-        // Обновление окна (на UI-потоке). dlg может быть еще/уже null — тогда отчет игнорируем.
-        void Update(long done, long total)
+        var detail = $"{DbErrors.Display(source.DbPath)}, коллекция {_currentCollectionId}";
+        void Run(Core.HeavyWorkQueue.BatchProgress progress)
         {
-            if (dlg is null || total <= 0) return;
-            if (done >= total)
-            {
-                if (lastShown == SavingPhase) return;
-                lastShown = SavingPhase;
-                dlg.SetSaving("Сохранение…");
-                return;
-            }
-            var pct = (int)(done * 100L / total);
-            if (pct == lastShown) return;
-            lastShown = pct;
-            dlg.SetProgress(pct / 100.0, phase);
+            using var slow = Logging.Diag.Measure(char.ToLowerInvariant(windowTitle[0]) + windowTitle[1..],
+                Logging.Diag.UiQuery, detail);
+            work(progress, progress.SetPhase);
         }
 
-        // PairProgress сам маршалит на UI-поток через Dispatcher (Report вызывается из фона).
-        IProgress<(long, long)> p = new PairProgress((done, total) =>
-            Dispatcher.UIThread.Post(() => Update(done, total)));
-        Action<string> setPhase = ph => phase = ph;
-
-        // Ошибка фона не роняет UI: она запоминается и после окна уходит в DbErrors.
-        Exception? failure = null;
-        var bg = Task.Run(() => { try { work(p, setPhase); } catch (Exception ex) { failure = ex; } });
-
-        // Успело быстро — окна не показываем вовсе.
-        if (await Task.WhenAny(bg, Task.Delay(FieldOpDialogDelayMs)) == bg) { await bg; return Finish(); }
-
-        if (VisualRoot is Avalonia.Controls.Window win)
+        try
         {
-            dlg = new ProgressDialog { Title = windowTitle };
-            dlg.SetSaving("Подсчет значений…");   // пока total неизвестен — бегущая полоса
-            if (source.IsPostgres || source.UsesSharedCellQueue)
+            if (records is null or > 100)
+                return await Core.HeavyWorkQueue.Shared.RunBatchAsync(windowTitle, label, Current, Run);
+            if (!_smallWrites.Add(source))
             {
-                DbErrors.Notify?.Invoke($"{windowTitle} продолжается в фоне. Можно работать с другими базами.");
-                dlg = null;
-                await bg;
-                if (failure is null) DbErrors.Notify?.Invoke($"{windowTitle} завершено.");
+                DbErrors.Notify?.Invoke("Предыдущая операция с базой еще не завершилась.");
+                return false;
             }
-            else
+            try
             {
-                var dlgClosed = dlg.ShowDialog(win);
-                await bg;
-                dlg.Done();
-                await dlgClosed;
+                var task = Task.Run(() => { Run(new(null)); return true; });
+                return await Core.BackgroundJobs.ObserveAsync(task, windowTitle, label);
             }
+            finally { _smallWrites.Remove(source); }
         }
-        else
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            await bg;   // некуда показать окно — просто дожидаемся фон
-        }
-        return Finish();
-
-        bool Finish()
-        {
-            if (failure is null) return true;
-            ReportCommand(source, failure);
+            ReportCommand(source, ex);
             return false;
         }
     }
@@ -1523,12 +1454,6 @@ public partial class ConstructorControllerView : UserControl
     private sealed class IntProgress(Action<int> report) : IProgress<int>
     {
         public void Report(int value) => report(value);
-    }
-
-    // Прогресс (готово, всего) с фонового потока; report сам маршалит обновление окна на UI.
-    private sealed class PairProgress(Action<long, long> report) : IProgress<(long Done, long Total)>
-    {
-        public void Report((long Done, long Total) v) => report(v.Done, v.Total);
     }
 
     // Русское склонение: 1 свойство, 2–4 свойства, 5+ свойств (с учетом 11–14).

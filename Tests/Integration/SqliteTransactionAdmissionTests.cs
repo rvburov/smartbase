@@ -58,19 +58,27 @@ public sealed class SqliteTransactionAdmissionTests
         second.Database.SetCommandTimeout(2);
         var admission = Queue(fixture);
         using var holder = first.Database.BeginTransaction();
-        var next = Task.Run(() =>
+        // Отсчитываем время ожидания очереди от попытки записи. В занятом пуле
+        // делегат Task.Run мог еще не начать работу к моменту освобождения места.
+        using var starting = new ManualResetEventSlim();
+        var next = Task.Factory.StartNew(() =>
         {
+            starting.Set();
             using var transaction = second.Database.BeginTransaction();
             transaction.Rollback();
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         var queued = false;
-        try { queued = SpinWait.SpinUntil(() => admission.WaitingCount == 1, TimeSpan.FromSeconds(1)); }
+        try
+        {
+            Assert.True(starting.Wait(TimeSpan.FromSeconds(4)), "Второй писатель не запустился");
+            queued = SpinWait.SpinUntil(() => admission.WaitingCount == 1, TimeSpan.FromSeconds(1));
+        }
         finally
         {
             holder.Dispose();
             await next.WaitAsync(TimeSpan.FromSeconds(4));
         }
-        Assert.True(queued);
+        Assert.True(queued, "Второй писатель не встал в очередь до освобождения транзакции");
         Assert.Equal(ConnectionState.Open, first.Database.GetDbConnection().State);
         Assert.Equal(0, admission.WaitingCount);
         using var probe = admission.Enter(TimeSpan.Zero);

@@ -25,6 +25,7 @@ public partial class RelationIntegrityDialog : Window
     private RelationIntegrityReport? _report;
     private bool _busy;
     private bool _confirmedRepair;
+    private Core.HeavyWorkQueue.Lease? _activeJob;
     private string? _backupPath;
     private CancellationTokenSource? _operationCancellation;
     private int _permissionGeneration;
@@ -109,7 +110,9 @@ public partial class RelationIntegrityDialog : Window
             {
                 var progress = new Progress<RelationIntegrityProgress>(p =>
                 {
-                    if (generation == _permissionGeneration) dialog.SetInfo(
+                    if (generation != _permissionGeneration || ct.IsCancellationRequested) return;
+                    _activeJob?.Report($"Проверено связей {p.ScannedEdges:N0}, замечаний {p.Issues:N0}");
+                    dialog.SetInfo(
                         $"Проверено связей: {p.ScannedEdges:N0}; свойств: {p.ScannedFields:N0}; замечаний: {p.Issues:N0}.");
                 });
                 return await _scan(progress, ct);
@@ -232,12 +235,37 @@ public partial class RelationIntegrityDialog : Window
         using var cancellation = new CancellationTokenSource();
         _operationCancellation = cancellation;
         var dialog = new ProgressDialog { Title = title };
-        dialog.SetSaving(title + "…");
+        dialog.SetSaving("Ожидание очереди…");
         dialog.EnableCancel(cancellation.Cancel);
         var closed = dialog.ShowDialog(this);
-        try { return await work(dialog, cancellation.Token); }
+        try
+        {
+            using var job = await Core.HeavyWorkQueue.Shared.EnterAsync(title, DatabaseText.Text ?? "",
+                "IconFieldRelation", cancellation.Token);
+            if (job is null) throw new OperationCanceledException(cancellation.Token);
+            _activeJob = job;
+            dialog.SetSaving(title + "…");
+            var result = await work(dialog, cancellation.Token);
+            switch (result)
+            {
+                case RelationIntegrityReport { Status: RelationIntegrityStatus.Completed } report:
+                    job.Complete($"Проверено связей {report.ScannedEdges:N0}, ошибок {report.ConfirmedIssues:N0}");
+                    break;
+                case RelationIntegrityRepairResult { Applied: true }:
+                case RelationIntegrityRepairPlan { Status: RelationIntegrityStatus.Completed }:
+                    job.Complete();
+                    break;
+                case RelationIntegrityReport { Status: RelationIntegrityStatus.Cancelled }:
+                case RelationIntegrityRepairResult { Status: RelationIntegrityStatus.Cancelled }:
+                case RelationIntegrityRepairPlan { Status: RelationIntegrityStatus.Cancelled }:
+                    job.Complete("Отменено");
+                    break;
+            }
+            return result;
+        }
         finally
         {
+            _activeJob = null;
             dialog.Done();
             await closed;
             _operationCancellation = null;

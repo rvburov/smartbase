@@ -70,10 +70,27 @@ var scale    = double.Parse(Arg("--scale") ?? "1", System.Globalization.CultureI
 var repeat   = int.Parse(Arg("--repeat") ?? "1");
 var detailMs = double.Parse(Arg("--detail") ?? "1000");   // пауза не короче — разбор по методам и всем кадрам
 Console.OutputEncoding = System.Text.Encoding.UTF8;
+if (only is "desktopseed" or "desktop" or "desktopwriter")
+    return DesktopChecks.OnWindowThread(() => DesktopChecks.Run(Path.GetFullPath(Arg("--data") ?? throw new ArgumentException("Укажите --data для тестового каталога")),
+        only == "desktopseed", int.Parse(Arg("--records") ?? "645000"), int.Parse(Arg("--idle") ?? "60"),
+        args.Contains("--test-pg"), args.Contains("--profile"), args.Contains("--exercise"),
+        int.Parse(Arg("--cycles") ?? "1"), args.Contains("--inspect-ui"), args.Contains("--large-copy"),
+        args.Contains("--memory-check"), int.Parse(Arg("--rank-count") ?? "0"), args.Contains("--snapshots"),
+        args.Contains("--views"), int.Parse(Arg("--view-idle") ?? "0"), Arg("--pg-cpu-stat"),
+        only == "desktopwriter" ? Arg("--source") ?? throw new ArgumentException("Укажите --source") : null,
+        args.Contains("--auto-links")));
 
-if (only is "firstpaint" or "views" && echoInfo)
+if (only is "firstpaint" or "views" or "viewscroll" && echoInfo)
     Log.Logger = new LoggerConfiguration().WriteTo.Sink(new MemorySink(Stopwatch.StartNew(), echoInfo: true)).CreateLogger();
-if (only == "firstpaint") return FirstPaintChecks.Run(int.Parse(Arg("--records") ?? "100"), args.Contains("--test-pg"));
+if (only == "firstpaint") return FirstPaintChecks.Run(int.Parse(Arg("--records") ?? "100"), args.Contains("--test-pg"),
+    args.Contains("--native"), args.Contains("--timeout-reads"));
+if (only == "viewscroll")
+{
+    var native = args.Contains("--native");
+    int ScrollViews() => CollectionViewChecks.Run(stallMs, opsMs, trace,
+        int.Parse(Arg("--records") ?? "100000"), Arg("--big"), scrollOnly: true, native: native);
+    return native ? DesktopChecks.OnWindowThread(ScrollViews) : ScrollViews();
+}
 if (only == "views") return CollectionViewChecks.Run(stallMs, opsMs, trace,
     int.Parse(Arg("--records") ?? "100000"), Arg("--big"), args.Contains("--open-only"));
 
@@ -84,9 +101,14 @@ if (only == "dbidle") return IdleLoadChecks.Run(int.Parse(Arg("--minutes") ?? "3
     int.Parse(Arg("--network") ?? "6", System.Globalization.CultureInfo.InvariantCulture), args.Contains("--test-pg"),
     !args.Contains("--no-notifications"));
 if (only == "mainwindow") return RemovedLibraryMainWindowChecks.Run();
-if (only == "wideload") return WideLoadChecks.Run(Arg("--wide"), Arg("--pg"), int.Parse(Arg("--pg-port") ?? "5455"),
-    Arg("--phases") ?? "idle,open,scroll,calendar,tasks", int.Parse(Arg("--idle") ?? "180"),
-    int.Parse(Arg("--scan-cap") ?? "600"), int.Parse(Arg("--dup-cap") ?? "7200"));
+if (only == "wideload")
+{
+    int Wide() => WideLoadChecks.Run(Arg("--wide"), Arg("--pg"), int.Parse(Arg("--pg-port") ?? "5455"),
+        Arg("--phases") ?? "idle,open,scroll,calendar,tasks", int.Parse(Arg("--idle") ?? "180"),
+        int.Parse(Arg("--scan-cap") ?? "600"), int.Parse(Arg("--dup-cap") ?? "7200"),
+        args.Contains("--native"), int.Parse(Arg("--cycles") ?? "1"), args.Contains("--memory-check"));
+    return args.Contains("--native") ? DesktopChecks.OnWindowThread(Wide) : Wide();
+}
 if (only is "theme" or "timings") return ThemeSwitchChecks.Run(timingsOnly: only == "timings");
 if (only == "titlebar") return TitleBarChecks.Run();
 

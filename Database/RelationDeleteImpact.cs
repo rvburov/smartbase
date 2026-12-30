@@ -65,15 +65,13 @@ public static class RelationDeleteImpact
     }
 
     // Есть ли межбазовое входящее ребро из какой-либо ОТКРЫТОЙ базы на записи данных коллекций.
-    // Карта целей чужой базы в нашу мала (межбазовые связи разрежены) → пересечение дешево.
     private static bool HasCrossDbIncoming(ConstructorRepository owner, IReadOnlyCollection<int> collectionIds)
     {
         var ownerDbId = RelationDbResolver.DbIdFor(owner);
         if (ownerDbId <= 0) return false;   // без номера базы межбазовые не идентифицировать (коллизии id)
         foreach (var (_, repo) in RelationDbResolver.MountedReposExcept(ownerDbId))
         {
-            var map = repo.IncomingLinkCountsByTarget(ownerDbId);
-            if (map.Count > 0 && owner.RecordIdsInCollections(map.Keys.ToList(), collectionIds).Count > 0)
+            if (repo.HasIncomingAcrossBases(owner, ownerDbId, collectionIds))
                 return true;
         }
         return false;
@@ -149,14 +147,9 @@ public static class RelationDeleteImpact
                 foreach (var other in mounted.Where(m => m.Path != owner.Path))
                 {
                     using var source = other.Open();
-                    // Карта межбазовых целей мала (такие связи разрежены): пересекаем с записями коллекций.
-                    var map = source.Repo.IncomingLinkCountsByTarget(owner.LinkId);
-                    if (map.Count == 0) continue;
-                    List<int> targets;
-                    using (var target = owner.Open()) targets = target.Repo.RecordIdsInCollections(map.Keys.ToList(), collections);
-                    if (targets.Count > 0)
-                        items.AddRange(source.Repo.IncomingReferences(targets, [owner.LinkId], excludedSourceCollections: Together(other))
-                            .Select(r => ((string?)other.Name, r)));
+                    using var target = owner.Open();
+                    items.AddRange(source.Repo.IncomingAcrossBases(target.Repo, owner.LinkId, collections, Together(other))
+                        .Select(r => ((string?)other.Name, r)));
                 }
             }
             return Check(items, move, 0);

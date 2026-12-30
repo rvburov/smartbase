@@ -21,6 +21,18 @@ public sealed class TableViewportRangeTests
     // ── Текст индикатора ──────────────────────────────────────────────────────
 
     [Fact]
+    public void Loading_never_claims_an_empty_collection_or_an_exact_count()
+    {
+        Assert.Equal("Загрузка…", TableViewportRange.Loading.Label);
+        Assert.True(TableViewportRange.Loading.AtStart && TableViewportRange.Loading.AtEnd);
+        var rows = TableViewportRange.Of(1, 20, 100);
+        var estimate = rows with { Pending = true };
+        Assert.NotEqual(rows, estimate);
+        Assert.False(estimate.AtEnd);
+        Assert.Equal("Загрузка…", estimate.Label);
+    }
+
+    [Fact]
     public void Label_shows_visible_rows_and_total()
     {
         var range = TableViewportRange.Of(10, 50, 125437);

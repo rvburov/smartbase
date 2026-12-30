@@ -92,7 +92,8 @@ public partial class ConstructorRepository(AppDbContext db)
     // detail — готовый компактный текст «до → после» (Utils/ChangeDetail) для правок.
     // Возвращает строку — для слияния побуквенных правок (BeginEditMerge/EndEditMerge).
     private ChangeLogEntity Log(string action, string targetType, string targetName,
-                                string? collectionName = null, long? count = null, string? detail = null)
+                                string? collectionName = null, long? count = null, string? detail = null,
+                                ChangeScope? scope = null)
     {
         var row = new ChangeLogEntity
         {
@@ -103,6 +104,7 @@ public partial class ConstructorRepository(AppDbContext db)
             TargetType     = targetType,
             TargetName     = targetName,
             CollectionName = collectionName,
+            ScopeJson      = scope?.Encode() ?? ChangeScope.Unscoped,
             Count          = count,
             Detail         = detail,
         };
@@ -127,8 +129,10 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // Исходное «до» для цели: недавняя строка той же цели снимается (ее заменит новая);
     // правка после паузы (окно истекло) — обычная новая строка с oldValue как есть.
-    private string BeginEditMerge((string Kind, int RecordId, int SubId) key, string oldValue)
+    private string BeginEditMerge((string Kind, int RecordId, int SubId) key, string oldValue,
+                                  int collection, out ChangeScope scope)
     {
+        scope = ChangeScope.For(collection, key.SubId, key.RecordId);
         if (_editMerges.Count > 256)
             foreach (var stale in _editMerges
                          .Where(kv => DateTime.UtcNow - kv.Value.LastAt >= EditMergeWindow)
@@ -140,7 +144,12 @@ public partial class ConstructorRepository(AppDbContext db)
         if (DateTime.UtcNow - merge.LastAt >= EditMergeWindow) return oldValue;
 
         if (db.Entry(merge.Row).State is not (EntityState.Deleted or EntityState.Detached))
+        {
+            if (merge.Row.Id > 0 && ChangeScope.Decode(merge.Row.ScopeJson) is { } prior &&
+                prior.Collection == collection && prior.Field == key.SubId && prior.Rows is [var row] && row == key.RecordId)
+                scope = scope with { Replaces = new(merge.Row.Id, merge.Row.Ts) };
             db.ChangeLog.Remove(merge.Row);
+        }
         return merge.OriginalOld;
     }
 
@@ -150,9 +159,9 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // Log + немедленный SaveChanges — для bulk-путей, где своего SaveChanges рядом нет.
     private void LogNow(string action, string targetType, string targetName,
-                        string? collectionName = null, long? count = null)
+                        string? collectionName = null, long? count = null, ChangeScope? scope = null)
     {
-        Log(action, targetType, targetName, collectionName, count);
+        Log(action, targetType, targetName, collectionName, count, scope: scope);
         db.SaveChanges();
     }
 
@@ -223,10 +232,9 @@ public partial class ConstructorRepository(AppDbContext db)
     /// </summary>
     public Task<List<ChangeLogRow>> GetChangeLogPageAsync(ChangeLogQuery query, int take)
     {
-        var path = db.DbPath;
         return Task.Run(() =>
         {
-            using var ctx = new AppDbContext(path);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return ChangeLogPage(ctx, query, take);
         });
@@ -289,10 +297,9 @@ public partial class ConstructorRepository(AppDbContext db)
     /// </summary>
     public Task<long> CountChangeLogAsync(ChangeLogQuery query)
     {
-        var path = db.DbPath;
         return Task.Run(() =>
         {
-            using var ctx = new AppDbContext(path);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return FilterChangeLog(ctx.ChangeLog.AsNoTracking(), query.Filters).LongCount();
         });
@@ -317,7 +324,7 @@ public partial class ConstructorRepository(AppDbContext db)
     public IEnumerable<string[]> ReadChangeLogCsvRowsIsolated(ChangeLogQuery query,
         CancellationToken ct = default, int pageSize = 5000)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         // Обычные прагмы, не bulk: чтение строго последовательное, страницы мелкие —
         // мегабайтные mmap/кеш дали бы тот же темп, но раздули бы рабочий набор
         // (на замере 10 млн строк — 2,2 ГБ против ~300 МБ).
@@ -461,12 +468,11 @@ public partial class ConstructorRepository(AppDbContext db)
     public Task<List<(string Value, int Count)>> GetChangeLogCountsAsync(string column,
         IReadOnlyDictionary<string, IReadOnlyCollection<string>>? filters = null)
     {
-        var path   = db.DbPath;
         var others = filters?.Where(kv => kv.Key != column).ToDictionary(kv => kv.Key, kv => kv.Value)
                      ?? new Dictionary<string, IReadOnlyCollection<string>>();
         return Task.Run(() =>
         {
-            using var ctx = new AppDbContext(path);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var src = FilterChangeLog(ctx.ChangeLog.AsNoTracking(), others);
             var groups = column switch
@@ -528,21 +534,10 @@ public partial class ConstructorRepository(AppDbContext db)
     /// первым делом выполняет PRAGMA journal_mode, а она падает SQLITE_BUSY, пока файл
     /// держит другое соединение.
     /// </summary>
-    public Task ApplyChangeLogRetention(bool enabled, int months)
+    public Task ApplyChangeLogRetention(bool enabled, int months, string name = "Журнал", CancellationToken ct = default)
     {
         if (!enabled || months <= 0) return Task.CompletedTask;
-        var cutoff = DateTime.UtcNow.AddMonths(-months).ToString("o");
-        var path   = db.DbPath;
-        return Task.Run(() =>
-        {
-            try
-            {
-                using var ctx = new AppDbContext(path);
-                ctx.ApplyPerformancePragmas();
-                ctx.ChangeLog.Where(e => string.Compare(e.Ts, cutoff) < 0).ExecuteDelete();
-            }
-            catch { /* автоочистка не критична: повторится при следующем запуске */ }
-        });
+        return TrimExpired(DateTime.UtcNow.AddMonths(-months), months, name, ct);
     }
 
     // ── Группы ────────────────────────────────────────────────────────────────
@@ -605,22 +600,28 @@ public partial class ConstructorRepository(AppDbContext db)
     public int DuplicateGroupCore(int groupId, IProgress<int>? progress = null, int? batchSize = null)
     {
         Demand(PermAction.DuplicateCollection);
-        foreach (var id in CollectionIdsInGroup(groupId)) Demand(PermAction.DuplicateCollection, id);
-        var src = db.DbGroups.Find(groupId);
-        if (src is null) throw new InvalidOperationException($"Group {groupId} not found");
         using var relationCopy = BeginRelationCopy();
+        // В PostgreSQL дерево, коллекции и их взаимные ссылки видят один снимок.
+        // До коммита ни одна новая группа или коллекция не видна соседним окнам.
+        using var snapshot = db.IsPostgres
+            ? db.Database.BeginTransaction(System.Data.IsolationLevel.RepeatableRead) : null;
+        foreach (var id in CollectionIdsInGroup(groupId)) Demand(PermAction.DuplicateCollection, id);
+        var src = db.DbGroups.AsNoTracking().SingleOrDefault(g => g.Id == groupId)
+            ?? throw new InvalidOperationException($"Group {groupId} not found");
 
-        // 1) Структура: верхняя группа «(копия)» под тем же родителем; подгруппы — со своими именами.
-        //    Вместе с ней — маркер незавершенной копии на всю ветку (ConstructorRepository.Pending):
-        //    выход из программы посреди дубля оставит ветку с половиной коллекций, ее уберет монтирование.
-        var groupMap = new Dictionary<int, int>();   // старый id группы → новый
+        // SQLite освобождает запись между порциями. Метка скрывает всю ветку до
+        // последней порции и позволяет убрать незавершенную копию после сбоя.
+        var groupMap = new Dictionary<int, int>();
         int newRootId;
-        PendingCopy pending;
-        using (var tx = db.Database.BeginTransaction())
+        PendingCopy? pending = null;
+        using (var tx = snapshot is null ? db.Database.BeginTransaction() : null)
         {
             newRootId = CloneGroupTree(groupId, src.ParentId, isRoot: true, groupMap);
-            pending   = BeginPending(db, PendingKind.DuplicateGroup, newRootId, singleTx: db.IsPostgres);
-            tx.Commit();
+            if (tx is not null)
+            {
+                pending = BeginPending(db, PendingKind.DuplicateGroup, newRootId);
+                tx.Commit();
+            }
         }
 
         try
@@ -636,21 +637,21 @@ public partial class ConstructorRepository(AppDbContext db)
             long basis = 0;
             foreach (var c in cols)
             {
-                var rc    = db.DbRecords.Count(r => r.CollectionId == c.Id);
                 var shell = CreateCollectionShell(c.Id, overrideGroupId: groupMap[c.GroupId!.Value], addCopySuffix: false);
-                if (shell.Collection.Id is int newColId)
-                    CopyCollectionData(c.Id, newColId, new BaseProgress(progress, basis), batchSize, pending,
-                        relationCopy: relationCopy);
-                // На PG коллекция копируется одной транзакцией и сама не отмечается — отметка между ними.
-                if (db.IsPostgres) BeatPending(db, pending);
-                basis += rc;
+                var at = new BaseProgress(progress, basis);
+                if (snapshot is not null)
+                    CopyCollectionDataPg(c.Id, shell.Collection.Id!.Value, at, batchSize ?? 10000, finish: null,
+                        relationCopy, completeRelations: false);
+                else
+                    CopyCollectionData(c.Id, shell.Collection.Id!.Value, at, batchSize, pending, relationCopy: relationCopy);
+                basis += shell.SourceRecordCount;
             }
-            using (var tx = db.Database.BeginTransaction())
+            using (var tx = snapshot is null ? db.Database.BeginTransaction() : null)
             {
                 CompleteRelationCopy(relationCopy, "");
                 LogNow("duplicate", "group", src.Name, count: basis);
-                FinishPending(db, pending);
-                tx.Commit();
+                if (pending is not null) FinishPending(db, pending);
+                (snapshot ?? tx!).Commit();
             }
             progress?.Report((int)basis);
             RefreshStatsPg(basis);
@@ -660,7 +661,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             // Недописанная ветка не остается под видом настоящей; маркер забрала уборка соседа —
             // ветку удаляет она.
-            if (ex is not PendingLostException)
+            if (pending is not null && ex is not PendingLostException)
                 DiscardFailedCopy(db, pending, () => DeleteGroupData(newRootId, log: false, enforceRestrict: false));
             throw;
         }
@@ -671,7 +672,7 @@ public partial class ConstructorRepository(AppDbContext db)
     public int DuplicateGroupIsolated(int groupId, IProgress<int>? progress = null, int? batchSize = null)
     {
         Demand(PermAction.DuplicateCollection);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyBulkPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
         repo.Demand(PermAction.DuplicateCollection);
@@ -682,7 +683,7 @@ public partial class ConstructorRepository(AppDbContext db)
     // затем ее подгруппы. Заполняет map (старый id → новый). Верхняя получает «(копия)», вложенные — имена как есть.
     private int CloneGroupTree(int srcGroupId, int? targetParentId, bool isRoot, Dictionary<int, int> map)
     {
-        var src    = db.DbGroups.Find(srcGroupId)!;
+        var src    = db.DbGroups.AsNoTracking().Single(g => g.Id == srcGroupId);
         var maxPos = db.DbGroups.Where(g => g.ParentId == targetParentId).Select(g => (int?)g.Position).Max() ?? 0;
         var name   = isRoot
             ? NextCopyName(src.Name, cand => db.DbGroups.Any(g => g.ParentId == targetParentId && g.Name == cand))
@@ -722,8 +723,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
         // Удаляем коллекции этой группы; поля/записи/значения уйдут каскадно, UI-строки без FK — явно.
         var colIds = db.DbCollections.Where(c => c.GroupId == groupId).Select(c => c.Id).ToList();
-        db.DbRecordLinks.Where(l => l.TargetDbId == 0 && db.DbRecords.Any(r => r.Id == l.ToRecordId && colIds.Contains(r.CollectionId)))
-            .ExecuteDelete();
+        DeleteIncomingToCollections(colIds);
         db.DbCollections.RemoveRange(db.DbCollections.Where(c => c.GroupId == groupId));
 
         var entity = db.DbGroups.Find(groupId);
@@ -777,7 +777,7 @@ public partial class ConstructorRepository(AppDbContext db)
     public Task<(int Collections, long Records)> CountGroupSubtreeAsync(int groupId) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return new ConstructorRepository(ctx).CountGroupSubtree(groupId);
         });
@@ -801,7 +801,7 @@ public partial class ConstructorRepository(AppDbContext db)
                                     IReadOnlyCollection<int>? collectionsTogether = null)
     {
         Demand(PermAction.DeleteCollection);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyBulkPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
         repo.Demand(PermAction.DeleteCollection);
@@ -824,7 +824,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
     private void DeleteGroupData(int groupId, IProgress<int>? progress, int? batchSize, bool log,
                                  IReadOnlyCollection<int>? collectionsTogether, bool enforceRestrict,
-                                 bool gentle, PendingCopy? beat)
+                                 bool gentle, PendingCopy? beat, Action<long>? volume = null)
     {
         var groupName = db.DbGroups.Where(g => g.Id == groupId).Select(g => g.Name).FirstOrDefault();
         var groupIds = SubtreeGroupIds(groupId);
@@ -837,6 +837,7 @@ public partial class ConstructorRepository(AppDbContext db)
             EnsureDeleteAllowedForCollections(colIds, collectionsTogether);
         }
         var total    = colIds.Count == 0 ? 0L : db.DbRecords.LongCount(r => colIds.Contains(r.CollectionId));
+        volume?.Invoke(total);
 
         long basis = 0;
         foreach (var cid in colIds)
@@ -846,9 +847,10 @@ public partial class ConstructorRepository(AppDbContext db)
             basis += rc;
         }
 
-        // Строки групп ветки (ParentId — SET NULL, не каскад, поэтому удаляем явно весь набор).
+        // Сначала потомки. Если удалить родителя первым, FK с SET NULL попытается
+        // изменить еще скрытые подгруппы. Защита от поздней записи это запрещает.
         using var tx = db.Database.BeginTransaction();
-        foreach (var gid in groupIds)
+        foreach (var gid in groupIds.AsEnumerable().Reverse())
             db.Database.ExecuteSqlInterpolated($"DELETE FROM db_groups WHERE Id = {gid}");
         foreach (var collection in colIds) NotifyRelationDataChanged(collection);
         tx.Commit();
@@ -859,11 +861,11 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // ── Коллекции ─────────────────────────────────────────────────────────────
 
-    internal DbCollection? GetCollection(int id) =>
+    internal DbCollection? GetCollection(int id) => WithoutVanishing(
         db.DbCollections.Where(c => c.Id == id).Select(c => new DbCollection
         {
             Id = c.Id, Name = c.Name, GroupId = c.GroupId, Position = c.Position, Icon = c.Icon, Color = c.Color,
-        }).FirstOrDefault();
+        }).ToList()).FirstOrDefault();
 
     public List<DbCollection> GetAllCollections() => WithoutVanishing(
         db.DbCollections
@@ -939,6 +941,7 @@ public partial class ConstructorRepository(AppDbContext db)
         IProgress<long>? rowsWritten = null, int batchSize = 20_000)
     {
         Demand(PermAction.CreateCollection);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
         if (schema.FieldNames.Count > 0) Demand(PermAction.CreateField);
         if (schema.RowCount > 0) Demand(PermAction.CreateRecord);
         collectionName = UniqueCollectionName(collectionName, groupId);
@@ -947,6 +950,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
         int colId;
         List<int> fieldIds;
+        PendingCopy pending;
         using (var tx = db.Database.BeginTransaction())
         {
             var maxPos = db.DbCollections.Select(c => (int?)c.Position).Max() ?? 0;
@@ -979,19 +983,33 @@ public partial class ConstructorRepository(AppDbContext db)
             order.AddRange(fieldIds.Select(id => id.ToString()));
             WriteColumnOrderCore(col.Id, order);
 
-            tx.Commit();
+            // У обычного импорта несколько транзакций. Та же защита, что у копии,
+            // скрывает незаконченные строки до последнего пакета и после аварии.
+            pending = BeginPending(db, PendingKind.DuplicateCollection, colId);
+            try { tx.Commit(); }
+            catch
+            {
+                ActivePending.TryRemove(pending.Key, out _);
+                throw;
+            }
         }
 
         try
         {
-            WriteRowsBatched(colId, fieldIds, schema, rows, ct, rowsWritten, batchSize);
+            var written = WriteRowsBatched(colId, fieldIds, schema, rows, ct, rowsWritten, batchSize, pending: pending);
+            ct.ThrowIfCancellationRequested();
+            using var publish = db.Database.BeginTransaction();
+            FinishPending(db, pending);
+            LogNow("import", "collection", collectionName, count: written, scope: ChangeScope.For(colId));
+            NotifyRelationDataChanged(colId);
+            publish.Commit();
         }
         catch (SqliteException ex)
         {
             // Оборачиваем в дружелюбную ImportException мимо ImportErrors.Map — логируем здесь.
             // Serilog.Log полностью, т.к. у репозитория есть свой метод Log (журнал изменений).
             Serilog.Log.Error(ex, "Ошибка записи в БД при импорте коллекции «{Name:l}»", collectionName);
-            TryDeleteImported(colId);
+            TryDeleteImported(pending);
             throw ex.SqliteErrorCode == 13   // SQLITE_FULL
                 ? new ImportException("Недостаточно места на диске — импорт отменен, частичные данные удалены.")
                 : new ImportException("Ошибка записи в базу данных. Импорт отменен.");
@@ -999,29 +1017,30 @@ public partial class ConstructorRepository(AppDbContext db)
         catch (Npgsql.PostgresException ex)
         {
             Serilog.Log.Error(ex, "Ошибка записи в PostgreSQL при импорте коллекции «{Name:l}»", collectionName);
-            TryDeleteImported(colId);
+            TryDeleteImported(pending);
             throw ex.SqlState == "53100"   // disk_full
                 ? new ImportException("Недостаточно места на диске — импорт отменен, частичные данные удалены.")
                 : new ImportException("Ошибка записи в базу данных. Импорт отменен.");
         }
         catch
         {
-            TryDeleteImported(colId);
+            TryDeleteImported(pending);
             throw;
         }
 
-        LogNow("import", "collection", collectionName,
-               count: db.DbRecords.LongCount(r => r.CollectionId == colId));
         return colId;
     }
 
-    // Недолитая коллекция удаляется целиком (батч-удаление, перезапускаемое). Ошибку удаления
-    // глотаем — важнее показать исходную причину; при сбое хвост доудалит повторное удаление.
-    // Без строки журнала: пользователь этой коллекции не видел (сбой/отмена импорта).
-    private void TryDeleteImported(int collectionId)
+    // Если ответ COMMIT потерян, публикация могла пройти. Сначала подтверждаем
+    // владение той же отметкой, затем каждый пакет удаления проверяет ее еще раз.
+    private void TryDeleteImported(PendingCopy pending)
     {
-        try { DeleteCollectionData(collectionId, log: false, enforceRestrict: false); }
-        catch { /* best-effort */ }
+        DiscardFailedCopy(db, pending, () =>
+        {
+            db.ChangeTracker.Clear();
+            BeatPending(db, pending);
+            DeleteCollectionRows(pending.Target, 0, null, null, gentle: true, beat: pending);
+        });
     }
 
     // EF может закрыть соединение после каждого пакета. В общей SQLite без пула
@@ -1029,19 +1048,35 @@ public partial class ConstructorRepository(AppDbContext db)
     // команды должны жить только в своем пакете, иначе они используют старый дескриптор.
     private static (DbParameter Position, DbParameter Title, DbParameter RecordId, DbParameter FieldId, DbParameter Value)
         ConfigureRecordInserts(DbCommand insRec, DbCommand insVal, DbTransaction tx,
-            int collectionId, string now, string author, System.Data.DbType recordIdType)
+            int collectionId, string now, string author, System.Data.DbType recordIdType,
+            bool postgres, long posStep)
     {
         insRec.Transaction = insVal.Transaction = tx;
-        // RETURNING Id (SQLite ≥3.35 и PG): id каждой записи получаем из самой вставки — без
-        // допущения «новые id непрерывны» (на PG identity-последовательность делят все клиенты).
-        insRec.CommandText =
-            "INSERT INTO db_records (CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, AllDay, Title) " +
-            "VALUES (@cid, @created, @created, @author, @author, @pos, 0, @title) RETURNING Id";
+        // Номер нужен именно от вставленной строки. Идентификаторы между
+        // двумя соседними записями может получить другой клиент или триггер.
+        insRec.CommandText = postgres
+            ? """
+              WITH source AS (
+                  SELECT (@pos + (n - 1) * @step)::integer AS pos, name
+                  FROM unnest(@title) WITH ORDINALITY AS s(name, n)
+              ), added AS (
+                  INSERT INTO db_records (CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, AllDay, Title)
+                  SELECT @cid, @created, @created, @author, @author, pos, 0, name
+                  FROM source ORDER BY pos
+                  RETURNING Id, Position, CollectionId, Title
+              )
+              SELECT a.Id, a.Position FROM added a
+              JOIN source s ON s.pos = a.Position AND s.name = a.Title
+              WHERE a.CollectionId = @cid ORDER BY a.Position
+              """
+            : "INSERT INTO db_records (CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, AllDay, Title) " +
+              "VALUES (@cid, @created, @created, @author, @author, @pos, 0, @title) RETURNING Id";
+        if (postgres) AddParam(insRec, "@step", System.Data.DbType.Int64).Value = posStep;
         var rCid     = AddParam(insRec, "@cid",     System.Data.DbType.Int32);
         var rCreated = AddParam(insRec, "@created", System.Data.DbType.String);
         var rAuthor  = AddParam(insRec, "@author",  System.Data.DbType.String);
         var rPos     = AddParam(insRec, "@pos",     System.Data.DbType.Int64);
-        var rTitle   = AddParam(insRec, "@title",   System.Data.DbType.String);
+        var rTitle   = AddParam(insRec, "@title", postgres ? null : System.Data.DbType.String);
         rCid.Value     = collectionId;
         rCreated.Value = now;
         rAuthor.Value  = author;
@@ -1054,9 +1089,57 @@ public partial class ConstructorRepository(AppDbContext db)
         return (rPos, rTitle, vRid, vFid, vVal);
     }
 
-    private void WriteRowsBatched(int collectionId, List<int> fieldIds, ImportSchema schema,
+    // Одинаковая привязка значений к записям при импорте и заполнении готовой
+    // коллекции. Нумерация Position в пределах загружаемых строк однозначна.
+    // Для PostgreSQL порядок явно задан во внешнем SELECT, независимо от
+    // порядка RETURNING и наличия в коллекции строк с такими же позициями.
+    private static void InsertRecordTitles(DbCommand cmd, DbParameter position, DbParameter title,
+        bool postgres, int count, long written, long step, Func<int, string?> titleAt, Action<int> saveId,
+        CancellationToken ct)
+    {
+        const string missing = "База подтвердила не все записи. Запись пакета отменена.";
+        if (!postgres)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                position.Value = checked((int)((written + i + 1) * step));
+                title.Value = titleAt(i) ?? "";
+                var id = cmd.ExecuteScalar();
+                if (id is null or DBNull) throw new InvalidDataException(missing);
+                saveId(Convert.ToInt32(id));
+            }
+            return;
+        }
+
+        for (var offset = 0; offset < count; offset += NetBatchCommands)
+        {
+            ct.ThrowIfCancellationRequested();
+            var size = Math.Min(NetBatchCommands, count - offset);
+            var titles = new string[size];
+            for (var i = 0; i < size; i++) titles[i] = titleAt(offset + i) ?? "";
+            var start = (written + offset + 1) * step;
+            position.Value = start;
+            title.Value = titles;
+            using var rows = cmd.ExecuteReader();
+            for (var i = 0; i < size; i++)
+            {
+                if (!rows.Read() || rows.GetInt32(1) != start + i * step)
+                    throw new InvalidDataException(missing);
+                saveId(rows.GetInt32(0));
+            }
+            if (rows.Read()) throw new InvalidDataException(missing);
+        }
+    }
+
+    private static void CheckInsertedValues(int expected, int inserted)
+    {
+        if (inserted != expected)
+            throw new InvalidDataException("База подтвердила не все значения. Запись пакета отменена.");
+    }
+
+    private long WriteRowsBatched(int collectionId, List<int> fieldIds, ImportSchema schema,
         IEnumerable<ImportRow> rows, CancellationToken ct, IProgress<long>? rowsWritten, int batchSize,
-        Action<IReadOnlyList<ImportRow>, IReadOnlyList<long>>? onBatch = null)
+        Action<IReadOnlyList<ImportRow>, IReadOnlyList<long>>? onBatch = null, PendingCopy? pending = null)
     {
         // Шаг Position: 1000 (есть куда вставлять строки между импортированными), но на
         // многомиллионных объемах — 1: (idx+1)*1000 в int переполняется после ~2,1 млн строк.
@@ -1065,6 +1148,9 @@ public partial class ConstructorRepository(AppDbContext db)
         var conn    = db.Database.GetDbConnection();
         var author  = CurrentUser.DisplayName;
 
+        var dateColumns = schema.PortableSchema?.Fields
+            .Select((field, index) => (field, index)).Where(pair => pair.field.FieldType == "date")
+            .Select(pair => (Field: fieldIds[pair.index], Index: pair.index)).ToArray() ?? [];
         long written  = 0;
         var  batch    = new List<ImportRow>(Math.Min(batchSize, 4096));
         var  newIds   = new List<long>(Math.Min(batchSize, 4096));
@@ -1082,43 +1168,22 @@ public partial class ConstructorRepository(AppDbContext db)
             Demand(PermAction.CreateRecord, collectionId);
 
             using var tx = db.Database.CurrentTransaction is null ? db.Database.BeginTransaction() : null;
+            if (pending is null) RequireEditableCollection(collectionId);
+            ct.ThrowIfCancellationRequested();
             var dbTx = db.Database.CurrentTransaction!.GetDbTransaction();
-            var useBatch = conn.CanCreateBatch;   // PostgreSQL: пакет команд = один сетевой ход
+            var useBatch = db.IsPostgres && conn.CanCreateBatch;
             using var insRec = conn.CreateCommand();
             using var insVal = conn.CreateCommand();
             var (rPos, rTitle, vRid, vFid, vVal) = ConfigureRecordInserts(
-                insRec, insVal, dbTx, collectionId, now, author, System.Data.DbType.Int64);
+                insRec, insVal, dbTx, collectionId, now, author, System.Data.DbType.Int64, useBatch, posStep);
             if (!useBatch) { insRec.Prepare(); insVal.Prepare(); }
 
             newIds.Clear();
-            if (useBatch)
-            {
-                for (var chunk = 0; chunk < batch.Count; chunk += NetBatchCommands)
-                {
-                    using var nb = conn.CreateBatch();
-                    nb.Transaction = dbTx;
-                    var chunkEnd = Math.Min(chunk + NetBatchCommands, batch.Count);
-                    for (var i = chunk; i < chunkEnd; i++)
-                    {
-                        rPos.Value   = (written + i + 1) * posStep;
-                        rTitle.Value = batch[i].Title ?? "";
-                        AddBatchCommand(nb, insRec);
-                    }
-                    // RETURNING Id: один результат на команду, строго в порядке команд пакета.
-                    using var r = nb.ExecuteReader();
-                    do { r.Read(); newIds.Add(Convert.ToInt64(r.GetValue(0))); } while (r.NextResult());
-                }
-            }
-            else
-                for (var i = 0; i < batch.Count; i++)
-                {
-                    rPos.Value   = (written + i + 1) * posStep;
-                    rTitle.Value = batch[i].Title ?? "";
-                    newIds.Add(Convert.ToInt64(insRec.ExecuteScalar()!));
-                }
+            InsertRecordTitles(insRec, rPos, rTitle, useBatch, batch.Count, written, posStep,
+                i => batch[i].Title, id => newIds.Add(id), ct);
 
-            var sink = useBatch && db.IsPostgres && PgValuesInOneCommand ? new PgValueSink(conn, dbTx) : null;
-            using var net = useBatch && sink is null ? new NetBatcher(conn, dbTx) : null;
+            var sink = useBatch && PgValuesInOneCommand ? new PgValueSink(conn, dbTx) : null;
+            using var net = useBatch && sink is null ? new NetBatcher(conn, dbTx, checkValues: true) : null;
             for (var i = 0; i < batch.Count; i++)
             {
                 var row = batch[i];
@@ -1135,22 +1200,28 @@ public partial class ConstructorRepository(AppDbContext db)
                     vFid.Value = fieldIds[f];
                     vVal.Value = value;
                     if (net is not null) net.Add(insVal);
-                    else insVal.ExecuteNonQuery();
+                    else CheckInsertedValues(1, insVal.ExecuteNonQuery());
                 }
             }
             net?.Flush();
             sink?.Flush();
 
+            if (dateColumns.Length > 0)
+                InsertImportedDates(collectionId, dateColumns, batch.Count, i => checked((int)newIds[i]),
+                    i => batch[i].FieldValues, ct);
             onBatch?.Invoke(batch, newIds);
             if (schema.PortableSchema?.Fields.Any(f => f.FieldType == "date_period"
                 && DatePeriodConfig.FromConfig(f.ConfigJson) is { Automatic: false }) == true)
                 NoteDatePeriodCreation(newIds.Select(id => checked((int)id)));
+            ct.ThrowIfCancellationRequested();
+            if (pending is not null) BeatPending(db, pending);
             tx?.Commit();
             written += batch.Count;
             rowsWritten?.Report(written);
         }
 
         rowsWritten?.Report(written);
+        return written;
     }
 
     /// <summary>
@@ -1178,11 +1249,17 @@ public partial class ConstructorRepository(AppDbContext db)
         IProgress<long>? rowsWritten = null, int batchSize = 10_000)
     {
         Demand(PermAction.CreateRecord, collectionId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
 
-        var computedFields = db.DbFields.AsNoTracking().Where(f => f.CollectionId == collectionId
-            && f.FieldType == "date_period").Select(f => new { f.Id, f.ConfigJson }).ToList();
+        var fields = db.DbFields.AsNoTracking().Where(f => f.CollectionId == collectionId
+            && (f.FieldType == "date_period" || f.FieldType == "date"))
+            .Select(f => new { f.Id, f.FieldType, f.ConfigJson }).ToList();
+        var computedFields = fields.Where(f => f.FieldType == "date_period").ToList();
         var computedFieldIds = computedFields.Select(f => f.Id).ToHashSet();
         var hasFixedPeriods = computedFields.Any(f => DatePeriodConfig.FromConfig(f.ConfigJson) is { Automatic: false });
+        var dateFields = fields.Where(f => f.FieldType == "date").Select(f => f.Id).ToHashSet();
+        var dateColumns = fieldIds.Select((id, i) => (Field: id, Index: i))
+            .Where(pair => dateFields.Contains(pair.Field)).ToArray();
 
         // Шаг Position — как у импорта: 1000 оставляет место для вставки строк между
         // залитыми, но на многомиллионных объемах (idx+1)*1000 переполняет int.
@@ -1191,12 +1268,14 @@ public partial class ConstructorRepository(AppDbContext db)
         var conn    = db.Database.GetDbConnection();
         var author  = CurrentUser.DisplayName;
 
-        // Id записи в модели — int (DbRecordEntity.Id), поэтому сужение из ExecuteScalar
-        // безопасно; long тут только потому, что SQLite отдает INTEGER как Int64.
         var ids   = new List<int>(rowCount is > 0 and < int.MaxValue ? (int)rowCount : 0);
         var batch = new List<BulkRecordRow>(Math.Min(batchSize, 4096));
 
         long written  = 0;
+        var name = CollectionNameOf(collectionId) ?? "";
+        ChangeLogEntity? history = null;
+        var lower = int.MaxValue;
+        var upper = 0;
         using var e   = rows.GetEnumerator();
         var  more     = true;
 
@@ -1210,43 +1289,21 @@ public partial class ConstructorRepository(AppDbContext db)
             if (batch.Count == 0) break;
 
             using var tx = db.Database.CurrentTransaction is null ? db.Database.BeginTransaction() : null;
+            RequireEditableCollection(collectionId);
             var dbTx = db.Database.CurrentTransaction!.GetDbTransaction();
-            var useBatch = conn.CanCreateBatch;   // PostgreSQL: пакет команд = один сетевой ход
+            var useBatch = db.IsPostgres && conn.CanCreateBatch;
             using var insRec = conn.CreateCommand();
             using var insVal = conn.CreateCommand();
             var (rPos, rTitle, vRid, vFid, vVal) = ConfigureRecordInserts(
-                insRec, insVal, dbTx, collectionId, now, author, System.Data.DbType.Int32);
+                insRec, insVal, dbTx, collectionId, now, author, System.Data.DbType.Int32, useBatch, posStep);
             if (!useBatch) { insRec.Prepare(); insVal.Prepare(); }
 
             var first = ids.Count;
-            if (useBatch)
-            {
-                for (var chunk = 0; chunk < batch.Count; chunk += NetBatchCommands)
-                {
-                    using var nb = conn.CreateBatch();
-                    nb.Transaction = dbTx;
-                    var chunkEnd = Math.Min(chunk + NetBatchCommands, batch.Count);
-                    for (var i = chunk; i < chunkEnd; i++)
-                    {
-                        rPos.Value   = (written + i + 1) * posStep;
-                        rTitle.Value = batch[i].Title ?? "";
-                        AddBatchCommand(nb, insRec);
-                    }
-                    // RETURNING Id: один результат на команду, строго в порядке команд пакета.
-                    using var r = nb.ExecuteReader();
-                    do { r.Read(); ids.Add(Convert.ToInt32(r.GetValue(0))); } while (r.NextResult());
-                }
-            }
-            else
-                for (var i = 0; i < batch.Count; i++)
-                {
-                    rPos.Value   = (written + i + 1) * posStep;
-                    rTitle.Value = batch[i].Title ?? "";
-                    ids.Add(Convert.ToInt32(insRec.ExecuteScalar()!));
-                }
+            InsertRecordTitles(insRec, rPos, rTitle, useBatch, batch.Count, written, posStep,
+                i => batch[i].Title, ids.Add, ct);
 
-            var sink = useBatch && db.IsPostgres && PgValuesInOneCommand ? new PgValueSink(conn, dbTx) : null;
-            using var net = useBatch && sink is null ? new NetBatcher(conn, dbTx) : null;
+            var sink = useBatch && PgValuesInOneCommand ? new PgValueSink(conn, dbTx) : null;
+            using var net = useBatch && sink is null ? new NetBatcher(conn, dbTx, checkValues: true) : null;
             for (var i = 0; i < batch.Count; i++)
             {
                 var values = batch[i].Values;
@@ -1262,22 +1319,50 @@ public partial class ConstructorRepository(AppDbContext db)
                     vFid.Value = fieldIds[f];
                     vVal.Value = value;
                     if (net is not null) net.Add(insVal);
-                    else insVal.ExecuteNonQuery();
+                    else CheckInsertedValues(1, insVal.ExecuteNonQuery());
                 }
             }
             net?.Flush();
             sink?.Flush();
 
+            ct.ThrowIfCancellationRequested();
+            if (dateColumns.Length > 0)
+                InsertImportedDates(collectionId, dateColumns, batch.Count, i => ids[first + i],
+                    i => batch[i].Values, ct);
             if (hasFixedPeriods) NoteDatePeriodCreation(ids.Skip(first));
-            tx?.Commit();
+            if (tx is not null)
+            {
+                // У каждого подтвержденного пакета есть сигнал для соседей даже при
+                // внезапном выходе из программы. В истории остается один общий итог.
+                if (history is not null)
+                {
+                    var previousId = history.Id;
+                    var previousTime = history.Ts;
+                    db.Entry(history).State = EntityState.Detached;
+                    db.ChangeLog.Where(l => l.Id == previousId && l.Ts == previousTime).ExecuteDelete();
+                }
+                for (var i = first; i < ids.Count; i++)
+                {
+                    lower = Math.Min(lower, ids[i]);
+                    upper = Math.Max(upper, ids[i]);
+                }
+                var scope = ids.Count <= ChangeScope.Limit ? ChangeScope.Batch(collectionId, ids)
+                    : new ChangeScope(collectionId, null, null, ChangeScope.Session, lower, upper);
+                history = Log("create", "record", name, name, count: ids.Count, scope: scope);
+                db.SaveChanges();
+                NotifyRelationDataChanged(collectionId, affected: ids.Skip(first));
+                tx.Commit();
+            }
             written += batch.Count;
             rowsWritten?.Report(written);
         }
 
-        var name = CollectionNameOf(collectionId) ?? "";
-        LogNow("create", "record", name, name, count: written);
+        if (history is null && ids.Count > 0)
+        {
+            LogNow("create", "record", name, name, count: written, scope: ChangeScope.Batch(collectionId, ids));
+            NotifyRelationDataChanged(collectionId, affected: ids);
+        }
         rowsWritten?.Report(written);
-        NotifyRelationDataChanged(collectionId);
         return ids;
     }
 
@@ -1309,8 +1394,7 @@ public partial class ConstructorRepository(AppDbContext db)
         Demand(PermAction.DeleteCollection, collectionId);
         EnsureDeleteAllowedForCollections([collectionId]);
         using var tx = BeginWrite();
-        db.DbRecordLinks.Where(l => l.TargetDbId == 0 && db.DbRecords.Any(r => r.Id == l.ToRecordId && r.CollectionId == collectionId))
-            .ExecuteDelete();
+        DeleteIncomingToCollections([collectionId]);
         var entity = db.DbCollections.Find(collectionId);
         if (entity is not null)
         {
@@ -1331,7 +1415,7 @@ public partial class ConstructorRepository(AppDbContext db)
                                          IReadOnlyCollection<int>? collectionsTogether = null)
     {
         Demand(PermAction.DeleteCollection, collectionId);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyBulkPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
         repo.Demand(PermAction.DeleteCollection, collectionId);
@@ -1362,11 +1446,12 @@ public partial class ConstructorRepository(AppDbContext db)
     // (удаление в фоне, ConstructorRepository.BackgroundDelete).
     private void DeleteCollectionData(int collectionId, IProgress<int>? progress, int? batchSize, bool log,
                                       IReadOnlyCollection<int>? collectionsTogether, bool enforceRestrict,
-                                      bool gentle, PendingCopy? beat)
+                                      bool gentle, PendingCopy? beat, Action<long>? volume = null)
     {
         if (enforceRestrict) EnsureDeleteAllowedForCollections([collectionId], collectionsTogether);
         var name     = CollectionNameOf(collectionId);
         var recCount = db.DbRecords.Count(r => r.CollectionId == collectionId);
+        volume?.Invoke(recCount);
         DeleteCollectionRows(collectionId, 0, progress, batchSize, gentle, beat);
         NotifyRelationDataChanged(collectionId);
         if (log && name is not null) LogNow("delete", "collection", name, count: recCount);
@@ -1384,12 +1469,13 @@ public partial class ConstructorRepository(AppDbContext db)
     // стоит размера пакета. Прежняя граница пакета по Id (ORDER BY Id … OFFSET) сортировала на
     // каждом пакете все оставшиеся записи коллекции — квадрат от ее размера (минуты на 10 млн), а
     // срез по Id без индекса коллекции (+CollectionId) просматривал бы записи всех коллекций в
-    // окне id. На PG граница по Id остается (планировщик идет по первичному ключу).
+    // окне id. На PG берем границы пакета и его размер одним запросом по первичному ключу.
     private void DeleteCollectionRows(int collectionId, long progressBase, IProgress<int>? progress, int? batchSize,
                                       bool gentle = false, PendingCopy? beat = null)
     {
-        var  sqlite  = !db.IsPostgres;
-        var  pacer   = new BatchPacer(batchSize, sqlite && NetworkPath.IsNetwork(db.DbPath), gentle);
+        if (batchSize is <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize));
+        var sqlite = !db.IsPostgres;
+        var own = string.Join(",", RelationTargetsOfThisBase());
         long deleted = 0;
         var  prevId  = 0;
         if (sqlite) db.Database.OpenConnection();   // временная таблица живет на подключении между пакетами
@@ -1400,52 +1486,64 @@ public partial class ConstructorRepository(AppDbContext db)
                 db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS temp._del_ids");
                 db.Database.ExecuteSqlRaw("CREATE TEMP TABLE _del_ids(Id INTEGER PRIMARY KEY)");
             }
+            var pacer = sqlite
+                ? SqlitePacer(db.Database.GetDbConnection(), collectionId, batchSize, gentle)
+                : new BatchPacer(batchSize, false, gentle);
+            // Внутри одной транзакции ограничиваем и объем отдельного DELETE.
+            // При резком росте плотности можно отпустить запись после целой группы строк.
+            var fields = batchSize is null ? db.DbFields.Count(f => f.CollectionId == collectionId) : 0;
+            var step = sqlite && batchSize is null ? Math.Max(1, 100_000 / Math.Max(1, fields)) : int.MaxValue;
+            var pgValues = !sqlite && batchSize is null ? new PgValueBatch(fields, 250_000) : null;
             while (true)
             {
-                var size  = pacer.Size;
+                var size = Math.Min(pacer.Size, pgValues?.Rows ?? int.MaxValue);
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 bool last;
-                string ids, slice;
+                using (Core.BackgroundMetrics.DeleteBatch.Measure())
                 using (var tx = db.Database.BeginTransaction())
                 {
-                    // EF1002 «возможная SQL-инъекция»: в строку подставляются только целые идентификаторы
-                    // и имена таблиц, заданные здесь же в коде. Значений от пользователя в ней нет — те
-                    // уходят параметрами. Сырой SQL намеренно: пакетные DELETE и INSERT…SELECT на тысячах
-                    // строк параметрами не выражаются.
-                    #pragma warning disable EF1002
                     if (sqlite)
                     {
-                        db.Database.ExecuteSqlRaw("DELETE FROM temp._del_ids");
-                        var n = db.Database.ExecuteSqlRaw($@"
-                            INSERT INTO temp._del_ids(Id)
-                            SELECT Id FROM db_records
-                            WHERE CollectionId = {collectionId} LIMIT {size}");
-                        last  = n < size;
-                        ids   = "(SELECT Id FROM temp._del_ids)";
-                        slice = $"Id IN {ids}";
+                        var done = 0;
+                        long values = 0;
+                        do
+                        {
+                            var take = Math.Min(step, size - done);
+                            db.Database.ExecuteSqlRaw("DELETE FROM temp._del_ids");
+                            var n = db.Database.ExecuteSqlInterpolated($@"
+                                INSERT INTO temp._del_ids(Id)
+                                SELECT Id FROM db_records
+                                WHERE CollectionId = {collectionId} LIMIT {take}");
+                            last = n < take;
+                            if (n == 0) break;
+                            const string ids = "(SELECT Id FROM temp._del_ids)";
+                            values += DeleteRecordSlice(ids, "Id IN " + ids, own, n);
+                            done += n;
+                        } while (!last && done < size && !pacer.EndBatch(values, watch.Elapsed, copying: false));
+                        size = done;
                     }
                     else
                     {
-                        var end = DeleteBatchEndId(collectionId, prevId, size);
-                        slice   = $"CollectionId = {collectionId} AND Id > {prevId}" + (end is int u ? $" AND Id <= {u}" : "");
-                        ids     = $"(SELECT Id FROM db_records WHERE {slice})";
-                        last    = end is null;
-                        if (end is int e) prevId = e;
+                        var (first, end, count) = DeleteBatchBoundsPg(collectionId, prevId, size);
+                        last = count < size;
+                        if (count > 0)
+                        {
+                            var slice = $"CollectionId = {collectionId} AND Id BETWEEN {first} AND {end}";
+                            var values = DeleteRecordSlice($"(SELECT Id FROM db_records WHERE {slice})",
+                                slice, own, count, (first, end));
+                            pgValues?.Observe(count, values);
+                            prevId = end;
+                        }
+                        size = count;
                     }
-                    db.Database.ExecuteSqlRaw($"DELETE FROM db_field_values WHERE RecordId IN {ids}");
-                    db.Database.ExecuteSqlRaw($"DELETE FROM calendar_index  WHERE RecordId IN {ids}");
-                    // Входящие связи в этой же БД на удаляемые записи (в т.ч. из других коллекций): FK на
-                    // ToRecordId снят — чистим явно. Исходящие уходят каскадом FromRecordId с db_records.
-                    db.Database.ExecuteSqlRaw($"DELETE FROM db_record_links WHERE TargetDbId = 0 AND ToRecordId IN {ids}");
-                    db.Database.ExecuteSqlRaw($"DELETE FROM db_records WHERE {slice}");
-                    #pragma warning restore EF1002
                     if (beat is not null) BeatPending(db, beat);
                     tx.Commit();
                 }
                 if (last) break;   // последний (неполный) пакет удален
-                pacer.Done(watch.Elapsed);
-                CheckpointIfWalLarge();
-                pacer.Rest(watch.Elapsed);
+                var busy = watch.Elapsed;
+                pacer.Done(busy, completed: size);
+                var restarted = CheckpointIfWalLarge();
+                if (pacer.DeletePause(busy, watch.Elapsed - busy, restarted) is { } pause) Thread.Sleep(pause);
                 deleted += size;
                 progress?.Report((int)(progressBase + deleted));
             }
@@ -1468,17 +1566,43 @@ public partial class ConstructorRepository(AppDbContext db)
         }
     }
 
-    // Id записи на позиции offset−1 в срезе коллекции после prevId (порядок Id) — граница пакета на
-    // PG. null, если записей меньше (последний неполный пакет). Параметры — int, не строки.
-    private int? DeleteBatchEndId(int collectionId, int prevId, int offset)
+    // Подставляем только код запроса и целые ключи, сформированные выше.
+    private int DeleteRecordSlice(string ids, string slice, string own, int expected,
+                                  (int First, int Last)? bounds = null)
+    {
+        // Внутри диапазона могут быть записи другой коллекции. Сохраняем проверку
+        // принадлежности по ids. Явные границы позволяют планировщику PostgreSQL
+        // ограничить чтение по индексам, в том числе по ToRecordId у входящих ссылок.
+        string Targets(string key) => bounds is { } b
+            ? $"{key} BETWEEN {b.First} AND {b.Last} AND {key} IN {ids}"
+            : $"{key} IN {ids}";
+
+        #pragma warning disable EF1002
+        var records = Targets("RecordId");
+        var values = db.Database.ExecuteSqlRaw($"DELETE FROM db_field_values WHERE {records}");
+        db.Database.ExecuteSqlRaw($"DELETE FROM calendar_index WHERE {records}");
+        // Входящие ссылки в этой базе чистим явно. Исходящие уходят каскадом FromRecordId.
+        db.Database.ExecuteSqlRaw($"DELETE FROM db_record_links WHERE TargetDbId IN ({own}) AND {Targets("ToRecordId")}");
+        var removed = db.Database.ExecuteSqlRaw($"DELETE FROM db_records WHERE {slice}");
+        #pragma warning restore EF1002
+        if (removed != expected)
+            throw new CopyChangedException("База не удалила все записи пакета. Повторите удаление после проверки базы.");
+        return values;
+    }
+
+    // Держим только строки текущего пакета до конца транзакции. Между удалением
+    // значений и самой записи ее нельзя отдать другой коллекции. Подавленный
+    // триггером DELETE должен приводить к откату пакета даже на последней порции.
+    private (int First, int Last, int Count) DeleteBatchBoundsPg(int collectionId, int prevId, int limit)
     {
         using var c = db.Database.GetDbConnection().CreateCommand();
         c.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
-        c.CommandText = $@"SELECT Id FROM db_records
-            WHERE CollectionId = {collectionId} AND Id > {prevId}
-            ORDER BY Id LIMIT 1 OFFSET {offset - 1}";
+        c.CommandText = $@"SELECT MIN(Id), MAX(Id), COUNT(*) FROM (
+            SELECT Id FROM db_records WHERE CollectionId = {collectionId} AND Id > {prevId}
+            ORDER BY Id LIMIT {limit} FOR UPDATE) AS slice";
         using var rdr = c.ExecuteReader();
-        return rdr.Read() ? rdr.GetInt32(0) : null;
+        if (!rdr.Read() || rdr.IsDBNull(0)) return (0, 0, 0);
+        return (rdr.GetInt32(0), rdr.GetInt32(1), checked((int)rdr.GetInt64(2)));
     }
 
     // «Скелет» дубля: новая коллекция + число записей источника (для строк-заглушек таблицы),
@@ -1570,14 +1694,23 @@ public partial class ConstructorRepository(AppDbContext db)
     /// пишет с начала.</summary>
     private const long BulkWalCheckpointBytes = 512L << 20;
 
-    private void CheckpointIfWalLarge()
+    private bool CheckpointIfWalLarge()
     {
-        if (db.IsPostgres || NetworkPath.IsNetwork(db.DbPath)) return;
-        long length;
-        try { length = new FileInfo(db.DbPath + "-wal").Length; }
-        catch (IOException) { return; }
-        catch (UnauthorizedAccessException) { return; }
-        if (length > BulkWalCheckpointBytes) CheckpointBetweenChunks();
+        if (db.IsPostgres || NetworkPath.IsNetwork(db.DbPath)) return false;
+        var wal = new FileInfo(db.DbPath + "-wal");
+        var before = Length();
+        if (before <= BulkWalCheckpointBytes) return false;
+        CheckpointBetweenChunks();
+        // Соседняя запись во время PASSIVE может раз за разом мешать
+        // повторному использованию уже перенесенных гигабайтов журнала.
+        return Length() > before && WalCheckpointer.TryRestartSmallTail(db.DbPath);
+
+        long Length()
+        {
+            try { wal.Refresh(); return wal.Length; }
+            catch (IOException) { return 0; }
+            catch (UnauthorizedAccessException) { return 0; }
+        }
     }
 
     /// <summary>
@@ -1637,9 +1770,6 @@ public partial class ConstructorRepository(AppDbContext db)
         var ownRelationCopy = relationCopy is null;
         using var localRelationCopy = ownRelationCopy ? BeginRelationCopy() : null;
         relationCopy ??= localRelationCopy!;
-        var fieldMap = BuildFieldMap(srcCollectionId, newCollectionId);
-        relationCopy.AddCollection(srcCollectionId, newCollectionId, fieldMap);
-
         // PG: непрерывного блока id не существует (identity-последовательность делят все
         // клиенты) — карта id строится явно через nextval, см. CopyCollectionDataPg.
         if (db.IsPostgres)
@@ -1660,8 +1790,6 @@ public partial class ConstructorRepository(AppDbContext db)
             return;
         }
 
-        // old FieldId → new FieldId по имени (см. BuildFieldMap). Карта нужна и для значений,
-        // и для перемэппинга ключей UI-колонок (ширины/порядок/видимость).
         // Временные карты живут на подключении, а копия идет несколькими транзакциями: вне
         // транзакции EF закрывает подключение после каждой команды, и карты пропадали бы.
         db.Database.OpenConnection();
@@ -1669,15 +1797,18 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             long recCount, firstNew = 0;
             bool recordsInBatches;
+            Dictionary<int, int> fieldMap;
+            long? version;
             using (var tx = db.Database.BeginTransaction())
             {
                 // Временная карта полей (old_fid → new_fid) — чтобы копировать значения ВСЕХ полей за
                 // один INSERT (JOIN _dup_fmap), а не по одному полю; та же карта перемэппливает ключи
                 // UI-колонок. Нужна и при пустой коллекции — UI колонок копируем без записей.
+                fieldMap = BuildFieldMap(srcCollectionId, newCollectionId);
+                relationCopy.AddCollection(srcCollectionId, newCollectionId, fieldMap);
+                version = ReadExternalWriteVersion();
                 db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS temp._dup_fmap");
-                db.Database.ExecuteSqlRaw("CREATE TEMP TABLE _dup_fmap(old_fid INTEGER PRIMARY KEY, new_fid INTEGER)");
-                foreach (var (oldFid, newFid) in fieldMap)
-                    db.Database.ExecuteSqlInterpolated($"INSERT INTO _dup_fmap(old_fid, new_fid) VALUES ({oldFid}, {newFid})");
+                PrepareDuplicateFields(newCollectionId);
 
                 db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS temp._dup_rmap");
                 db.Database.ExecuteSqlRaw("CREATE TEMP TABLE _dup_rmap(rn INTEGER PRIMARY KEY, old_id INTEGER NOT NULL)");
@@ -1693,7 +1824,7 @@ public partial class ConstructorRepository(AppDbContext db)
                 if (recordsInBatches) firstNew = ReserveRecordIds(recCount);
                 else if (recCount > 0)
                 {
-                    InsertDuplicatedRecords(newCollectionId, firstNew: null, "1 = 1");
+                    InsertDuplicatedRecords(srcCollectionId, newCollectionId, firstNew: null, "1 = 1", recCount);
                     firstNew = LastInsertRowid() - recCount + 1;
                 }
                 pending ??= BeginPending(db, PendingKind.DuplicateCollection, newCollectionId);
@@ -1714,52 +1845,55 @@ public partial class ConstructorRepository(AppDbContext db)
             // источника всегда полная (видимость поля — фильтр чтения, см. SetDateFieldVisible),
             // поэтому дубль копирует ее 1:1 с перемэппингом id — прежняя пересборка
             // (RebuildCalendarIndexForCollection) на больших коллекциях добавляла минуты «висящего»
-            // на 100% прогресса ПОСЛЕ копии данных. Числа в SQL — long, которые мы формируем сами,
-            // поэтому интерполяция в Raw безопасна (как в attached-переносе).
+            // на 100% прогресса ПОСЛЕ копии данных.
             long processed = 0;
-            var  pacer     = new BatchPacer(batchSize, NetworkPath.IsNetwork(db.DbPath));
+            var pacer = SqlitePacer(db.Database.GetDbConnection(), srcCollectionId, batchSize);
             if (recCount == 0) progress?.Report(0);
             while (processed < recCount)
             {
                 var upTo  = Math.Min(recCount, processed + pacer.Size);
-                var slice = $"m.rn > {processed} AND m.rn <= {upTo}";
                 var watch = System.Diagnostics.Stopwatch.StartNew();
+                using (Core.BackgroundMetrics.CopyBatch.Measure())
                 using (var tx = db.Database.BeginTransaction())
                 {
                     if (db.DbCollections.Count(c => c.Id == newCollectionId) == 0
                         || db.DbFields.Count(f => f.CollectionId == newCollectionId) != fieldMap.Count)
-                        throw new InvalidOperationException("Копию коллекции или ее свойства удалили, пока она заполнялась.");
-                    if (recordsInBatches) InsertDuplicatedRecords(newCollectionId, firstNew, slice);
-
-                    // EF1002 «возможная SQL-инъекция»: в строку подставляются только целые
-                    // идентификаторы и имена таблиц, заданные здесь же в коде. Значений от
-                    // пользователя в ней нет. Сырой SQL намеренно: пакетные INSERT…SELECT на тысячах
-                    // строк параметрами не выражаются. Записи источника, удаленные по ходу копии
-                    // (общая база), из пакета выпадают вместе со своими значениями — значений без
-                    // записи-копии не бывает.
-                    #pragma warning disable EF1002
-                    db.Database.ExecuteSqlRaw($@"
-                        INSERT INTO db_field_values (RecordId, FieldId, Value)
-                        SELECT {firstNew} + m.rn - 1, fm.new_fid, fv.Value
-                        FROM _dup_rmap m
-                        JOIN db_records nr ON nr.Id = {firstNew} + m.rn - 1
-                        JOIN db_field_values fv ON fv.RecordId = m.old_id
-                        JOIN _dup_fmap fm ON fm.old_fid = fv.FieldId
-                        WHERE {slice}");
-                    db.Database.ExecuteSqlRaw($@"
-                        INSERT INTO calendar_index (RecordId, FieldId, CollectionId, StartIso, EndIso, AllDay)
-                        SELECT {firstNew} + m.rn - 1, fm.new_fid, {newCollectionId}, ci.StartIso, ci.EndIso, ci.AllDay
-                        FROM _dup_rmap m
-                        JOIN db_records nr ON nr.Id = {firstNew} + m.rn - 1
-                        JOIN calendar_index ci ON ci.RecordId = m.old_id
-                        JOIN _dup_fmap fm ON fm.old_fid = ci.FieldId
-                        WHERE {slice}");
-                    #pragma warning restore EF1002
+                        throw new CopyChangedException("Копию коллекции или ее свойства удалили, пока она заполнялась.");
+                    // INSERT…SELECT в ту же таблицу материализует исходные строки. Ограничиваем
+                    // временный набор независимо от длительности пакета. Конфликт отменяет весь
+                    // пакет, без отдельного журнала для отката каждой вставки. Записи, значения,
+                    // календарь и маркер по-прежнему подтверждаются вместе.
+                    long values = 0;
+                    foreach (var (after, last) in DuplicateSlices(processed, upTo, fieldMap.Count))
+                    {
+                        if (recordsInBatches)
+                            InsertDuplicatedRecords(srcCollectionId, newCollectionId, firstNew,
+                                $"m.rn > {after} AND m.rn <= {last}", last - after);
+                        values += db.Database.ExecuteSqlInterpolated($@"
+                            INSERT OR ROLLBACK INTO db_field_values (RecordId, FieldId, Value)
+                            SELECT {firstNew} + m.rn - 1, fm.new_fid, fv.Value
+                            FROM _dup_rmap m
+                            JOIN db_records nr ON nr.Id = {firstNew} + m.rn - 1
+                            JOIN db_field_values fv ON fv.RecordId = m.old_id
+                            JOIN _dup_fmap fm ON fm.old_fid = fv.FieldId
+                            WHERE m.rn > {after} AND m.rn <= {last}");
+                        if (!pacer.EndBatch(values, watch.Elapsed, copying: true)) continue;
+                        upTo = last;
+                        break;
+                    }
+                    foreach (var (after, last) in DuplicateSlices(processed, upTo, fieldMap.Count))
+                        db.Database.ExecuteSqlInterpolated($@"
+                            INSERT OR ROLLBACK INTO calendar_index (RecordId, FieldId, CollectionId, StartIso, EndIso, AllDay)
+                            SELECT {firstNew} + m.rn - 1, fm.new_fid, {newCollectionId}, ci.StartIso, ci.EndIso, ci.AllDay
+                            FROM _dup_rmap m
+                            JOIN db_records nr ON nr.Id = {firstNew} + m.rn - 1
+                            JOIN calendar_index ci ON ci.RecordId = m.old_id
+                            JOIN _dup_fmap fm ON fm.old_fid = ci.FieldId
+                            WHERE m.rn > {after} AND m.rn <= {last}");
                     BeatPending(db, pending);
                     tx.Commit();
                 }
-                pacer.Done(watch.Elapsed);
-                CheckpointIfWalLarge();
+                FinishCopyBatch(pacer, watch, (int)(upTo - processed));
                 processed = upTo;
                 progress?.Report((int)processed);
             }
@@ -1771,13 +1905,26 @@ public partial class ConstructorRepository(AppDbContext db)
             // наличии записей.
             using (var tx = db.Database.BeginTransaction())
             {
+                var sourceCheck = "";
+                if (version is null || ReadExternalWriteVersion() != version)
+                {
+                    // Если сосед успел удалить или перенести уже скопированную
+                    // запись, не публикуем ее со связями от другого состояния.
+                    // Сверяем сразу при построении карты, только по ее ключам.
+                    sourceCheck = $"CROSS JOIN db_records sr ON sr.Id = m.old_id AND sr.CollectionId = {srcCollectionId}";
+                    var current = BuildFieldMap(srcCollectionId, newCollectionId);
+                    if (current.Count != fieldMap.Count || fieldMap.Any(p => current.GetValueOrDefault(p.Key) != p.Value))
+                        throw new CopyChangedException("Во время копирования изменились номера свойств.");
+                }
                 CopyDuplicatedUi(srcCollectionId, newCollectionId, firstNew, recCount);
                 #pragma warning disable EF1002
-                db.Database.ExecuteSqlRaw($@"
+                var mapped = db.Database.ExecuteSqlRaw($@"
                     INSERT INTO _relation_copy_rmap(old_id,new_id)
                     SELECT m.old_id,{firstNew} + m.rn - 1 FROM _dup_rmap m
-                    JOIN db_records r ON r.Id = {firstNew} + m.rn - 1");
+                    CROSS JOIN db_records r ON r.Id = {firstNew} + m.rn - 1 AND r.CollectionId = {newCollectionId}
+                    {sourceCheck}");
                 #pragma warning restore EF1002
+                EnsureDuplicateCount(mapped, recCount);
                 if (ownRelationCopy) CompleteRelationCopy(relationCopy, "");
                 if (finishPending) FinishPending(db, pending);
                 else               BeatPending(db, pending);
@@ -1809,20 +1956,39 @@ public partial class ConstructorRepository(AppDbContext db)
         }
     }
 
+    internal static IEnumerable<(long After, long Last)> DuplicateSlices(long after, long last, int fields)
+    {
+        // При тысяче заполненных полей 4096 записей требуют более четырех
+        // миллионов временных значений для одного INSERT ... SELECT.
+        var step = Math.Clamp(80_000 / Math.Max(1, fields), 1, 4096);
+        for (var at = after; at < last; at += step)
+            yield return (at, Math.Min(last, at + step));
+    }
+
     // Записи копии ранга из среза карты: firstNew задан — с зарезервированными id (firstNew + rn − 1),
     // null — с id от базы (непрерывный блок в порядке ранга, см. CopyCollectionData).
-    private void InsertDuplicatedRecords(int newCollectionId, long? firstNew, string slice)
+    private void InsertDuplicatedRecords(int srcCollectionId, int newCollectionId, long? firstNew, string slice, long expected)
     {
         var createdAt = DateTime.Now.ToString("o");
         var createdBy = CurrentUser.DisplayName;   // дубль коллекции = новые записи (свой автор/время)
         var idCol = firstNew is null ? "" : "Id, ";
         var idVal = firstNew is long f ? $"{f} + m.rn - 1, " : "";
         #pragma warning disable EF1002   // в строке только числа и имена из кода; значения — параметрами
-        db.Database.ExecuteSqlRaw($@"
+        var inserted = db.Database.ExecuteSqlRaw($@"
             INSERT INTO db_records ({idCol}CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, StartDt, EndDt, AllDay, Title, Color)
             SELECT {idVal}{newCollectionId}, {{0}}, {{0}}, {{1}}, {{1}}, r.Position, r.StartDt, r.EndDt, r.AllDay, r.Title, r.Color
-            FROM _dup_rmap m JOIN db_records r ON r.Id = m.old_id WHERE {slice} ORDER BY m.rn", createdAt, createdBy);
+            FROM _dup_rmap m CROSS JOIN db_records r ON r.Id = m.old_id AND r.CollectionId = {srcCollectionId}
+            WHERE {slice} ORDER BY m.rn", createdAt, createdBy);
         #pragma warning restore EF1002
+        EnsureDuplicateCount(inserted, expected);
+    }
+
+    internal sealed class CopyChangedException(string message) : InvalidOperationException(message);
+
+    private static void EnsureDuplicateCount(int inserted, long expected)
+    {
+        if (inserted != expected)
+            throw new CopyChangedException("Во время копирования изменился состав исходной коллекции или копии. Повторите дублирование.");
     }
 
     // У db_records ли AUTOINCREMENT: только тогда база не отдаст зарезервированные id другим записям
@@ -1955,6 +2121,10 @@ public partial class ConstructorRepository(AppDbContext db)
         }
     }
 
+    // Подзапрос без внешних зависимостей выполняет поиск последовательности
+    // один раз на команду. nextval остается снаружи, по одному вызову на запись.
+    private const string NextRecordIdPg = "nextval((SELECT pg_get_serial_sequence('db_records', 'id')::regclass))";
+
     // Индексы и статистика временной карты дубля на PG. Карта создается CREATE TABLE AS — без
     // индексов и без статистики, а пакеты копии соединяют ее с таблицей значений. Если статистика
     // таблиц устарела (таблицу очистили и залили заново, RefreshStatsPg не помог — нет прав
@@ -1972,6 +2142,75 @@ public partial class ConstructorRepository(AppDbContext db)
         if (fieldMap) db.Database.ExecuteSqlRaw("ANALYZE _dup_fmap");
     }
 
+    // В PostgreSQL переходная таблица триггера может содержать все значения одной команды.
+    // Оцениваем плотность по результату INSERT или DELETE. Без отдельной
+    // проверки ограничиваем команду тремя миллионами потенциальных ячеек.
+    internal sealed class PgValueBatch
+    {
+        private const int TargetValues = 200_000;
+        private readonly int _maxRows;
+        private readonly int _maxProbe;
+        public int Rows { get; private set; }
+        private int ProbeRows { get; set; }
+
+        public PgValueBatch(int fields, int batchSize)
+        {
+            int columns = Math.Max(1, fields);
+            _maxRows = Math.Max(1, Math.Min(batchSize, 3_000_000 / columns));
+            _maxProbe = Math.Clamp(batchSize, 1, 10_000);
+            Rows = ProbeRows = Math.Clamp(TargetValues / columns, 1, _maxRows);
+        }
+
+        public void Observe(int rows, int values)
+        {
+            var estimate = (long)TargetValues * rows / Math.Max(1, values);
+            Rows = (int)Math.Clamp(estimate, 1, _maxRows);
+            ProbeRows = (int)Math.Clamp(estimate, 1, _maxProbe);
+        }
+
+        // В неподвижном снимке разреженная таблица может позволить больше
+        // строк, чем следует из числа ее свойств. Перед увеличением читаем
+        // только ключи. Если 200001-я ячейка есть, ее запись пойдет целиком
+        // уже в следующую порцию. Пустые строки продвижению не мешают.
+        internal long CopyEnd(AppDbContext context, long start, long count)
+        {
+            var usual = Math.Min(count, start + Rows);
+            var end = Math.Min(count, start + ProbeRows);
+            if (end <= usual) return usual;
+            var tx = context.Database.CurrentTransaction?.GetDbTransaction();
+            if (tx?.IsolationLevel is not (System.Data.IsolationLevel.RepeatableRead or
+                                           System.Data.IsolationLevel.Serializable)) return usual;
+            using var cmd = context.Database.GetDbConnection().CreateCommand();
+            cmd.Transaction = tx;
+            if (context.Database.GetCommandTimeout() is int timeout) cmd.CommandTimeout = timeout;
+            cmd.CommandText = """
+                SELECT m.rn FROM _dup_rmap m
+                CROSS JOIN LATERAL (
+                    SELECT 1 FROM db_field_values v WHERE v.RecordId = m.old_id OFFSET 0
+                ) cells
+                WHERE m.rn > @start AND m.rn <= @end
+                ORDER BY m.rn LIMIT 1 OFFSET @cells
+                """;
+            AddParam(cmd, "@start").Value = start;
+            AddParam(cmd, "@end").Value = end;
+            AddParam(cmd, "@cells").Value = TargetValues;
+            var crossing = cmd.ExecuteScalar();
+            return crossing is null ? end : Math.Max(start + 1, Convert.ToInt64(crossing) - 1);
+        }
+    }
+
+    // На разреженной таблице планировщик оценивает пакет намного выше его
+    // фактической стоимости и заново компилирует одни и те же выражения.
+    // Только в транзакции копии. Если параметра нет или он уже выключен,
+    // ничего менять и впоследствии восстанавливать не нужно.
+    private bool PauseCopyJitPg()
+    {
+        using var cmd = db.Database.GetDbConnection().CreateCommand();
+        cmd.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
+        cmd.CommandText = "SELECT set_config('jit', 'off', true) WHERE current_setting('jit', true) = 'on'";
+        return cmd.ExecuteScalar() is "off";
+    }
+
     // PG-вариант дубля данных коллекции (см. CopyCollectionData — SQLite-путь). Арифметика
     // «firstNew + ранг − 1» на PG неприменима: identity-последовательность db_records общая
     // для всех клиентов, соседние id может занять чужая вставка. Вместо этого карта id строится
@@ -1979,25 +2218,18 @@ public partial class ConstructorRepository(AppDbContext db)
     // (конкурентно-безопасно: выданные значения никому больше не достанутся), записи вставляются
     // с ЯВНЫМИ id по карте (identity BY DEFAULT это допускает и не рассинхронизируется — id взяты
     // из самой последовательности), значения/проекция/UI-строки джойнятся через карту. Одна
-    // транзакция, батчи по rn — только ради гранулярности прогресса, как в SQLite-пути.
+    // транзакция, пакеты по rn ограничивают размер команд и задают шаг прогресса.
     private void CopyCollectionDataPg(int srcCollectionId, int newCollectionId,
                                       IProgress<int>? progress, int batchSize, PendingCopy? finish,
                                       RelationCopyMap relationCopy, bool completeRelations)
     {
         // Оценка — только для решения о статистике; состав копии задает карта (ниже).
-        var estimate = db.DbRecords.Count(r => r.CollectionId == srcCollectionId);
-
-        var fieldMap = BuildFieldMap(srcCollectionId, newCollectionId);
-
-        RefreshStatsPg(estimate);
-        using var tx = db.Database.BeginTransaction();
-
-        db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS _dup_fmap");
-        db.Database.ExecuteSqlRaw("CREATE TEMP TABLE _dup_fmap(old_fid INTEGER PRIMARY KEY, new_fid INTEGER)");
-        foreach (var (oldFid, newFid) in fieldMap)
-            db.Database.ExecuteSqlInterpolated($"INSERT INTO _dup_fmap(old_fid, new_fid) VALUES ({oldFid}, {newFid})");
-
-        db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS _dup_rmap");
+        // Для ветки транзакция и снимок уже открыты. Для отдельной коллекции
+        // первым запросом снимка должна быть карта, включая новые записи соседа.
+        if (db.Database.CurrentTransaction is null)
+            RefreshStatsPg(db.DbRecords.Count(r => r.CollectionId == srcCollectionId));
+        using var tx = db.Database.CurrentTransaction is null
+            ? db.Database.BeginTransaction(System.Data.IsolationLevel.RepeatableRead) : null;
         // EF1002 «возможная SQL-инъекция»: в строку подставляются только целые идентификаторы
         // и имена таблиц, заданные здесь же в коде. Значений от пользователя в ней нет — те
         // уходят параметрами. Сырой SQL намеренно: пакетные DELETE и INSERT…SELECT на тысячах
@@ -2006,10 +2238,13 @@ public partial class ConstructorRepository(AppDbContext db)
         db.Database.ExecuteSqlRaw($@"
             CREATE TEMP TABLE _dup_rmap AS
             SELECT Id AS old_id,
-                   nextval(pg_get_serial_sequence('db_records', 'id')) AS new_id,
+                   {NextRecordIdPg} AS new_id,
                    ROW_NUMBER() OVER (ORDER BY Position, Id) AS rn
             FROM db_records WHERE CollectionId = {srcCollectionId}");
         #pragma warning restore EF1002
+        var fieldMap = BuildFieldMap(srcCollectionId, newCollectionId);
+        relationCopy.AddCollection(srcCollectionId, newCollectionId, fieldMap);
+        PrepareDuplicateFields(newCollectionId);
         PrepareDupMapsPg(fieldMap: true);
 
         // Число записей копии — по карте, а не по счету до нее. Запись, которую сосед добавил между
@@ -2023,35 +2258,55 @@ public partial class ConstructorRepository(AppDbContext db)
             var createdAt = DateTime.Now.ToString("o");
             var createdBy = CurrentUser.DisplayName;   // дубль коллекции = новые записи (свой автор/время)
 
-            // Записи — пакетами вместе со своими значениями: одной командой на 10 млн записей вставка
-            // шла дольше предела ожидания команды и дубль падал по таймауту.
+            // Ограничиваем и число записей, и объем одной команды. Читаем данные
+            // по ключу из текущей порции карты. OFFSET 0 в LATERAL оставляет запрос
+            // зависимым от номера записи. Если дать планировщику объединить его с
+            // внешним JOIN, каждый пакет может читать все 12 млн значений.
+            var pacer = new PgValueBatch(fieldMap.Count, batchSize);
+            var resumeJit = recCount > pacer.Rows && PauseCopyJitPg();
             long processed = 0;
             while (processed < recCount)
             {
+                using var measure = Core.BackgroundMetrics.CopyBatch.Measure();
                 var lo = processed;
-                var hi = Math.Min(recCount, processed + batchSize);
-                db.Database.ExecuteSqlInterpolated($@"
+                var hi = pacer.CopyEnd(db, processed, recCount);
+                var inserted = db.Database.ExecuteSqlInterpolated($@"
                     INSERT INTO db_records (Id, CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, StartDt, EndDt, AllDay, Title, Color)
                     SELECT m.new_id, {newCollectionId}, {createdAt}, {createdAt}, {createdBy}, {createdBy}, r.Position, r.StartDt, r.EndDt, r.AllDay, r.Title, r.Color
-                    FROM db_records r JOIN _dup_rmap m ON m.old_id = r.Id
+                    FROM _dup_rmap m
+                    CROSS JOIN LATERAL (
+                        SELECT Position, StartDt, EndDt, AllDay, Title, Color
+                        FROM db_records WHERE Id = m.old_id OFFSET 0
+                    ) r
                     WHERE m.rn > {lo} AND m.rn <= {hi}");
-                db.Database.ExecuteSqlInterpolated($@"
+                EnsureDuplicateCount(inserted, hi - lo);
+                var values = db.Database.ExecuteSqlInterpolated($@"
                     INSERT INTO db_field_values (RecordId, FieldId, Value)
                     SELECT m.new_id, fm.new_fid, fv.Value
-                    FROM db_field_values fv
-                    JOIN _dup_rmap m  ON m.old_id  = fv.RecordId
+                    FROM _dup_rmap m
+                    CROSS JOIN LATERAL (
+                        SELECT f.FieldId, f.Value FROM db_field_values f
+                        WHERE f.RecordId = m.old_id OFFSET 0
+                    ) fv
                     JOIN _dup_fmap fm ON fm.old_fid = fv.FieldId
                     WHERE m.rn > {lo} AND m.rn <= {hi}");
                 db.Database.ExecuteSqlInterpolated($@"
                     INSERT INTO calendar_index (RecordId, FieldId, CollectionId, StartIso, EndIso, AllDay)
                     SELECT m.new_id, fm.new_fid, {newCollectionId}, ci.StartIso, ci.EndIso, ci.AllDay
-                    FROM calendar_index ci
-                    JOIN _dup_rmap m  ON m.old_id  = ci.RecordId
+                    FROM _dup_rmap m
+                    CROSS JOIN LATERAL (
+                        SELECT c.FieldId, c.StartIso, c.EndIso, c.AllDay FROM calendar_index c
+                        WHERE c.RecordId = m.old_id OFFSET 0
+                    ) ci
                     JOIN _dup_fmap fm ON fm.old_fid = ci.FieldId
                     WHERE m.rn > {lo} AND m.rn <= {hi}");
+                pacer.Observe(inserted, values);
                 processed = hi;
                 progress?.Report((int)processed);
             }
+            // Следующие операции в общей транзакции группы получают исходный
+            // режим. При сбое локальное изменение снимается откатом копии.
+            if (resumeJit) db.Database.ExecuteSqlRaw("SET LOCAL jit = on");
         }
         else
         {
@@ -2113,25 +2368,81 @@ public partial class ConstructorRepository(AppDbContext db)
         db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS _dup_fmap");
         // Маркер снимается той же транзакцией, что фиксирует копию: на PG она одна на всю копию.
         if (finish is not null) FinishPending(db, finish);
-        tx.Commit();
+        tx?.Commit();
     }
 
     // Имена уникальны в коллекции и копируются дословно. Position не является ключом:
     // одинаковые позиции допустимы, например после импорта или параллельной перестановки.
     private Dictionary<int, int> BuildFieldMap(int srcCollectionId, int newCollectionId)
     {
-        var oldFields = db.DbFields.AsNoTracking().Where(f => f.CollectionId == srcCollectionId)
-            .Select(f => new { f.Id, f.Name }).ToList();
-        var newByName = db.DbFields.AsNoTracking().Where(f => f.CollectionId == newCollectionId)
-            .Select(f => new { f.Id, f.Name }).ToDictionary(f => f.Name, f => f.Id, StringComparer.Ordinal);
-        var fieldMap = new Dictionary<int, int>(oldFields.Count);
-        foreach (var of in oldFields)
+        // Шапка копии могла быть сохранена раньше снимка данных. Одинаковое
+        // название не доказывает, что формат, тип и роль столбца еще совпадают.
+        if (db.DbCollections.Count(c => c.Id == srcCollectionId || c.Id == newCollectionId) != 2)
+            throw new InvalidOperationException("Исходная коллекция или ее копия уже удалена.");
+        var fields = db.DbFields.AsNoTracking()
+            .Where(f => f.CollectionId == srcCollectionId || f.CollectionId == newCollectionId)
+            .Select(f => new
+            {
+                f.CollectionId, f.Id, f.Name,
+                Shape = new
+                {
+                    f.FieldType, f.Position, f.ConfigJson, f.IsCalStart, f.IsCalEnd, f.IsSystem,
+                    f.IsRequired, f.IsTaskExec, f.IsTaskAssigner, f.IsTaskStatus, f.IsDescription,
+                    f.IsDocFile, f.IsDocType,
+                }
+            }).ToList();
+        var byName = fields.Where(f => f.CollectionId == newCollectionId).ToDictionary(f => f.Name, StringComparer.Ordinal);
+        const string message = "Состав свойств источника изменился во время копирования коллекции.";
+        if (byName.Count * 2 != fields.Count) throw new CopyChangedException(message);
+        var fieldMap = new Dictionary<int, int>(byName.Count);
+        foreach (var source in fields.Where(f => f.CollectionId == srcCollectionId))
         {
-            if (!newByName.TryGetValue(of.Name, out var newFid))
-                throw new InvalidOperationException("Состав свойств источника изменился во время копирования коллекции.");
-            fieldMap[of.Id] = newFid;
+            if (!byName.Remove(source.Name, out var copy) || !source.Shape.Equals(copy.Shape))
+                throw new CopyChangedException(message);
+            fieldMap.Add(source.Id, copy.Id);
         }
         return fieldMap;
+    }
+
+    private void PrepareDuplicateFields(int collectionId)
+    {
+        // При дублировании группы общая карта уже содержит и другие коллекции.
+        // Отбираем нашу на стороне базы без второй отправки всех пар по сети.
+        db.Database.ExecuteSqlRaw("CREATE TEMP TABLE _dup_fmap(old_fid INTEGER PRIMARY KEY, new_fid INTEGER)");
+        db.Database.ExecuteSqlInterpolated($"""
+            INSERT INTO _dup_fmap(old_fid, new_fid)
+            SELECT m.old_id, m.new_id FROM _relation_copy_fmap m
+            JOIN db_fields f ON f.Id = m.new_id
+            WHERE f.CollectionId = {collectionId}
+            """);
+    }
+
+    private void FinishCopyBatch(BatchPacer pacer, System.Diagnostics.Stopwatch watch, int rows)
+    {
+        var elapsed = watch.Elapsed;
+        pacer.Done(elapsed, copying: true, completed: rows);
+        var restarted = CheckpointIfWalLarge();
+        // За последней порцией тоже идет запись — проверка карты и перенос
+        // связей. Соседу нужна возможность начать до захвата этой транзакции.
+        if (pacer.WriterPause(elapsed, watch.Elapsed - elapsed, restarted) is { } pause)
+            Thread.Sleep(pause);
+    }
+
+    private BatchPacer SqlitePacer(DbConnection conn, int collection, int? fixedSize, bool gentle = false,
+                                   bool attached = false)
+    {
+        // Плотность по началу коллекции, до первой долгой записи. В таблицах
+        // с одинаковой схемой бывает заполнено как 19, так и 995 ячеек на
+        // запись. На 5000 плотных строк раньше уходило более 25 секунд.
+        var shared = NetworkPath.IsNetwork(db.DbPath);
+        if (fixedSize.HasValue) return new BatchPacer(fixedSize, shared, gentle);
+        const int sample = 16;
+        var prefix = attached ? "src." : "";
+        var values = ScalarLong(conn, db.Database.CurrentTransaction?.GetDbTransaction(), $@"
+            SELECT COUNT(*) FROM {prefix}db_field_values WHERE RecordId IN (
+                SELECT Id FROM {prefix}db_records WHERE CollectionId = {collection}
+                ORDER BY Position, Id LIMIT {sample})");
+        return new BatchPacer(null, shared, gentle, (int)((values + sample - 1) / sample));
     }
 
     /// <summary>
@@ -2141,41 +2452,69 @@ public partial class ConstructorRepository(AppDbContext db)
     /// calendar_index), и на 300 тыс. записей пакеты по 10 тыс. шли 77 с и 3,5 ГБ журнала против
     /// 37 с и 0,7 ГБ по 100 тыс. Огромная транзакция тоже не годится: пока она идет, запись в базу ждет
     /// (интерфейс, соседи по общей базе — до busy_timeout 10–15 с, потом отказ). Поэтому пакет
-    /// растет, пока транзакция укладывается в целевое время, и сжимается, когда нет. Цель у
-    /// локальной базы (WAL) — 8 с: чтение пишущая транзакция там не держит, а запись ждет меньше
-    /// своего таймаута (10 с); у общей базы в сетевой папке (журнал DELETE) — 4 с: там большая
-    /// транзакция, вытеснив страницы из кеша, запирает и чтение соседей. Замер (300 тыс. записей
-    /// вразнобой, локально): цель 4 с — 45 с, 8 с — 35,5 с, одна транзакция — 34 с.
+    /// растет, пока транзакция укладывается в целевое время, и сжимается, когда нет.
+    /// Для копирования в локальной базе целимся в 5 с, в сетевой папке в 3 с.
+    /// Освободив запись, оставляем соседям время на повтор после SQLITE_BUSY.
+    /// При обычном удалении цели 8 и 4 с. Это ориентиры, длительность не гарантирована.
     /// Заданный явно размер (тесты, стенды) — постоянный.
     ///
     /// Бережный режим (<paramref name="gentle"/>) — для работы, которую человек не ждет (удаление в
-    /// фоне, ConstructorRepository.BackgroundDelete): цель пакета 1 с, а после пакета — пауза той
-    /// же длины. Процессор и запись в базу заняты вполовину, правка человека в той же базе ждет не
-    /// дольше одного пакета; сама работа идет примерно вдвое дольше.
+    /// фоне, ConstructorRepository.BackgroundDelete): цель пакета 1 с. После него даем другим
+    /// писателям столько же времени (до 2 с), включая перенос WAL вне транзакции.
     /// </summary>
-    private sealed class BatchPacer(int? fixedSize, bool shared, bool gentle = false)
+    internal sealed class BatchPacer(int? fixedSize, bool shared, bool gentle = false, int density = 0)
     {
-        private const int Start = 20_000, Min = 5_000, Max = 250_000;
+        // Ограничиваем число значений в первой транзакции. Дальше учитываем
+        // фактическую скорость. На разреженных таблицах прежние границы.
+        private static int Rows(int usual, int cells, int density) =>
+            density <= 20 ? usual : Math.Clamp(cells / density, 1, usual);
+        private readonly int _min = Rows(5_000, 100_000, density);
+        private readonly int _max = Rows(250_000, shared || gentle ? 800_000 : 1_100_000, density);
 
         // Пауза бережного режима не длиннее этого: медленный пакет (сетевая база, сосед держит
         // запись) не должен растягивать работу паузами сверх меры.
         private static readonly TimeSpan MaxRest = TimeSpan.FromSeconds(2);
 
-        private readonly TimeSpan _target = TimeSpan.FromSeconds(gentle ? 1 : shared ? 4 : 8);
+        public int Size { get; private set; } = fixedSize ??
+            (gentle ? Rows(5_000, 100_000, density) : Rows(20_000, shared ? 200_000 : 600_000, density));
 
-        public int Size { get; private set; } = fixedSize ?? (gentle ? Min : Start);
+        // RESTART сам берет блокировку записи. Его длительность нельзя
+        // засчитывать как время, отпущенное другому писателю на повтор.
+        private static readonly TimeSpan RetryWindow = TimeSpan.FromMilliseconds(180);
 
-        public void Done(TimeSpan elapsed)
+        internal TimeSpan? WriterPause(TimeSpan busy, TimeSpan released, bool restarted = false)
         {
-            if (fixedSize is not null) return;
-            var ratio = _target.TotalMilliseconds / Math.Max(1, elapsed.TotalMilliseconds);
-            Size = (int)Math.Clamp(Size * Math.Clamp(ratio, 0.5, 2.0), Min, Max);
+            if (fixedSize.HasValue) return null;
+            if (restarted) return RetryWindow;
+            if (busy < TimeSpan.FromSeconds(1)) return null;
+            var remaining = RetryWindow - released;
+            return remaining > TimeSpan.Zero ? remaining : null;
         }
 
-        /// <summary>Пауза бережного режима после пакета (вне транзакции).</summary>
-        public void Rest(TimeSpan elapsed)
+        private int Seconds(bool copying) =>
+            gentle ? 1 : copying ? (shared ? 3 : 5) : (shared ? 4 : 8);
+
+        // Первые строки могут быть пустыми, а середина заполнена целиком.
+        // Между командами одного пакета уже известны фактическое число значений
+        // и время. Не делаем предварительный COUNT всего диапазона.
+        internal bool EndBatch(long values, TimeSpan elapsed, bool copying) =>
+            fixedSize is null && (values >= (gentle ? 200_000 : shared ? 800_000 : 1_100_000)
+                || elapsed.TotalSeconds >= Seconds(copying));
+
+        public void Done(TimeSpan elapsed, bool copying = false, int? completed = null)
         {
-            if (gentle) Thread.Sleep(elapsed < MaxRest ? elapsed : MaxRest);
+            if (fixedSize is not null) return;
+            var ratio = Seconds(copying) * 1000d / Math.Max(1, elapsed.TotalMilliseconds);
+            Size = (int)Math.Clamp((completed ?? Size) * Math.Clamp(ratio, 0.5, 2.0), _min, _max);
+        }
+
+        /// <summary>Остаток паузы бережного режима после освобождения записи.</summary>
+        internal TimeSpan? DeletePause(TimeSpan busy, TimeSpan released, bool restarted = false)
+        {
+            if (!gentle) return null;
+            var remaining = (busy < MaxRest ? busy : MaxRest) - released;
+            if (restarted && remaining < RetryWindow) return RetryWindow;
+            return remaining > TimeSpan.Zero ? remaining : null;
         }
     }
 
@@ -2216,7 +2555,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
     private int DuplicateCollectionIsolatedCore(int srcCollectionId, IProgress<int>? progress = null)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyBulkPerformancePragmas();
         var repo  = OpenStructureOperation(ctx);
         repo.Demand(PermAction.DuplicateCollection, srcCollectionId);
@@ -2238,7 +2577,7 @@ public partial class ConstructorRepository(AppDbContext db)
         IEnumerable<ImportRow> rows, CancellationToken ct, IProgress<long>? rowsWritten = null)
     {
         Demand(PermAction.CreateCollection);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyBulkPerformancePragmas();   // большой кеш+mmap — без них вставка в глобальные индексы db_field_values деградирует
         return new ConstructorRepository(ctx) { Permissions = Permissions }.ImportStreamedCollection(collectionName, groupId, schema, rows, ct, rowsWritten);
     }
@@ -2293,7 +2632,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// <summary>То же на ОТДЕЛЬНОМ подключении — для вызова с фонового потока оркестрации.</summary>
     public List<ExportColumn> GetExportColumnsIsolated(int collectionId, bool includeHidden)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         return SectionReader(ctx).GetExportColumns(collectionId, includeHidden);
     }
@@ -2303,7 +2642,7 @@ public partial class ConstructorRepository(AppDbContext db)
     public int CountRecordsIsolated(int collectionId, bool excludeHidden = false)
     {
         Demand(PermAction.ViewCollection, collectionId);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         return new ConstructorRepository(ctx).CountRecords(collectionId, excludeHidden);
     }
@@ -2322,7 +2661,7 @@ public partial class ConstructorRepository(AppDbContext db)
         IProgress<long>? rowsRead = null, int pageSize = 2000, bool portableRelations = false)
     {
         Demand(PermAction.ViewCollection, collectionId);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyBulkPerformancePragmas();
         var repo = new ConstructorRepository(ctx) { Permissions = Permissions };
         // ExportColumn — снимок из UI: поле могло сменить тип или исчезнуть до старта.
@@ -2398,7 +2737,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// (LogNow пишет через тот же контекст, что и операция — здесь операция фоновая).</summary>
     public void LogExportIsolated(string collectionName, long count)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         new ConstructorRepository(ctx).LogNow("export", "collection", collectionName, count: count);
     }
@@ -2538,6 +2877,7 @@ public partial class ConstructorRepository(AppDbContext db)
             if (f.Id is int oldFid) fieldMap[oldFid] = nf.Id;
         }
 
+        var fieldTypes = snap.Fields.Where(f => f.Id.HasValue).ToDictionary(f => f.Id!.Value, f => f.FieldType);
         var recordMap = new Dictionary<int, int>();   // старый id записи → новый
         foreach (var rs in snap.Records)
         {
@@ -2554,9 +2894,13 @@ public partial class ConstructorRepository(AppDbContext db)
             if (r.Id is int oldRid) recordMap[oldRid] = nr.Id;
 
             foreach (var (oldFid, val) in rs.ValuesByOldFieldId)
-                if (fieldMap.TryGetValue(oldFid, out var nfid)
-                    && snap.Fields.First(f => f.Id == oldFid).FieldType is not ("relation" or "lookup" or "rollup"))
-                    db.DbFieldValues.Add(new DbFieldValueEntity { RecordId = nr.Id, FieldId = nfid, Value = val });
+            {
+                if (!fieldMap.TryGetValue(oldFid, out var nfid)
+                    || fieldTypes[oldFid] is "relation" or "lookup" or "rollup") continue;
+                db.DbFieldValues.Add(new DbFieldValueEntity { RecordId = nr.Id, FieldId = nfid, Value = val });
+                if (fieldTypes[oldFid] == "date" && ImportedDate(copy.Id, nr.Id, nfid, val) is { } date)
+                    db.CalendarIndex.Add(date);
+            }
             db.SaveChanges();
         }
 
@@ -2678,68 +3022,52 @@ public partial class ConstructorRepository(AppDbContext db)
         return new DbGroup { Id = copy.Id, Name = copy.Name, ParentId = copy.ParentId, Position = copy.Position };
     }
 
-    // ── Перенос целиком: export → import (в транзакции) → delete; откат копии при сбое ──
-    //
-    // import уже атомарен (транзакция целевой БД) — частичной копии не бывает. Если удаление
-    // из исходной упадет после копии, удаляем копию из целевой (компенсация) и возвращаемся к
-    // исходному состоянию. Дубль возможен лишь при двойном сбое (исчезающе редко) — данные целы.
+    // Синхронные вызовы также проходят через защиту источника и скрытую
+    // пакетную копию. Пара Export/Import по-прежнему доступна для снимков,
+    // но между ними нельзя держать актуальное разрешение на удаление.
+    private static void CheckMoveContexts(ConstructorRepository source, ConstructorRepository target)
+    {
+        if (source.DbPath == target.DbPath)
+            throw new InvalidOperationException("Для переноса между базами нужны разные базы.");
+        static bool Editing(AppDbContext context) =>
+            context.Database.CurrentTransaction is not null || context.ChangeTracker.HasChanges();
+        if (Editing(source.RelationLifecycleContext) || Editing(target.RelationLifecycleContext))
+            throw new InvalidOperationException("Завершите текущую правку перед переносом между базами.");
+    }
 
-    /// <summary>Перенести коллекцию из source в target (с именем newName). Бросает при сбое — после отката копии.</summary>
     public static DbCollection MoveCollection(ConstructorRepository source, ConstructorRepository target,
                                               int collectionId, int? targetGroupId, string newName)
     {
-        // Перенос = изъятие из источника + создание в целевой: проверяем права ОБЕИХ баз.
+        CheckMoveContexts(source, target);
         source.Demand(PermAction.DeleteCollection, collectionId);
         target.Demand(PermAction.CreateCollection);
-        source.EnsureDeleteAllowedForCollections([collectionId], move: true);   // до копии: откатывать нечего
-        var snap = source.ExportCollection(collectionId);
-        snap.Collection.Name = newName;
-        var moved = target.ImportCollection(snap, targetGroupId);
-        try
-        {
-            source.DeleteCollection(collectionId);
-        }
-        catch
-        {
-            if (moved.Id is int newId) target.DeleteCollection(newId);   // откат копии — без дубля
-            throw;
-        }
-        target.LogNow("move", "collection", newName);
-        return moved;
+        source.EnsureDeleteAllowedForCollections([collectionId], move: true);
+        var id = target.MoveCollectionCore(source.DbPath, collectionId, targetGroupId, null, null,
+            RelationDbResolver.DbIdFor(source), RelationDbResolver.DbIdFor(target), null, newName);
+        return target.GetCollection(id)
+            ?? throw new DbUpdateConcurrencyException("После переноса коллекция недоступна.");
     }
 
-    /// <summary>Перенести группу (с веткой) из source в target. Бросает при сбое — после отката копии.</summary>
     public static DbGroup MoveGroup(ConstructorRepository source, ConstructorRepository target,
                                     int groupId, int? targetParentId, string newName)
     {
-        // Перенос = изъятие из источника + создание в целевой: проверяем права ОБЕИХ баз.
+        CheckMoveContexts(source, target);
         source.Demand(PermAction.DeleteCollection);
         target.Demand(PermAction.CreateCollection);
         var collections = source.CollectionIdsInGroup(groupId);
         foreach (var id in collections) source.Demand(PermAction.DeleteCollection, id);
         source.EnsureDeleteAllowedForCollections(collections, move: true);
-        var snap = source.ExportGroup(groupId);
-        snap.Group.Name = newName;
-        var moved = target.ImportGroup(snap, targetParentId);
-        try
-        {
-            source.DeleteGroup(groupId);
-        }
-        catch
-        {
-            if (moved.Id is int newId) target.DeleteGroup(newId);   // откат копии — без дубля
-            throw;
-        }
-        target.LogNow("move", "group", newName);
-        return moved;
+        var moved = target.MoveGroupCore(source.DbPath, groupId, targetParentId, collections, null, null,
+            RelationDbResolver.DbIdFor(source), RelationDbResolver.DbIdFor(target), null, newName);
+        return target.RelationLifecycleContext.DbGroups.Where(g => g.Id == moved)
+            .Select(g => new DbGroup { Id = g.Id, Name = g.Name, ParentId = g.ParentId, Position = g.Position })
+            .SingleOrDefault() ?? throw new DbUpdateConcurrencyException("После переноса группа недоступна.");
     }
 
-    // ── Быстрый перенос коллекции в другую БД (bulk-SQL через ATTACH) ──────────
+    // ── Перенос коллекции в другую БД (bulk-SQL через ATTACH) ──────────
     //
-    // Старый MoveCollection материализует ВСЮ коллекцию в память (ExportCollection) и пишет ее в
-    // целевую БД через EF по одной записи (ImportCollection) — на больших коллекциях это минуты
-    // (как был импорт до перевода на bulk). Здесь то же, что дубль, только источник — присоединенный
-    // файл: на подключении ЦЕЛЕВОЙ БД делаем `ATTACH src`, копируем шелл/записи/значения/UI bulk-ом
+    // Источник — присоединенный файл. На подключении ЦЕЛЕВОЙ БД
+    // делаем `ATTACH src`, копируем шелл/записи/значения/UI bulk-ом
     // (id полей и записей перемэппливаются) пакетами, у каждого своя транзакция приемника, затем
     // удаляем коллекцию из источника на ОТДЕЛЬНОМ подключении (DeleteMovedSource). Копия и удаление
     // раздельны (в WAL межбазовая транзакция не атомарна).
@@ -2763,20 +3091,26 @@ public partial class ConstructorRepository(AppDbContext db)
                                       IProgress<int>? progress = null, int? batchSize = null,
                                       int sourceDbId = 0, int targetDbId = 0,
                                       Action<DeleteMark>? deferSourceDelete = null)
+        => MoveCollectionCore(sourceDbPath, srcCollectionId, targetGroupId, progress, batchSize,
+            sourceDbId, targetDbId, deferSourceDelete, null);
+
+    private int MoveCollectionCore(string sourceDbPath, int srcCollectionId, int? targetGroupId,
+                                   IProgress<int>? progress, int? batchSize, int sourceDbId, int targetDbId,
+                                   Action<DeleteMark>? deferSourceDelete, string? requestedName)
     {
         // Право изъятия из источника сверяет EnsureMoveAllowed до начала копирования.
         Demand(PermAction.CreateCollection);
 
         // Запрет удаления связанными записями проверяется до копирования.
-        EnsureMoveAllowed(sourceDbPath, repo => [srcCollectionId]);
+        EnsureMoveAllowed(sourceDbPath, sourceDbId, repo => [srcCollectionId]);
 
         // Пара с PostgreSQL (или PG→PG): ATTACH существует только у SQLite — переносим
         // generic-путем на двух независимых подключениях (см. ConstructorRepository.CrossMove).
         if (db.IsPostgres || PgConnectionInfo.IsPostgresConnectionString(sourceDbPath))
             return MoveCollectionGeneric(sourceDbPath, srcCollectionId, targetGroupId, progress, batchSize, sourceDbId, targetDbId,
-                                         deferSourceDelete);
+                                         deferSourceDelete, requestedName);
 
-        using var targetCtx = new AppDbContext(db.DbPath);
+        using var targetCtx = db.Fork();
         targetCtx.ApplyBulkPerformancePragmas();
         var target = new ConstructorRepository(targetCtx);
         using var relationCopy = target.BeginRelationCopy(sourceDbId, targetDbId, crossDatabase: true);
@@ -2785,16 +3119,18 @@ public partial class ConstructorRepository(AppDbContext db)
         // дословно — переписываем под целевую базу согласованно с переписыванием ребер в копии:
         // внешняя цель → межбазовая на источник, само-связь → на новую коллекцию), уникальное имя
         // («(копия)», если в целевой группе уже есть одноименная) и снятие маркера.
+        using var guard = new MoveSourceGuard(sourceDbPath, sourceDbId, srcCollectionId, group: false);
         var state = new AttachedCopy();
+        target.WatchPublishedCopy(deferSourceDelete is null);
         long recCount;
         try
         {
-            recCount = target.WithAttachedSource(sourceDbPath, conn =>
+            recCount = target.WithAttachedSource(guard, conn =>
                 target.CopyOneCollectionFromAttached(conn, srcCollectionId, targetGroupId, progress, 0, batchSize, state,
                     newColId =>
                     {
                         target.CompleteRelationCopy(relationCopy, "src.");
-                        target.UniquifyCollectionName(newColId, targetGroupId);
+                        target.SetMovedCollectionName(newColId, targetGroupId, requestedName);
                         FinishPending(targetCtx, state.Pending!);
                     },
                     relationCopy).RecCount);
@@ -2808,7 +3144,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
         // Прогресс покрывает ОБЕ фазы: копию (0..recCount) и удаление исходника (recCount..2·recCount).
         // Журнал: в источнике «удалил» пишет DeleteCollectionData, в целевой — «перенес» ниже.
-        DeleteMovedSource(target, sourceDbPath, srcCollectionId, group: false, state.NewId, progress, recCount, batchSize,
+        DeleteMovedSource(target, guard, srcCollectionId, group: false, state.NewId, progress, recCount, batchSize,
                           deferSourceDelete);
         LogMoved(target, "collection", target.CollectionNameOf(state.NewId) ?? "", recCount);
         return state.NewId;
@@ -2825,27 +3161,45 @@ public partial class ConstructorRepository(AppDbContext db)
                                  IProgress<int>? progress = null, int? batchSize = null,
                                  int sourceDbId = 0, int targetDbId = 0,
                                  Action<DeleteMark>? deferSourceDelete = null)
+        => MoveApprovedGroup(sourceDbPath, srcGroupId, targetParentId, null, progress, batchSize,
+            sourceDbId, targetDbId, deferSourceDelete);
+
+    internal int MoveApprovedGroup(string sourceDbPath, int srcGroupId, int? targetParentId,
+                                   IReadOnlyCollection<int>? approved, IProgress<int>? progress = null,
+                                   int? batchSize = null, int sourceDbId = 0, int targetDbId = 0,
+                                   Action<DeleteMark>? deferSourceDelete = null)
+        => MoveGroupCore(sourceDbPath, srcGroupId, targetParentId, approved, progress, batchSize,
+            sourceDbId, targetDbId, deferSourceDelete, null);
+
+    private int MoveGroupCore(string sourceDbPath, int srcGroupId, int? targetParentId,
+                              IReadOnlyCollection<int>? approved, IProgress<int>? progress,
+                              int? batchSize, int sourceDbId, int targetDbId,
+                              Action<DeleteMark>? deferSourceDelete, string? requestedName)
     {
         // Проверяем и группу, и коллекции всего поддерева.
         Demand(PermAction.CreateCollection);
 
-        EnsureMoveAllowed(sourceDbPath, repo => repo.CollectionIdsInGroup(srcGroupId), group: true);
+        var checkedIds = EnsureMoveAllowed(sourceDbPath, sourceDbId, repo => repo.CollectionIdsInGroup(srcGroupId), group: true);
+        if (approved is not null && !checkedIds.ToHashSet().SetEquals(approved))
+            throw new DbUpdateConcurrencyException("Состав группы изменился. Повторите перенос.");
 
         // Пара с PostgreSQL (или PG→PG): generic-путь вместо ATTACH (см. CrossMove).
         if (db.IsPostgres || PgConnectionInfo.IsPostgresConnectionString(sourceDbPath))
             return MoveGroupGeneric(sourceDbPath, srcGroupId, targetParentId, progress, batchSize, sourceDbId, targetDbId,
-                                    deferSourceDelete);
+                                    deferSourceDelete, checkedIds, requestedName);
 
-        using var targetCtx = new AppDbContext(db.DbPath);
+        using var targetCtx = db.Fork();
         targetCtx.ApplyBulkPerformancePragmas();
         var target = new ConstructorRepository(targetCtx);
 
+        using var guard = new MoveSourceGuard(sourceDbPath, sourceDbId, srcGroupId, group: true, expected: checkedIds);
         var state = new AttachedCopy();
+        target.WatchPublishedCopy(deferSourceDelete is null);
         long total;
         try
         {
-            total = target.CopyGroupFromAttached(sourceDbPath, srcGroupId, targetParentId, progress, batchSize,
-                                                 state, sourceDbId, targetDbId);
+            total = target.CopyGroupFromAttached(guard, srcGroupId, targetParentId, progress, batchSize,
+                                                 state, sourceDbId, targetDbId, requestedName);
         }
         catch (Exception ex) when (ex is not PendingLostException)
         {
@@ -2855,7 +3209,7 @@ public partial class ConstructorRepository(AppDbContext db)
         if (state.NewId == 0) return 0;
 
         // Прогресс покрывает ОБЕ фазы: копию ветки (0..total) и удаление исходной ветки (total..2·total).
-        DeleteMovedSource(target, sourceDbPath, srcGroupId, group: true, state.NewId, progress, total, batchSize,
+        DeleteMovedSource(target, guard, srcGroupId, group: true, state.NewId, progress, total, batchSize,
                           deferSourceDelete);
         var movedName = targetCtx.DbGroups.Where(g => g.Id == state.NewId)
                                           .Select(g => g.Name).FirstOrDefault() ?? "";
@@ -2888,12 +3242,12 @@ public partial class ConstructorRepository(AppDbContext db)
     // имена через INSERT…SELECT, без материализации в C#) и маркер ветки, затем коллекции ветки по
     // очереди пакетами с общим % (progressBase накапливает перенесенные записи), последняя — правка
     // конфигов связей, имя корня и снятие маркера. Возвращает число перенесенных записей ветки.
-    private long CopyGroupFromAttached(string sourceDbPath, int srcGroupId, int? targetParentId,
+    private long CopyGroupFromAttached(MoveSourceGuard guard, int srcGroupId, int? targetParentId,
                                        IProgress<int>? progress, int? batchSize, AttachedCopy state,
-                                       int sourceDbId = 0, int targetDbId = 0)
+                                       int sourceDbId, int targetDbId, string? requestedName)
     {
         using var relationCopy = BeginRelationCopy(sourceDbId, targetDbId, crossDatabase: true);
-        return WithAttachedSource(sourceDbPath, conn =>
+        return WithAttachedSource(guard, conn =>
         {
             var map = new Dictionary<int, int>();   // старый id группы → новый
             List<(int A, int B)> cols = [];
@@ -2925,10 +3279,11 @@ public partial class ConstructorRepository(AppDbContext db)
 
             // Имя корня ветки копируется как есть → если на целевом уровне уже есть одноименная
             // группа, даем «(копия)». Вложенные группы/коллекции легли в новую (пустую) ветку.
+            PrepareMoveFile(db);
             InAttachedTx(conn, _ =>
             {
                 CompleteRelationCopy(relationCopy, "src.");
-                UniquifyGroupName(root, targetParentId);
+                SetMovedGroupName(root, targetParentId, requestedName);
                 FinishPending(db, state.Pending!);
             });
             return basis;   // суммарно перенесенных записей ветки (для прогресса удаления)
@@ -2972,10 +3327,9 @@ public partial class ConstructorRepository(AppDbContext db)
     // (удаление источника после копии стерло бы ее вместе с перенесенными). Читать источник holder
     // не мешает ни нам, ни соседям. Поэтому транзакции приемника — отложенные (InAttachedTx):
     // IMMEDIATE брал бы замок записи всех присоединенных баз и ждал бы holder.
-    private T WithAttachedSource<T>(string sourceDbPath, Func<DbConnection, T> body)
+    private T WithAttachedSource<T>(MoveSourceGuard guard, Func<DbConnection, T> body)
     {
-        using var holderCtx = new AppDbContext(sourceDbPath);
-        using var holder    = holderCtx.Database.BeginTransaction();
+        var sourceDbPath = guard.Path;
 
         var conn = db.Database.GetDbConnection();
         db.Database.OpenConnection();
@@ -2987,7 +3341,12 @@ public partial class ConstructorRepository(AppDbContext db)
                 var p = att.CreateParameter(); p.ParameterName = "@src"; p.Value = sourceDbPath; att.Parameters.Add(p);
                 att.ExecuteNonQuery();
             }
-            try { return body(conn); }
+            try
+            {
+                // ATTACH мог открыть по тому же пути уже другой файл.
+                guard.Context.CheckExpectedFile(conn, attached: true);
+                return body(conn);
+            }
             finally
             {
                 using var det = conn.CreateCommand();
@@ -3073,7 +3432,7 @@ public partial class ConstructorRepository(AppDbContext db)
                     INSERT INTO main.db_fields (CollectionId, Name, FieldType, ConfigJson, Position, IsCalStart, IsCalEnd, IsSystem, IsRequired, IsTaskExec, IsTaskAssigner, IsTaskStatus, IsDescription, IsDocFile, IsDocType)
                     SELECT {newColId}, Name, FieldType, ConfigJson, Position, IsCalStart, IsCalEnd, IsSystem, IsRequired, IsTaskExec, IsTaskAssigner, IsTaskStatus, IsDescription, IsDocFile, IsDocType
                     FROM src.db_fields WHERE CollectionId = {srcCollectionId} ORDER BY Id");
-                fieldCount = (int)ScalarLong(conn, tx, $"SELECT COUNT(*) FROM main.db_fields WHERE CollectionId = {newColId}");
+                fieldCount = (int)ScalarLong(conn, tx, $"SELECT COUNT(*) FROM src.db_fields WHERE CollectionId = {srcCollectionId}");
 
                 Exec(conn, tx, "DROP TABLE IF EXISTS temp._move_fmap");
                 Exec(conn, tx, "CREATE TEMP TABLE _move_fmap(old_fid INTEGER PRIMARY KEY, new_fid INTEGER)");
@@ -3099,7 +3458,7 @@ public partial class ConstructorRepository(AppDbContext db)
                 if (recordsInBatches) firstNew = ReserveRecordIds(recCount);
                 else if (recCount > 0)
                 {
-                    InsertMovedRecords(conn, tx, newColId, firstNew: null, "1 = 1");
+                    InsertMovedRecords(conn, tx, newColId, firstNew: null, "1 = 1", recCount);
                     firstNew = ScalarLong(conn, tx, "SELECT last_insert_rowid()") - recCount + 1;
                 }
                 state.Pending ??= BeginPending(db, PendingKind.MoveCollection, newColId);
@@ -3107,52 +3466,58 @@ public partial class ConstructorRepository(AppDbContext db)
             if (newColId == 0) return (0, 0);
             if (state.NewId == 0) state.NewId = newColId;
 
-            // Проверку внешних ключей на время заливки снимаем, как у дубля (CopyCollectionData):
-            // ссылки верны по построению, чужое удаление копии ловит проверка в каждом пакете.
-            Exec(conn, null, "PRAGMA foreign_keys=OFF;");
+            // После переноса источник будет удален. Оставляем внешние ключи
+            // включенными на всем протяжении заливки, включая последний пакет.
             long processed = 0;
-            var  pacer     = new BatchPacer(batchSize, NetworkPath.IsNetwork(db.DbPath));
+            var pacer = SqlitePacer(conn, srcCollectionId, batchSize, attached: true);
             while (processed < recCount)
             {
                 var upTo  = Math.Min(recCount, processed + pacer.Size);
-                var slice = $"m.rn > {processed} AND m.rn <= {upTo}";
                 var watch = System.Diagnostics.Stopwatch.StartNew();
-                InAttachedTx(conn, tx =>
-                {
-                    if (ScalarLong(conn, tx, $"SELECT COUNT(*) FROM main.db_fields WHERE CollectionId = {newColId}") != fieldCount
-                        || ScalarLong(conn, tx, $"SELECT COUNT(*) FROM main.db_collections WHERE Id = {newColId}") == 0)
-                        throw new InvalidOperationException("Копию коллекции или ее свойства удалили, пока она заполнялась.");
-                    if (recordsInBatches) InsertMovedRecords(conn, tx, newColId, firstNew, slice);
-                    Exec(conn, tx, $@"
-                        INSERT INTO main.db_field_values (RecordId, FieldId, Value)
-                        SELECT {firstNew} + m.rn - 1, fm.new_fid, fv.Value
-                        FROM _move_rmap m
-                        JOIN src.db_field_values fv ON fv.RecordId = m.old_id
-                        JOIN _move_fmap fm ON fm.old_fid = fv.FieldId
-                        WHERE {slice}");
-                    Exec(conn, tx, $@"
-                        INSERT INTO main.calendar_index (RecordId, FieldId, CollectionId, StartIso, EndIso, AllDay)
-                        SELECT {firstNew} + m.rn - 1, fm.new_fid, {newColId}, ci.StartIso, ci.EndIso, ci.AllDay
-                        FROM _move_rmap m
-                        JOIN src.calendar_index ci ON ci.RecordId = m.old_id
-                        JOIN _move_fmap fm ON fm.old_fid = ci.FieldId
-                        WHERE {slice}");
-                    BeatPending(db, state.Pending!);
-                });
-                pacer.Done(watch.Elapsed);
-                CheckpointIfWalLarge();
+                using (Core.BackgroundMetrics.CopyBatch.Measure())
+                    InAttachedTx(conn, tx =>
+                    {
+                        if (ScalarLong(conn, tx, $"SELECT COUNT(*) FROM main.db_fields WHERE CollectionId = {newColId}") != fieldCount
+                            || ScalarLong(conn, tx, $"SELECT COUNT(*) FROM main.db_collections WHERE Id = {newColId}") == 0)
+                            throw new CopyChangedException("Копию коллекции или ее свойства удалили, пока она заполнялась.");
+                        long values = 0;
+                        foreach (var (after, last) in DuplicateSlices(processed, upTo, fieldCount))
+                        {
+                            var slice = $"m.rn > {after} AND m.rn <= {last}";
+                            if (recordsInBatches) InsertMovedRecords(conn, tx, newColId, firstNew, slice, last - after);
+                            values += Exec(conn, tx, $@"
+                                INSERT INTO main.db_field_values (RecordId, FieldId, Value)
+                                SELECT {firstNew} + m.rn - 1, fm.new_fid, fv.Value
+                                FROM _move_rmap m
+                                JOIN src.db_field_values fv ON fv.RecordId = m.old_id
+                                JOIN _move_fmap fm ON fm.old_fid = fv.FieldId
+                                WHERE {slice}");
+                            Exec(conn, tx, $@"
+                                INSERT INTO main.calendar_index (RecordId, FieldId, CollectionId, StartIso, EndIso, AllDay)
+                                SELECT {firstNew} + m.rn - 1, fm.new_fid, {newColId}, ci.StartIso, ci.EndIso, ci.AllDay
+                                FROM _move_rmap m
+                                JOIN src.calendar_index ci ON ci.RecordId = m.old_id
+                                JOIN _move_fmap fm ON fm.old_fid = ci.FieldId
+                                WHERE {slice}");
+                            if (!pacer.EndBatch(values, watch.Elapsed, copying: true)) continue;
+                            upTo = last;
+                            break;
+                        }
+                        BeatPending(db, state.Pending!);
+                    });
+                FinishCopyBatch(pacer, watch, (int)(upTo - processed));
                 processed = upTo;
                 progress?.Report((int)(progressBase + processed));
             }
-            Exec(conn, null, "PRAGMA foreign_keys=ON;");
             if (recCount == 0) progress?.Report((int)progressBase);
 
+            if (finalize is not null) PrepareMoveFile(db);
             InAttachedTx(conn, tx =>
             {
                 CopyMovedUi(conn, tx, srcCollectionId, newColId, firstNew, recCount);
                 var fields = ReadIntPairs(conn, tx, "SELECT old_fid,new_fid FROM _move_fmap")
                     .ToDictionary(p => p.A, p => p.B);
-                relationCopy.AddCollection(srcCollectionId, newColId, fields);
+                relationCopy.AddCollection(srcCollectionId, newColId, fields, recCount);
                 Exec(conn, tx, $@"
                     INSERT INTO _relation_copy_rmap(old_id,new_id)
                     SELECT old_id,{firstNew} + rn - 1 FROM _move_rmap");
@@ -3164,7 +3529,6 @@ public partial class ConstructorRepository(AppDbContext db)
         }
         finally
         {
-            try { Exec(conn, null, "PRAGMA foreign_keys=ON;"); } catch { /* вернет следующее открытие */ }
             try
             {
                 Exec(conn, null, "DROP TABLE IF EXISTS temp._move_fmap");
@@ -3176,14 +3540,16 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // Записи копии ранга из среза карты _move_rmap: firstNew задан — с зарезервированными id
     // (firstNew + rn − 1), null — с id от базы (непрерывный блок в порядке ранга).
-    private static void InsertMovedRecords(DbConnection conn, DbTransaction tx, int newColId, long? firstNew, string slice)
+    private static void InsertMovedRecords(DbConnection conn, DbTransaction tx, int newColId, long? firstNew, string slice, long expected)
     {
         var idCol = firstNew is null ? "" : "Id, ";
         var idVal = firstNew is long f ? $"{f} + m.rn - 1, " : "";
-        Exec(conn, tx, $@"
+        var inserted = Exec(conn, tx, $@"
             INSERT INTO main.db_records ({idCol}CollectionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy, Position, StartDt, EndDt, AllDay, Title, Color)
             SELECT {idVal}{newColId}, r.CreatedAt, r.UpdatedAt, r.CreatedBy, r.UpdatedBy, r.Position, r.StartDt, r.EndDt, r.AllDay, r.Title, r.Color
             FROM _move_rmap m JOIN src.db_records r ON r.Id = m.old_id WHERE {slice} ORDER BY m.rn");
+        if (inserted != expected)
+            throw new CopyChangedException("Не все записи вставлены при переносе. Исходная коллекция сохранена.");
     }
 
     // UI-настройки переносимой коллекции: ключи-id полей/записей перемэппливаются (поля — через
@@ -3235,10 +3601,10 @@ public partial class ConstructorRepository(AppDbContext db)
         }
     }
 
-    private static void Exec(DbConnection conn, DbTransaction? tx, string sql)
+    private static int Exec(DbConnection conn, DbTransaction? tx, string sql)
     {
         using var c = conn.CreateCommand();
-        c.Transaction = tx; c.CommandText = sql; c.ExecuteNonQuery();
+        c.Transaction = tx; c.CommandText = sql; return c.ExecuteNonQuery();
     }
 
     private static long ScalarLong(DbConnection conn, DbTransaction? tx, string sql)
@@ -3619,15 +3985,52 @@ public partial class ConstructorRepository(AppDbContext db)
         // Копируем значения ячеек исходного свойства во всех записях ОДНИМ bulk-SQL —
         // на больших коллекциях это сотни тысяч строк, поэлементная вставка через EF
         // подвешивала бы приложение. Конфликтов по (RecordId, FieldId) нет: поле новое.
-        db.Database.ExecuteSqlInterpolated($@"
-            INSERT INTO db_field_values (RecordId, FieldId, Value)
-            SELECT RecordId, {copy.Id}, Value FROM db_field_values WHERE FieldId = {fieldId}");
-        CopyFieldRelationEdges(fieldId, copy.Id);
+        CopyFieldCells(fieldId, copy);
         RemapCopiedRelationConfigs(new Dictionary<int, int>(), new Dictionary<int, int> { [fieldId] = copy.Id }, 0, 0);
 
-        LogNow("duplicate", "field", copy.Name, CollectionNameOf(copy.CollectionId));
+        LogNow("duplicate", "field", copy.Name, CollectionNameOf(copy.CollectionId),
+            scope: ChangeScope.For(copy.CollectionId));
         tx.Commit();
         return ToDbField(copy);
+    }
+
+    // Источник и копия могут относиться к скрытым полям. Видимость меняет
+    // только фильтр календаря, поэтому сохраняем в том числе скрытые даты.
+    // В PostgreSQL данные и проекция читаются из одного снимка даже при
+    // READ COMMITTED. В SQLite между командами уже взята блокировка записи.
+    private void CopyFieldCells(int field, DbFieldEntity copy, string? recordFilter = null)
+    {
+        var limit = recordFilter is null ? "" : $" AND RecordId IN ({recordFilter})";
+        var values = $"""
+            INSERT INTO db_field_values (RecordId, FieldId, Value)
+            SELECT RecordId, {copy.Id}, Value FROM db_field_values WHERE FieldId = {field}{limit}
+            """;
+        // Подставляем только числовые ключи из БД и результат FieldRecordIds.Batches.
+        if (copy.FieldType == "date")
+        {
+            var dates = $"""
+                INSERT INTO calendar_index (RecordId, FieldId, CollectionId, StartIso, EndIso, AllDay)
+                SELECT c.RecordId, {copy.Id}, c.CollectionId, c.StartIso, c.EndIso, c.AllDay
+                FROM calendar_index c
+                """;
+            if (db.IsPostgres)
+            {
+                var sql = $"""
+                    WITH copied AS ({values} RETURNING RecordId)
+                    {dates}
+                    JOIN copied v ON v.RecordId = c.RecordId WHERE c.FieldId = {field}
+                    """;
+                db.Database.ExecuteSqlRaw(sql);
+            }
+            else
+            {
+                db.Database.ExecuteSqlRaw(values);
+                var sql = $"{dates} WHERE c.FieldId = {field}{limit}";
+                db.Database.ExecuteSqlRaw(sql);
+            }
+        }
+        else db.Database.ExecuteSqlRaw(values);
+        CopyFieldRelationEdges(field, copy.Id, recordFilter);
     }
 
     // Метаданные копии поля (имя «(копия)», сдвиг позиций соседей, новая строка db_fields) БЕЗ
@@ -3661,6 +4064,15 @@ public partial class ConstructorRepository(AppDbContext db)
         };
         db.DbFields.Add(copy);
         db.SaveChanges();
+        if (copy.FieldType == "date")
+        {
+            // Если источник еще восстанавливается, его неполную проекцию
+            // нельзя считать готовой у копии.
+            var sourceKey = RepairKey(fieldId);
+            var globalKey = RepairKey(0);
+            if (db.DbMeta.Any(m => m.Key == sourceKey || m.Key == globalKey))
+                MarkCalendarRepair(copy.Id);
+        }
         return copy;
     }
 
@@ -3686,31 +4098,10 @@ public partial class ConstructorRepository(AppDbContext db)
     public int CountFieldValues(int fieldId) =>
         db.DbFieldValues.Count(v => v.FieldId == fieldId);
 
-    /// <summary>Число значений по каждому из полей (для прогресса bulk-операций со свойствами) на
-    /// ОТДЕЛЬНОМ подключении — чтобы счет по сотням тысяч строк шел в фоне, не подвешивая UI до
-    /// появления индикатора. Одним GROUP BY-запросом (индекс (FieldId,Value)). Порядок результата
-    /// совпадает с fieldIds; для полей без значений — 0.</summary>
-    public List<int> CountFieldValuesIsolated(IReadOnlyList<int> fieldIds)
-    {
-        if (fieldIds.Count == 0) return [];
-        using var ctx = new AppDbContext(db.DbPath);
-        ctx.ApplyPerformancePragmas();
-        var reader = OpenStructureOperation(ctx, write: false);
-        foreach (var collection in ctx.DbFields.AsNoTracking().Where(f => fieldIds.Contains(f.Id))
-                     .Select(f => f.CollectionId).Distinct().ToList())
-            reader.Demand(PermAction.ViewCollection, collection);
-        var byField = ctx.DbFieldValues
-            .Where(v => fieldIds.Contains(v.FieldId))
-            .GroupBy(v => v.FieldId)
-            .Select(g => new { g.Key, Count = g.Count() })
-            .ToDictionary(x => x.Key, x => x.Count);
-        return fieldIds.Select(id => byField.TryGetValue(id, out var c) ? c : 0).ToList();
-    }
-
     /// <summary>Дубль поля на ОТДЕЛЬНОМ подключении (для фона) с прогрессом по скопированным значениям.</summary>
-    public DbField DuplicateFieldIsolated(int fieldId, IProgress<int>? progress = null)
+    public DbField DuplicateFieldIsolated(int fieldId, IProgress<int>? progress = null, Action<int>? reportTotal = null)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         // Значения столбца лежат у каждой записи — правка трогает страницу каждой записи; журнал
         // переносится в файл уже в фоне, после того как дубль виден (WalCheckpointer).
         ctx.ApplyBulkPerformancePragmas();
@@ -3718,21 +4109,23 @@ public partial class ConstructorRepository(AppDbContext db)
         var repo = OpenStructureOperation(ctx);
         // Владельца-коллекцию ищем через СВЕЖИЙ контекст: обертку зовут из фонового
         // потока, а общий контекст — только для UI-потока (сама Demand читает кеш).
-        Demand(PermAction.DuplicateField, repo.CollectionOfField(fieldId));
-        return repo.DuplicateFieldData(fieldId, progress);
+        var col = repo.CollectionOfField(fieldId);
+        Demand(PermAction.DuplicateField, col);
+        return repo.DuplicateFieldData(fieldId, progress, reportTotal: reportTotal);
     }
 
     /// <summary>Удаление ОДНОГО поля на ОТДЕЛЬНОМ подключении (для фона) с прогрессом по его значениям.
     /// Несколько полей контроллер удаляет в цикле — чтобы показывать «N/M столбцов».</summary>
-    public void DeleteFieldIsolated(int fieldId, IProgress<int>? progress = null)
+    public void DeleteFieldIsolated(int fieldId, IProgress<int>? progress = null, Action<int>? reportTotal = null)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyBulkPerformancePragmas();
         ctx.DeferCheckpoint();   // перенос журнала — в фоне, см. DuplicateFieldIsolated
         var repo = OpenStructureOperation(ctx);
         // Лукап через свежий контекст — обертка работает в фоне (см. DuplicateFieldIsolated).
-        Demand(PermAction.DeleteField, repo.CollectionOfField(fieldId));
-        repo.DeleteFieldData(fieldId, progress);
+        var col = repo.CollectionOfField(fieldId);
+        Demand(PermAction.DeleteField, col);
+        repo.DeleteFieldData(fieldId, progress, reportTotal: reportTotal);
     }
 
 
@@ -3759,33 +4152,38 @@ public partial class ConstructorRepository(AppDbContext db)
     /// же транзакции, что и ее значения: прерванный дубль не оставляет пустого столбца (у огромного
     /// столбца, который коммитится порциями, — остаются уже скопированные порции).</summary>
     public DbField DuplicateFieldData(int fieldId, IProgress<int>? progress = null, int batchSize = 10000,
-                                      int chunkValues = FieldOpChunkValues)
+                                      int chunkValues = FieldOpChunkValues, Action<int>? reportTotal = null)
     {
         Demand(PermAction.DuplicateField, CollectionOfField(fieldId));
-        var ids = db.DbFieldValues.Where(v => v.FieldId == fieldId).Select(v => v.RecordId)
-            .Union(db.DbRecordLinks.Where(l => l.FieldId == fieldId).Select(l => l.FromRecordId))
-            .Select(id => (long)id).OrderBy(id => id).ToList();
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkValues);
+        var ids = ReadFieldRecordIds(fieldId, includeLinks: true);
+        reportTotal?.Invoke(ids.Count);
         var tx  = db.Database.BeginTransaction();
         try
         {
             var copy   = CreateFieldCopyEntity(fieldId);
             var copyId = copy.Id;
             RemapCopiedRelationConfigs(new Dictionary<int, int>(), new Dictionary<int, int> { [fieldId] = copyId }, 0, 0);
-            for (var i = 0; i < ids.Count; i += batchSize)
+            foreach (var (before, done, inList) in ids.Batches(batchSize))
             {
-                if (i > 0 && i % chunkValues < batchSize) { tx.Commit(); tx.Dispose(); CheckpointBetweenChunks(); tx = db.Database.BeginTransaction(); }
-                var inList = JoinIdRange(ids, i, batchSize);
+                if (before > 0 && before % chunkValues < batchSize)
+                {
+                    // Если процесс завершится до итоговой записи журнала,
+                    // частичные изменения обнаружатся при повторном открытии.
+                    ChangeScope.NoteFieldChunk(db, copy.CollectionId, copyId);
+                    tx.Commit();
+                    tx.Dispose();
+                    CheckpointBetweenChunks();
+                    tx = db.Database.BeginTransaction();
+                }
                 // Копируем строго по PK (FieldId + RecordId IN …) — без скана значений чужих полей.
-                // ExecuteSqlRaw: в готовой строке нет фигурных скобок (числа и список «1,2,3»).
-                db.Database.ExecuteSqlRaw(
-                    $"INSERT INTO db_field_values (RecordId, FieldId, Value) " +
-                    $"SELECT RecordId, {copyId}, Value FROM db_field_values " +
-                    $"WHERE FieldId = {fieldId} AND RecordId IN ({inList})");
-                CopyFieldRelationEdges(fieldId, copyId, inList);
-                progress?.Report(Math.Min(ids.Count, i + batchSize));
+                CopyFieldCells(fieldId, copy, inList);
+                progress?.Report(done);
             }
+            LogNow("duplicate", "field", copy.Name, CollectionNameOf(copy.CollectionId),
+                scope: ChangeScope.For(copy.CollectionId));
             tx.Commit();
-            LogNow("duplicate", "field", copy.Name, CollectionNameOf(copy.CollectionId));
             return ToDbField(copy);
         }
         finally { tx.Dispose(); }
@@ -3794,31 +4192,46 @@ public partial class ConstructorRepository(AppDbContext db)
     /// <summary>Удаление поля ПАКЕТАМИ: значения порциями по списку RecordId (прогресс), затем строка
     /// поля (каскад на calendar_index по FK) и чистка column_meta — как в DeleteField.</summary>
     public void DeleteFieldData(int fieldId, IProgress<int>? progress = null, int batchSize = 10000,
-                                int chunkValues = FieldOpChunkValues)
+                                int chunkValues = FieldOpChunkValues, Action<int>? reportTotal = null)
     {
         var field = db.DbFields.Find(fieldId);
         if (field is null) return;
         var colId = field.CollectionId;
+        Demand(PermAction.DeleteField, colId);
 
-        var ids = FieldValueRecordIdsSorted(fieldId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkValues);
+        var ids = ReadFieldRecordIds(fieldId, includeLinks: false);
+        reportTotal?.Invoke(ids.Count);
         // Огромный столбец коммитится порциями (FieldOpChunkValues): прерванное удаление оставляет
         // столбец с частью значений; строка поля уходит последней порцией.
         var tx = db.Database.BeginTransaction();
         try
         {
-            for (var i = 0; i < ids.Count; i += batchSize)
+            foreach (var (before, done, inList) in ids.Batches(batchSize))
             {
-                if (i > 0 && i % chunkValues < batchSize) { tx.Commit(); tx.Dispose(); CheckpointBetweenChunks(); tx = db.Database.BeginTransaction(); }
-                var inList = JoinIdRange(ids, i, batchSize);
+                if (before > 0 && before % chunkValues < batchSize)
+                {
+                    // Если процесс завершится до итоговой записи журнала,
+                    // частичные изменения обнаружатся при повторном открытии.
+                    ChangeScope.NoteFieldChunk(db, colId, fieldId);
+                    tx.Commit();
+                    tx.Dispose();
+                    CheckpointBetweenChunks();
+                    tx = db.Database.BeginTransaction();
+                }
                 // EF1002 «возможная SQL-инъекция»: в строку подставляются только целые идентификаторы
                 // и имена таблиц, заданные здесь же в коде. Значений от пользователя в ней нет — те
                 // уходят параметрами. Сырой SQL намеренно: пакетные DELETE и INSERT…SELECT на тысячах
                 // строк параметрами не выражаются.
                 #pragma warning disable EF1002
+                if (field.FieldType == "date")
+                    db.Database.ExecuteSqlRaw(
+                        $"DELETE FROM calendar_index WHERE FieldId = {fieldId} AND RecordId IN ({inList})");
                 db.Database.ExecuteSqlRaw(
                     $"DELETE FROM db_field_values WHERE FieldId = {fieldId} AND RecordId IN ({inList})");
                 #pragma warning restore EF1002
-                progress?.Report(Math.Min(ids.Count, i + batchSize));
+                progress?.Report(done);
             }
 
             // Данные из связанных записей без своей связи не считаются — уходят вместе с ней.
@@ -3832,39 +4245,37 @@ public partial class ConstructorRepository(AppDbContext db)
                 $"DELETE FROM column_meta WHERE CollectionId = {colId} AND Key = {key}");
             db.Database.ExecuteSqlInterpolated(
                 $"DELETE FROM cell_style WHERE CollectionId = {colId} AND Key = {key}");
+            LogNow("delete", "field", field.Name, CollectionNameOf(colId), scope: ChangeScope.For(colId));
             tx.Commit();
         }
         finally { tx.Dispose(); }
-        LogNow("delete", "field", field.Name, CollectionNameOf(colId));
     }
 
-    // RecordId всех значений поля одним индексным запросом ((FieldId,Value) покрывает: RecordId —
-    // часть PK, лежит в хвосте индекса), отсортированные. RecordId-порядок = порядок PK
-    // (RecordId, FieldId), поэтому удаление/вставка по нему дают ПОСЛЕДОВАТЕЛЬНЫЕ обновления
-    // таблицы и индексов (на больших полях это в разы быстрее случайного порядка, который
-    // давал бы один общий DELETE по (FieldId,Value)).
-    private List<long> FieldValueRecordIdsSorted(int fieldId)
+    // Снимаем те же номера до первой команды записи. UNION ALL сохраняет
+    // единый снимок значений и связей. Повторы убираем в FieldRecordIds без
+    // сортировки всех строк на сервере и материализации списка через EF.
+    private FieldRecordIds ReadFieldRecordIds(int fieldId, bool includeLinks)
     {
-        var ids = new List<long>();
-        var conn = db.Database.GetDbConnection();
-        var wasOpen = conn.State == System.Data.ConnectionState.Open;
-        if (!wasOpen) conn.Open();
+        var ids = new FieldRecordIds();
+        db.Database.OpenConnection();
         try
         {
-            using var c = conn.CreateCommand();
-            if (db.Database.CurrentTransaction is { } t) c.Transaction = t.GetDbTransaction();
-            c.CommandText = $"SELECT RecordId FROM db_field_values WHERE FieldId = {fieldId}";
-            using var rdr = c.ExecuteReader();
-            while (rdr.Read()) ids.Add(rdr.GetInt64(0));
+            using var cmd = db.Database.GetDbConnection().CreateCommand();
+            cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+            if (db.Database.GetCommandTimeout() is int timeout) cmd.CommandTimeout = timeout;
+            cmd.CommandText = "SELECT RecordId FROM db_field_values WHERE FieldId = @field";
+            if (includeLinks)
+                cmd.CommandText += " UNION ALL SELECT FromRecordId FROM db_record_links WHERE FieldId = @field";
+            var parameter = cmd.CreateParameter();
+            parameter.ParameterName = "@field";
+            parameter.Value = fieldId;
+            cmd.Parameters.Add(parameter);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) ids.Add(reader.GetInt64(0));
         }
-        finally { if (!wasOpen) conn.Close(); }
-        ids.Sort();
+        finally { db.Database.CloseConnection(); }
         return ids;
     }
-
-    // «a,b,c» из среза ids[start .. start+count) — для списка Id IN (…). Только числа (без инъекций).
-    private static string JoinIdRange(List<long> ids, int start, int count) =>
-        string.Join(",", ids.GetRange(start, Math.Min(count, ids.Count - start)));
 
     // Имя копии в стиле macOS (без стакания слова «копия»). Отрезаем уже имеющийся
     // суффикс «(копия)»/«(копия) N» и подбираем первый свободный: «X (копия)»,
@@ -3906,10 +4317,13 @@ public partial class ConstructorRepository(AppDbContext db)
     /// <summary>Если имя коллекции совпало с другой в ее группе — переименовать в «(копия)»-вариант
     /// (для bulk-переноса в другую БД, где имя копируется как есть). No-op, если конфликта нет.</summary>
     public void UniquifyCollectionName(int collectionId, int? groupId)
+        => SetMovedCollectionName(collectionId, groupId, null);
+
+    private void SetMovedCollectionName(int collectionId, int? groupId, string? requestedName)
     {
         var col = db.DbCollections.Find(collectionId);
         if (col is null) return;
-        var unique = UniqueCollectionName(col.Name, groupId, excludeId: collectionId);
+        var unique = requestedName ?? UniqueCollectionName(col.Name, groupId, excludeId: collectionId);
         if (unique == col.Name) return;
         col.Name = unique;
         db.SaveChanges();
@@ -3917,10 +4331,13 @@ public partial class ConstructorRepository(AppDbContext db)
 
     /// <summary>Если имя группы совпало с другой на ее уровне — переименовать в «(копия)»-вариант.</summary>
     public void UniquifyGroupName(int groupId, int? parentId)
+        => SetMovedGroupName(groupId, parentId, null);
+
+    private void SetMovedGroupName(int groupId, int? parentId, string? requestedName)
     {
         var g = db.DbGroups.Find(groupId);
         if (g is null) return;
-        var unique = UniqueGroupName(g.Name, parentId, excludeId: groupId);
+        var unique = requestedName ?? UniqueGroupName(g.Name, parentId, excludeId: groupId);
         if (unique == g.Name) return;
         g.Name = unique;
         db.SaveChanges();
@@ -4005,7 +4422,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// весь список с названиями на 10 млн записей — гигабайт памяти и полминуты до показа.</summary>
     public int[] GetRecordIdsOrderedIsolated(int collectionId)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         // Сырой читатель: на 10 млн id материализация EF стоила секунды сверх самого чтения индекса.
         return OpenStructureOperation(ctx, write: false).ReadRecordOrder(collectionId);
@@ -4029,7 +4446,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// подключении. Не больше <paramref name="cap"/> + 1: лишний означает «найдено больше».</summary>
     public List<int> SearchRecordIdsIsolated(int collectionId, string query, int cap, CancellationToken ct)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         var q = query.Trim();
         var records = ctx.DbRecords.AsNoTracking().Where(r => r.CollectionId == collectionId);
@@ -4064,7 +4481,7 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             using var slow = Logging.Diag.Measure("счет записей коллекции", Logging.Diag.Background,
                                                   $"{DbErrors.Display(db.DbPath)}, коллекция {collectionId}");
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return new ConstructorRepository(ctx).CountRecords(collectionId, excludeHidden);
         });
@@ -4079,30 +4496,33 @@ public partial class ConstructorRepository(AppDbContext db)
     /// точное число таблица уточняет в фоне (<see cref="CountRecordsAsync"/>), не задерживая первый кадр.</summary>
     public CollectionOpenSnapshot ReadOpenSnapshot(int collectionId, bool deferCount = false)
     {
+        var collection = GetCollection(collectionId);
+        if (collection is null)
+            return new(null, (false, false, "table"), [], [], [], [], [], [], [], [], [], 0, 0);
         var fields = GetFields(collectionId);
         var users = fields.Any(f => f.FieldType == "user") ? GetUserOptions() : null;
-        var collection    = GetCollection(collectionId);
-        var recordDisplay = GetRecordDisplay(collectionId);
-        var anyHidden     = recordDisplay.Any(kv => !kv.Value.Visible);
         if (deferCount)
         {
             var estimate = EstimateRecordCount(collectionId);
+            var settings = GetUiSettings(collectionId);
             return new CollectionOpenSnapshot(
                 collection,
-                GetUiSettings(collectionId),
+                settings,
                 fields,
                 GetSystemFieldNames(collectionId),
                 GetColumnOrder(collectionId),
                 GetColumnDisplay(collectionId),
                 GetColumnStyles(collectionId),
                 GetColumnWidths(collectionId),
-                recordDisplay,
-                GetRowHeights(collectionId),
-                GetRowStyles(collectionId),
+                [],
+                settings.RowResize ? GetRowHeights(collectionId) : [],
+                [],
                 estimate,
                 estimate,
-                CountIsEstimate: true, UserOptions: users);
+                CountIsEstimate: true, UserOptions: users, HasHidden: HasHiddenRecords(collectionId));
         }
+        var recordDisplay = GetRecordDisplay(collectionId);
+        var anyHidden     = recordDisplay.Any(kv => !kv.Value.Visible);
         var count = CountRecords(collectionId);
         return new CollectionOpenSnapshot(
             collection,
@@ -4178,11 +4598,17 @@ public partial class ConstructorRepository(AppDbContext db)
         if (db.IsPostgres && offset >= PgSplitOffset)
             return ReadRecordRows(PgSplitOffsetSql(fromEnd, excludeHidden),
                                   ("@c", collectionId), ("@take", limit), ("@skip", offset));
+        // На свежей копии без статистики PostgreSQL недооценивает размер коллекции.
+        // Большой известный планировщику OFFSET приводит к чтению и сортировке
+        // всей коллекции. Скалярный подзапрос вычисляет то же смещение при выполнении.
+        // У первой страницы (в том числе с обратного края) смещение равно нулю.
+        // Неизвестный OFFSET на 10 млн завышает его оценку и включает лишний JIT.
+        var skipSql = db.IsPostgres && offset > 0 ? "(SELECT @skip)" : "@skip";
         return ReadRecordRows($@"SELECT {RecordCols}
                                  FROM db_records r
                                  JOIN (SELECT i.Id FROM db_records i
                                        WHERE i.CollectionId = @c{HiddenFilter(excludeHidden, "i")}
-                                       ORDER BY {order} LIMIT @take OFFSET @skip) page ON page.Id = r.Id
+                                       ORDER BY {order} LIMIT @take OFFSET {skipSql}) page ON page.Id = r.Id
                                  ORDER BY r.Position, r.Id",
                               ("@c", collectionId), ("@take", limit), ("@skip", offset));
     }
@@ -4202,9 +4628,16 @@ public partial class ConstructorRepository(AppDbContext db)
         var dir    = fromEnd ? " DESC" : "";
         var onward = fromEnd ? "<=" : ">=";
         var before = fromEnd ? ">" : "<";
-        return $@"WITH b AS (SELECT x.Position AS p FROM db_records x
-                             WHERE x.CollectionId = @c{HiddenFilter(excludeHidden, "x")}
-                             ORDER BY x.Position{dir} LIMIT 1 OFFSET @skip)
+        // Читаем также предыдущую позицию. Если на границе нет равенства,
+        // начинаем с первой строки этой позиции без второго прохода индекса.
+        // HAVING отсекает смещение сразу за последней строкой.
+        var edge = fromEnd ? "MIN" : "MAX";
+        return $@"WITH b AS (
+                      SELECT {edge}(p) AS p, MIN(p) = MAX(p) AS tied
+                      FROM (SELECT x.Position AS p FROM db_records x
+                            WHERE x.CollectionId = @c{HiddenFilter(excludeHidden, "x")}
+                            ORDER BY x.Position{dir} LIMIT 2 OFFSET (SELECT @skip - 1)) positions
+                      HAVING COUNT(*) = 2)
                   SELECT {RecordCols}
                   FROM db_records r
                   JOIN (SELECT i.Id FROM db_records i
@@ -4212,9 +4645,11 @@ public partial class ConstructorRepository(AppDbContext db)
                           AND i.Position {onward} (SELECT p FROM b)
                         ORDER BY i.Position{dir}, i.Id{dir}
                         LIMIT @take
-                        OFFSET (@skip - (SELECT COUNT(*) FROM db_records k
-                                         WHERE k.CollectionId = @c{HiddenFilter(excludeHidden, "k")}
-                                           AND k.Position {before} (SELECT p FROM b)))) page ON page.Id = r.Id
+                        OFFSET (CASE WHEN (SELECT tied FROM b)
+                                THEN @skip - (SELECT COUNT(*) FROM db_records k
+                                              WHERE k.CollectionId = @c{HiddenFilter(excludeHidden, "k")}
+                                                AND k.Position {before} (SELECT p FROM b))
+                                ELSE 0 END)) page ON page.Id = r.Id
                   ORDER BY r.Position, r.Id";
     }
 
@@ -4269,6 +4704,8 @@ public partial class ConstructorRepository(AppDbContext db)
             cmd.CommandText = sql;
             foreach (var (name, value) in args)
                 AddParam(cmd, name).Value = value;
+            using var cancel = CancelPageCommand(cmd);
+            PageReadToken.ThrowIfCancellationRequested();
             using var rdr = cmd.ExecuteReader();
             while (rdr.Read()) result.Add(ReadRecord(rdr));
         }
@@ -4318,7 +4755,11 @@ public partial class ConstructorRepository(AppDbContext db)
 
     public DbRecord? GetRecord(int recordId, bool refresh = false)
     {
-        var r = db.DbRecords.Find(recordId);
+        // Карточка и строка могут открыться после записи из другого окна.
+        // Find возвращает прежний объект даже после фиксации той транзакции.
+        // Для чтения достаточно снимка без накопления всех просмотренных строк.
+        var r = refresh ? db.DbRecords.Find(recordId)
+            : db.DbRecords.AsNoTracking().FirstOrDefault(x => x.Id == recordId);
         if (r is not null && refresh)
         {
             db.Entry(r).Reload();
@@ -4354,6 +4795,7 @@ public partial class ConstructorRepository(AppDbContext db)
             return [];
         }
         Demand(PermAction.EditRecord, fresh.CollectionId);
+        RequireEditableCollection(fresh.CollectionId);
         var rec = db.DbRecords.Local.FirstOrDefault(record => record.Id == recordId);
         if (rec is null) { rec = fresh; db.DbRecords.Attach(rec); }
         else if (db.Entry(rec).State == EntityState.Unchanged)
@@ -4361,26 +4803,21 @@ public partial class ConstructorRepository(AppDbContext db)
             db.Entry(rec).CurrentValues.SetValues(fresh);
             db.Entry(rec).OriginalValues.SetValues(fresh);
         }
-        var changed = fresh.Title != title;
-        if (changed)
-        {
-            // Побуквенное сохранение панели записи — сливаем в одну строку журнала.
-            var key = (Kind: "title", RecordId: recordId, SubId: 0);
-            var old = BeginEditMerge(key, fresh.Title);
-            if (old != title)
-                EndEditMerge(key, Log("update", "record", title, CollectionNameOf(rec.CollectionId),
-                                      detail: ChangeDetail.Rename(old, title)), old);
-        }
+        // Повторное сохранение того же названия не меняет автора и время.
+        // Иначе автосвязь по реквизитам правки устареет без события в журнале.
+        if (fresh.Title == title) return [];
+        var key = (Kind: "title", RecordId: recordId, SubId: 0);
+        var old = BeginEditMerge(key, fresh.Title, rec.CollectionId, out var scope);
+        if (old != title)
+            EndEditMerge(key, Log("update", "record", title, CollectionNameOf(rec.CollectionId),
+                                  detail: ChangeDetail.Rename(old, title), scope: scope), old);
+        else scope.NoteUndo(db);
         rec.Title = title;
         TouchUpdated(rec);
         SaveIgnoringRemoteDelete(rec);
-        // «Название» как источник авто-привязки — пересчитать файл-поля этой записи.
-        var derived = changed ? ReactToSourceEdit(recordId, r => r.SourceIsTitle) : [];
-        if (changed)
-        {
-            NotifyRelationDataChanged(rec.CollectionId, 0, recordId);
-            foreach (var (field, _) in derived) NotifyRelationDataChanged(rec.CollectionId, field, recordId);
-        }
+        var derived = ReactToSourceEdit(recordId, r => r.SourceIsTitle);
+        NotifyRelationDataChanged(rec.CollectionId, 0, recordId);
+        foreach (var (field, _) in derived) NotifyRelationDataChanged(rec.CollectionId, field, recordId);
         return derived;
     }
 
@@ -4448,6 +4885,7 @@ public partial class ConstructorRepository(AppDbContext db)
     private DbRecord AddRecordCore(DbRecord record)
     {
         Demand(PermAction.CreateRecord, record.CollectionId);
+        RequireEditableCollection(record.CollectionId);
         var createdAt = record.CreatedAt ?? DateTime.Now.ToString("o");
         var author    = CurrentUser.DisplayName;
         var entity = new DbRecordEntity
@@ -4466,9 +4904,11 @@ public partial class ConstructorRepository(AppDbContext db)
             Color        = record.Color,
         };
         db.DbRecords.Add(entity);
-        Log("create", "record", record.Title, CollectionNameOf(record.CollectionId));
         db.SaveChanges();
         record.Id = entity.Id;
+        // Номер выдан сервером. Строка журнала остается в той же транзакции создания.
+        LogNow("create", "record", record.Title, CollectionNameOf(record.CollectionId),
+            scope: ChangeScope.For(record.CollectionId, row: entity.Id));
 
         // Поля типа «пользователь»: новая запись по умолчанию получает текущего
         // пользователя (диалог записи может тут же перезаписать значение выбором).
@@ -4619,6 +5059,9 @@ public partial class ConstructorRepository(AppDbContext db)
             return;
         }
         Demand(PermAction.EditRecord, fresh.CollectionId);
+        var previousCollection = fresh.CollectionId;
+        RequireEditableCollection(previousCollection);
+        if (record.CollectionId != previousCollection) RequireEditableCollection(record.CollectionId);
         var entity = db.DbRecords.Local.FirstOrDefault(row => row.Id == record.Id.Value);
         if (entity is null) { entity = fresh; db.DbRecords.Attach(entity); }
         else
@@ -4639,6 +5082,10 @@ public partial class ConstructorRepository(AppDbContext db)
             entity.AllDay != record.AllDay || entity.CollectionId != record.CollectionId;
         if (meaningfulChange)
             Log("update", "record", record.Title, CollectionNameOf(record.CollectionId),
+                scope: ChangeScope.For(record.CollectionId, row: entity.Id) with
+                {
+                    Origin = previousCollection == record.CollectionId ? null : ChangeScope.For(previousCollection, row: entity.Id),
+                },
                 detail: entity.Title != record.Title
                     ? ChangeDetail.Rename(entity.Title, record.Title)
                     : null);
@@ -4651,11 +5098,10 @@ public partial class ConstructorRepository(AppDbContext db)
         entity.Title        = record.Title;
         if (meaningfulChange) TouchUpdated(entity);   // аудит «последней правки» (не для чистых перестановок)
         db.SaveChanges();
-        if (titleChanged)
-        {
-            ReactToSourceEdit(entity.Id, rule => rule.SourceIsTitle);
-            NotifyRelationDataChanged(entity.CollectionId, recordId: entity.Id);
-        }
+        if (titleChanged) ReactToSourceEdit(entity.Id, rule => rule.SourceIsTitle);
+        if (meaningfulChange) NotifyRelationDataChanged(entity.CollectionId, recordId: entity.Id);
+        if (entity.CollectionId != previousCollection)
+            NotifyRelationDataChanged(previousCollection, recordId: entity.Id);
     }
 
     public void ReorderRecords(List<int> orderedIds)
@@ -4718,21 +5164,40 @@ public partial class ConstructorRepository(AppDbContext db)
         LockRecordsForWrite([recordId]);
         Demand(PermAction.DeleteRecord, CollectionOfRecord(recordId));
         EnsureDeleteAllowed([recordId], deletedTogether);
+        DeleteLockedRecord(recordId);
+    }
+
+    // Идем от номеров целей по индексу ToRecordId, не загружаем в память источники
+    // и не трогаем совпадающие номера чужих баз. Своя база обозначается и нулем,
+    // и ее постоянным номером, как в проверке запрета удаления.
+    private void DeleteIncomingToCollections(IReadOnlyCollection<int> collectionIds)
+    {
+        if (collectionIds.Count == 0) return;
+        var bases = RelationTargetsOfThisBase().ToList();
+        var ids = db.DbRecords.Where(r => collectionIds.Contains(r.CollectionId)).Select(r => r.Id);
+        db.DbRecordLinks.Where(l => ids.Contains(l.ToRecordId) && bases.Contains(l.TargetDbId)).ExecuteDelete();
+    }
+
+    private void DeleteLockedRecord(int recordId)
+    {
         // Запрос идет в базу даже при прежнем заголовке в трекере: удаленный соседом
         // источник не должен воскреснуть при следующем SaveChanges.
         var entity = db.DbRecords.FirstOrDefault(r => r.Id == recordId);
         if (entity is not null)
         {
             db.Entry(entity).Reload();
-            Log("delete", "record", entity.Title, CollectionNameOf(entity.CollectionId));
+            Log("delete", "record", entity.Title, CollectionNameOf(entity.CollectionId),
+                scope: ChangeScope.For(entity.CollectionId, row: entity.Id));
             // Входящие связи в этой же БД (цель = удаляемая запись): FK на ToRecordId снят (цель
             // может быть межбазовой), чистим прикладно. Исходящие уходят каскадом FromRecordId.
-            var incoming = db.DbRecordLinks.Where(l => l.TargetDbId == 0 && l.ToRecordId == recordId).ToList();
-            db.DbRecordLinks.RemoveRange(incoming);
+            var bases = RelationTargetsOfThisBase().ToList();
+            db.DbRecordLinks.Where(l => l.ToRecordId == recordId && bases.Contains(l.TargetDbId)).ExecuteDelete();
+            db.RecordDisplay.Where(r => r.CollectionId == entity.CollectionId && r.RecordId == recordId).ExecuteDelete();
+            db.UiRowHeights.Where(r => r.CollectionId == entity.CollectionId && r.RecordId == recordId).ExecuteDelete();
             db.DbRecords.Remove(entity);
         }
         db.SaveChanges();
-        if (entity is not null) NotifyRelationDataChanged(entity.CollectionId);
+        if (entity is not null) NotifyRelationDataChanged(entity.CollectionId, recordId: entity.Id);
     }
 
     public DbRecord DuplicateRecord(int recordId)
@@ -4765,9 +5230,11 @@ public partial class ConstructorRepository(AppDbContext db)
             Title        = src.Title,
             Color        = src.Color,
         };
+        RequireEditableCollection(src.CollectionId);
         db.DbRecords.Add(copy);
-        Log("duplicate", "record", src.Title, CollectionNameOf(src.CollectionId));
         db.SaveChanges();
+        Log("duplicate", "record", src.Title, CollectionNameOf(src.CollectionId),
+            scope: ChangeScope.For(src.CollectionId, row: copy.Id));
 
         var fieldValues = db.DbFieldValues.AsNoTracking().Where(fv => fv.RecordId == recordId).ToList();
         foreach (var fv in fieldValues)
@@ -4811,7 +5278,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// уже после — без «моргания», которое дает синхронная вставка-плюс-refresh в одном кадре UI.</summary>
     public DbRecord DuplicateRecordIsolated(int recordId)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
         // Лукап через свежий контекст: обертку зовут из фонового потока, общий контекст —
@@ -4825,7 +5292,7 @@ public partial class ConstructorRepository(AppDbContext db)
     public DbRecord AddRecordIsolated(DbRecord record, int? afterRecordId)
     {
         Demand(PermAction.CreateRecord, record.CollectionId);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
         repo.Demand(PermAction.ViewCollection, record.CollectionId);
@@ -4844,7 +5311,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// <summary>Удалить выбранные записи на ОТДЕЛЬНОМ подключении (фон + прогресс).</summary>
     public void DeleteRecordsIsolated(IReadOnlyList<int> recordIds, IProgress<int>? progress = null)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
         foreach (var collection in ctx.DbRecords.AsNoTracking().Where(r => recordIds.Contains(r.Id))
@@ -4886,6 +5353,7 @@ public partial class ConstructorRepository(AppDbContext db)
             ? db.DbRecords.AsNoTracking().Where(r => r.Id == ids[0]).Select(r => new { r.Title }).FirstOrDefault() : null;
 
         using var tx = BeginWrite();
+        var own = string.Join(",", RelationTargetsOfThisBase());
         var done = 0;
         for (var i = 0; i < ids.Count; i += batchSize)
         {
@@ -4897,7 +5365,7 @@ public partial class ConstructorRepository(AppDbContext db)
             // уходят параметрами. Сырой SQL намеренно: пакетные DELETE и INSERT…SELECT на тысячах
             // строк параметрами не выражаются.
             #pragma warning disable EF1002
-            db.Database.ExecuteSqlRaw($"DELETE FROM db_record_links WHERE TargetDbId = 0 AND ToRecordId IN ({inList})");
+            db.Database.ExecuteSqlRaw($"DELETE FROM db_record_links WHERE TargetDbId IN ({own}) AND ToRecordId IN ({inList})");
             db.Database.ExecuteSqlRaw($"DELETE FROM db_records     WHERE Id       IN ({inList})");
             db.Database.ExecuteSqlRaw($"DELETE FROM record_display WHERE RecordId IN ({inList})");
             db.Database.ExecuteSqlRaw($"DELETE FROM ui_row_heights WHERE RecordId IN ({inList})");
@@ -4905,10 +5373,11 @@ public partial class ConstructorRepository(AppDbContext db)
             done = Math.Min(ids.Count, i + batchSize);
             progress?.Report(done);
         }
-        foreach (var collection in affectedCollections) NotifyRelationDataChanged(collection);
+        foreach (var collection in affectedCollections) NotifyRelationDataChanged(collection, affected: ids);
+        var scope = affectedCollections.Count == 1 ? ChangeScope.Batch(affectedCollections[0], ids) : null;
+        if (only is not null) LogNow("delete", "record", only.Title, colName, scope: scope);
+        else if (log) LogNow("delete", "records", "", colName, ids.Count, scope);
         tx.Commit();
-        if (only is not null) LogNow("delete", "record", only.Title, colName);
-        else if (log) LogNow("delete", "records", "", colName, ids.Count);
     }
 
     /// <summary>Дубль выбранных записей на ОТДЕЛЬНОМ подключении (фон + прогресс). Возвращает id копий
@@ -4916,7 +5385,7 @@ public partial class ConstructorRepository(AppDbContext db)
     public List<int> DuplicateRecordsIsolated(int collectionId, IReadOnlyList<int> recordIds, IProgress<int>? progress = null)
     {
         Demand(PermAction.DuplicateRecord, collectionId);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
         repo.Demand(PermAction.DuplicateRecord, collectionId);
@@ -4936,7 +5405,7 @@ public partial class ConstructorRepository(AppDbContext db)
         int collectionId, IReadOnlyList<int> recordIds, IProgress<int>? progress = null)
     {
         Demand(PermAction.DuplicateRecord, collectionId);
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         var repo = OpenStructureOperation(ctx);
         repo.Demand(PermAction.DuplicateRecord, collectionId);
@@ -5066,7 +5535,8 @@ public partial class ConstructorRepository(AppDbContext db)
             : DropRefusedDuplicateLinks(refused, problems, $"SELECT Id FROM db_records WHERE Id BETWEEN {firstNew} AND {firstNew + count - 1}");
 
         db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS temp._dup_recsel");
-        NotifyRelationDataChanged(collectionId);
+        var copied = Enumerable.Range(firstNew, count);
+        NotifyRelationDataChanged(collectionId, affected: copied);
         tx.Commit();
         ReportSkippedDuplicateLinks(skipped, count);
 
@@ -5075,8 +5545,8 @@ public partial class ConstructorRepository(AppDbContext db)
         var lastNew = firstNew + count - 1;
         FillCalendarIndex(q => q.Where(v => v.RecordId >= firstNew && v.RecordId <= lastNew));
 
-        LogNow("duplicate", "records", "", CollectionNameOf(collectionId), count);
-        return Enumerable.Range(firstNew, count).ToList();   // id копий (для выделения)
+        LogNow("duplicate", "records", "", CollectionNameOf(collectionId), count, ChangeScope.Batch(collectionId, copied));
+        return copied.ToList();   // id копий (для выделения)
     }
 
     // PG-вариант дубля выбранных записей (см. DuplicateRecordsData — SQLite-путь): вместо
@@ -5125,7 +5595,7 @@ public partial class ConstructorRepository(AppDbContext db)
             #pragma warning disable EF1002
             db.Database.ExecuteSqlRaw($@"
                 CREATE TEMP TABLE _dup_rmap AS
-                SELECT q.old_id, nextval(pg_get_serial_sequence('db_records', 'id')) AS new_id, q.rn
+                SELECT q.old_id, {NextRecordIdPg} AS new_id, q.rn
                 FROM (SELECT r.Id AS old_id, ROW_NUMBER() OVER (ORDER BY r.Position, r.Id) AS rn
                       FROM db_records r JOIN _dup_recsel s ON s.src_id = r.Id
                       WHERE r.CollectionId = {collectionId}
@@ -5177,7 +5647,7 @@ public partial class ConstructorRepository(AppDbContext db)
 
             db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS _dup_rmap");
             db.Database.ExecuteSqlRaw("DROP TABLE IF EXISTS _dup_recsel");
-            NotifyRelationDataChanged(collectionId);
+            NotifyRelationDataChanged(collectionId, affected: newIds);
             tx.Commit();
         }
         ReportSkippedDuplicateLinks(skipped, ids.Count);
@@ -5189,7 +5659,8 @@ public partial class ConstructorRepository(AppDbContext db)
             FillCalendarIndex(q => q.Where(v => idsForFill.Contains(v.RecordId)));
         }
 
-        LogNow("duplicate", "records", "", CollectionNameOf(collectionId), newIds.Count);
+        LogNow("duplicate", "records", "", CollectionNameOf(collectionId), newIds.Count,
+            ChangeScope.Batch(collectionId, newIds));
         return newIds;
     }
 
@@ -5296,7 +5767,7 @@ public partial class ConstructorRepository(AppDbContext db)
             if (value.Length == 0 || FieldTypeInfo.IsRelationComputed(mapped.From) || FieldTypeInfo.IsRelationComputed(mapped.To)) continue;
             SetFieldValue(targetRecordId, mapped.FieldId, ConvertValueForType(value, mapped.From, mapped.To));
         }
-        if (preservedPeriods.Count > 0) NotifyRelationDataChanged(targetCollectionId);
+        if (preservedPeriods.Count > 0) NotifyRelationDataChanged(targetCollectionId, recordId: targetRecordId);
     }
 
     /// <summary>Пакетный перенос записей из коллекции <paramref name="sourceCollectionId"/> в целевую
@@ -5312,17 +5783,21 @@ public partial class ConstructorRepository(AppDbContext db)
         // Обе базы проверяем до первой копии. Свежие права цели нужны также для
         // создания отсутствующих свойств внутри MoveRecordsCore.
         Demand(PermAction.CreateRecord, targetCollectionId);
-        if (string.Equals(sourceDbPath, DbPath, StringComparison.OrdinalIgnoreCase))
-            Demand(PermAction.DeleteRecord, sourceCollectionId);
+        // У разных файлов или баз PostgreSQL имена могут отличаться только регистром.
+        // Совпадение по регистронезависимому сравнению без проверки постоянного номера
+        // способно удалить чужую запись с тем же порядковым номером в приемнике.
+        var sameDb = string.Equals(sourceDbPath, DbPath, StringComparison.Ordinal) ||
+            (!db.IsPostgres && sourceDbId > 0 && sourceDbId == targetDbId &&
+             string.Equals(sourceDbPath, DbPath, StringComparison.OrdinalIgnoreCase));
+        if (sameDb) Demand(PermAction.DeleteRecord, sourceCollectionId);
 
-        using var targetCtx = new AppDbContext(DbPath);
+        using var targetCtx = db.Fork();
         targetCtx.ApplyPerformancePragmas();
         var targetRepo = TransferRepository(targetCtx);
         targetRepo.Demand(PermAction.ViewCollection, targetCollectionId);
         targetRepo.Demand(PermAction.CreateRecord, targetCollectionId);
 
-        var sameDb = string.Equals(sourceDbPath, DbPath, StringComparison.OrdinalIgnoreCase);
-        using var sourceCtx = sameDb ? null : new AppDbContext(sourceDbPath);
+        using var sourceCtx = sameDb ? null : OpenTransferSource(sourceDbPath, sourceDbId);
         sourceCtx?.ApplyPerformancePragmas();
         var sourceRepo = sourceCtx is null ? targetRepo : TransferRepository(sourceCtx);
         sourceRepo.Demand(PermAction.DeleteRecord, sourceCollectionId);
@@ -5436,7 +5911,9 @@ public partial class ConstructorRepository(AppDbContext db)
                 // удерживал бы свой writer lock и ждал освобождения второй базы.
                 var sourceFirst = string.CompareOrdinal(MoveDatabaseOrderKey(source), MoveDatabaseOrderKey(this)) <= 0;
                 using var sourceBeforeTarget = sourceFirst ? source.BeginWrite() : null;
+                PrepareMoveFile(db);
                 using var targetWrite = BeginWrite();
+                RequireMoveCommit(db);
                 using var sourceAfterTarget = sourceFirst ? null : source.BeginWrite();
                 var live = source.RelationLifecycleContext.DbRecords.AsNoTracking()
                     .Where(r => r.CollectionId == sourceCollectionId && recordIds.Contains(r.Id))
@@ -5482,6 +5959,8 @@ public partial class ConstructorRepository(AppDbContext db)
         int sourceDbId, int targetDbId, IProgress<int>? progress)
     {
         if (recordIds.Count == 0) return [];
+        source.RequireEditableCollection(sourceCollectionId);
+        RequireEditableCollection(targetCollectionId);
         // Переинтерпретация целевой БД связи под целевую базу переноса. «Абсолютная» БД цели: 0 в
         // конфиге/ребре означает БД ИСТОЧНИКА (sourceDbId). В целевой базе она снова 0, если совпала
         // с назначением (стала внутрибазовой), иначе — межбазовая на ту же абсолютную БД. Одна формула
@@ -5685,7 +6164,7 @@ public partial class ConstructorRepository(AppDbContext db)
                 db.ChangeTracker.Clear();   // запись и значения уже во вставке транзакции — трекер не нужен
                 progress?.Report(++done);
             }
-            NotifyRelationDataChanged(targetCollectionId);
+            NotifyRelationDataChanged(targetCollectionId, affected: newIds);
             tx.Commit();
         }
         ReportSkippedLinks(skippedLinks, newIds.Count == 1 ? "Запись перенесена." : "Записи перенесены.", "перенесено");
@@ -5703,7 +6182,13 @@ public partial class ConstructorRepository(AppDbContext db)
         if (copiedSources.Count > 0) source.DeleteRecordsData(copiedSources, log: false, enforceRestrict: false);
 
         if (newIds.Count > 0)
-            LogNow("move", "records", "", CollectionNameOf(targetCollectionId), newIds.Count);
+        {
+            var origin = ChangeScope.Batch(sourceCollectionId, copiedSources);
+            if (!sameDatabase)
+                source.LogNow("move", "records", "", source.CollectionNameOf(sourceCollectionId), copiedSources.Count, origin);
+            LogNow("move", "records", "", CollectionNameOf(targetCollectionId), newIds.Count,
+                ChangeScope.Batch(targetCollectionId, newIds) with { Origin = sameDatabase ? origin : null });
+        }
         return newIds;
     }
 
@@ -6390,7 +6875,7 @@ public partial class ConstructorRepository(AppDbContext db)
         return Task.Run(() =>
         {
             using var _ = run;
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var repo = new ConstructorRepository(ctx) { Permissions = Permissions, ComputedRun = run };
             return repo.ColumnValues(collectionId, key, others, excludeHidden, ForeignResolver(crossPaths), search, ct, reuse);
@@ -6559,7 +7044,7 @@ public partial class ConstructorRepository(AppDbContext db)
         return Task.Run(() =>
         {
             using var _ = run;
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var repo  = new ConstructorRepository(ctx) { Permissions = Permissions, ComputedRun = run };
             var resolver = ForeignResolver(crossPaths);
@@ -6632,7 +7117,7 @@ public partial class ConstructorRepository(AppDbContext db)
         return Task.Run(() =>
         {
             using var _ = run;
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var repo = new ConstructorRepository(ctx) { Permissions = Permissions, ComputedRun = run };
             return repo.GetColumnCounts(collectionId, key, others, excludeHidden, ForeignResolver(crossPaths));
@@ -6705,6 +7190,7 @@ public partial class ConstructorRepository(AppDbContext db)
         }
         int? collectionId = record.CollectionId;
         Demand(initial ? PermAction.CreateRecord : PermAction.EditRecord, collectionId);
+        if (!initial) RequireEditableCollection(record.CollectionId);
         if (field.CollectionId != record.CollectionId)
             throw new InvalidOperationException("Свойство не принадлежит коллекции записи.");
         if (field.FieldType == "date_period")
@@ -6746,7 +7232,7 @@ public partial class ConstructorRepository(AppDbContext db)
                 // «до → после»: имя свойства + компактный дифф значения (старое уже в fv).
                 // Побуквенное сохранение панели записи — сливаем в одну строку журнала.
                 var key = (Kind: "field", RecordId: recordId, SubId: fieldId);
-                var old = BeginEditMerge(key, fv?.Value ?? "");
+                var old = BeginEditMerge(key, fv?.Value ?? "", rec.CollectionId, out var scope);
                 if (old != value)
                 {
                     var fieldName = f?.Name ?? "";
@@ -6756,9 +7242,11 @@ public partial class ConstructorRepository(AppDbContext db)
                         ? (FileValue.DisplayName(old), FileValue.DisplayName(value))
                         : (old, value);
                     EndEditMerge(key, Log("update", "record", rec.Title, CollectionNameOf(rec.CollectionId),
-                                          detail: ChangeDetail.Value(rec.Title, fieldName, detailOld, detailNew)),
+                                          detail: ChangeDetail.Value(rec.Title, fieldName, detailOld, detailNew),
+                                          scope: scope),
                                  old);
                 }
+                else scope.NoteUndo(db);
 
                 // Правили исполнителя или стадию — кладем в очередь уведомление получателю.
                 // Старым значением идет ФАКТИЧЕСКОЕ значение ячейки, а не слитое «до» журнала.
@@ -6870,9 +7358,12 @@ public partial class ConstructorRepository(AppDbContext db)
     /// Проекция всегда полная (SyncCalendarIndexValue/FillCalendarIndex пишут ВСЕ date-поля).
     /// Возвращает true, если при ВКЛЮЧЕНИИ проекция поля пуста при непустых значениях —
     /// наследие старого поведения (строки удалила прошлая версия): вызывающий должен один раз
-    /// залить ее фоном (<see cref="FillCalendarIndexForFieldAsync"/> с окном прогресса).
+    /// залить ее фоном (<see cref="FillCalendarIndexForFieldAsync"/>).
     /// </summary>
-    public bool SetDateFieldVisible(int fieldId, bool visible, bool adoptByName = true)
+    public bool SetDateFieldVisible(int fieldId, bool visible, bool adoptByName = true) =>
+        ExecuteAtomicWrite(() => SetDateFieldVisibleCore(fieldId, visible, adoptByName));
+
+    private bool SetDateFieldVisibleCore(int fieldId, bool visible, bool adoptByName)
     {
         Demand(PermAction.EditField, CollectionOfField(fieldId));
         var field = db.DbFields.Find(fieldId);
@@ -6886,15 +7377,19 @@ public partial class ConstructorRepository(AppDbContext db)
         // описание — значит роль «Описание» коллекции нужна так же, как поле-дата. Одноименный
         // столбец подтягивается или обходится стороной по ответу пользователя (см. PlanRoles).
         EnsureRoles(field.CollectionId, CalendarRoles, adoptByName, excludeFieldId: fieldId);
-        if (db.CalendarIndex.Any(x => x.FieldId == fieldId)) return false;   // проекция уже есть
-        return db.DbFieldValues.Any(v => v.FieldId == fieldId && v.Value != "");
+        var key = RepairKey(fieldId);
+        if (db.DbMeta.Any(m => m.Key == key)) return true;
+        if (db.CalendarIndex.Any(x => x.FieldId == fieldId)
+            || !db.DbFieldValues.Any(v => v.FieldId == fieldId && v.Value != "")) return false;
+        MarkCalendarRepair(fieldId);
+        return true;
     }
 
     /// <summary>Число непустых значений поля — для окна прогресса заливки проекции.</summary>
     public Task<int> CountFieldValuesAsync(int fieldId) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return ctx.DbFieldValues.Count(v => v.FieldId == fieldId && v.Value != "");
         });
@@ -6902,11 +7397,9 @@ public partial class ConstructorRepository(AppDbContext db)
     /// <summary>Разовая ФОНОВАЯ заливка проекции поля (изолированное подключение) — включение
     /// поля, чью проекцию удалила старая версия. Прогресс — число обработанных значений.</summary>
     public Task FillCalendarIndexForFieldAsync(int fieldId, IProgress<int>? progress = null) =>
-        Task.Run(() =>
+        RepairDateFieldAsync(fieldId, (done, _) =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
-            ctx.ApplyBulkPerformancePragmas();
-            new ConstructorRepository(ctx).FillCalendarIndex(q => q.Where(v => v.FieldId == fieldId), progress);
+            if (done > 0) progress?.Report((int)Math.Min(done, int.MaxValue));
         });
 
     // ── UI настройки ──────────────────────────────────────────────────────────
@@ -7298,8 +7791,12 @@ public partial class ConstructorRepository(AppDbContext db)
 
     // ── Отображение записей (видимость + уровень; окно «Отображение записей») ────
 
+    // В SQLite предикат NOT Visible не использует частичный индекс WHERE visible = 0.
+    // Обе базы хранят этот флаг как 0/1. Условие совпадает с фильтром индекса.
     internal bool HasHiddenRecords(int collectionId) =>
-        db.RecordDisplay.Any(d => d.CollectionId == collectionId && !d.Visible);
+        db.Database.SqlQuery<int>($"""
+            SELECT 1 AS "Value" FROM record_display WHERE CollectionId = {collectionId} AND Visible = 0
+            """).Any();
 
     // recordId → (Visible, Level). Только сохраненные строки; отсутствие ключа = (видима, 1).
     public Dictionary<int, (bool Visible, int Level)> GetRecordDisplay(int collectionId) =>
@@ -7675,14 +8172,14 @@ public partial class ConstructorRepository(AppDbContext db)
             AddParam(cmd, "@rids").Value = _records.ToArray();
             AddParam(cmd, "@fids").Value = _fields.ToArray();
             AddParam(cmd, "@vals").Value = _values.ToArray();
-            cmd.ExecuteNonQuery();
+            CheckInsertedValues(_records.Count, cmd.ExecuteNonQuery());
             _records.Clear();
             _fields.Clear();
             _values.Clear();
         }
     }
 
-    private sealed class NetBatcher(DbConnection conn, DbTransaction tx) : IDisposable
+    private sealed class NetBatcher(DbConnection conn, DbTransaction tx, bool checkValues = false) : IDisposable
     {
         private DbBatch? _batch;
 
@@ -7700,7 +8197,8 @@ public partial class ConstructorRepository(AppDbContext db)
         public void Flush()
         {
             if (_batch is null) return;
-            _batch.ExecuteNonQuery();
+            var inserted = _batch.ExecuteNonQuery();
+            if (checkValues) CheckInsertedValues(_batch.BatchCommands.Count, inserted);
             _batch.Dispose();
             _batch = null;
         }
@@ -8034,8 +8532,8 @@ public partial class ConstructorRepository(AppDbContext db)
             Title        = r.Title,
         };
         db.DbRecords.Add(rec);
-        Log("create", "record", r.Title, CollectionNameOf(colId));
         db.SaveChanges();
+        LogNow("create", "record", r.Title, CollectionNameOf(colId), scope: ChangeScope.For(colId, row: rec.Id));
 
         if (initializeUserValues)
             InitializeNewRecordUserValues(rec.Id, db.DbFields.AsNoTracking()
@@ -8158,7 +8656,7 @@ public partial class ConstructorRepository(AppDbContext db)
         rec.EndDt       = DateTime.SpecifyKind(r.EndDt,   DateTimeKind.Unspecified).ToString("o");
         rec.AllDay      = r.AllDay;
         rec.Title       = r.Title;
-        Log("update", "record", r.Title, CollectionNameOf(newColId));
+        Log("update", "record", r.Title, CollectionNameOf(newColId), scope: ChangeScope.For(newColId, row: rec.Id));
         db.SaveChanges();
 
         var dateFieldId = ResolveCalendarDateField(newColId, r.FieldId);
@@ -8194,12 +8692,7 @@ public partial class ConstructorRepository(AppDbContext db)
         db.SaveChanges();
     }
 
-    public void DeleteCalendarRecord(int id)
-    {
-        Demand(PermAction.DeleteRecord, CollectionOfRecord(id));
-        EnsureDeleteAllowed([id]);
-        DeleteCalendarRecordCore(id);
-    }
+    public void DeleteCalendarRecord(int id) => DeleteRecord(id);
 
     /// <summary>Удалить набор записей календаря или задач одной базы одной операцией: права на все
     /// их коллекции и запрет удаления проверяются до первой записи, удаление идет одной
@@ -8211,28 +8704,16 @@ public partial class ConstructorRepository(AppDbContext db)
         if (list.Count == 0) return;
         foreach (var collection in list.Select(CollectionOfRecord).Distinct())
             Demand(PermAction.DeleteRecord, collection);
-        EnsureDeleteAllowed(list);
-        using var write = BeginWrite();
-        foreach (var id in list) DeleteCalendarRecordCore(id);
-        write.Commit();
-    }
-
-    private void DeleteCalendarRecordCore(int id)
-    {
-        var rec = db.DbRecords.Find(id);
-        if (rec is not null)
+        ExecuteAtomicWrite(() =>
         {
-            Log("delete", "record", rec.Title, CollectionNameOf(rec.CollectionId));
-            // Входящие связи в этой же БД: FK на ToRecordId снят (цель может быть межбазовой) —
-            // чистим прикладно, как DeleteRecord/DeleteRecordsData. Без этого удаление из календаря
-            // и задач оставляло висячие ребра (невидимые в ячейке, но живущие в db_record_links).
-            // Исходящие уходят каскадом FromRecordId вместе с записью.
-            var incoming = db.DbRecordLinks.Where(l => l.TargetDbId == 0 && l.ToRecordId == id).ToList();
-            db.DbRecordLinks.RemoveRange(incoming);
-            db.DbRecords.Remove(rec);
-            db.SaveChanges();
-            NotifyRelationDataChanged(rec.CollectionId);
-        }
+            LockRecordsForWrite(list);
+            foreach (var collection in db.DbRecords.AsNoTracking().Where(r => list.Contains(r.Id))
+                         .Select(r => r.CollectionId).Distinct().ToList())
+                Demand(PermAction.DeleteRecord, collection);
+            EnsureDeleteAllowed(list);
+            foreach (var id in list) DeleteLockedRecord(id);
+            return 0;
+        });
     }
 
     public List<CalendarRecord> GetCalendarRecordsByRange(DateTime start, DateTime end, ISet<int>? activeIds = null) =>
@@ -8246,7 +8727,7 @@ public partial class ConstructorRepository(AppDbContext db)
     /// фонового потока; на шаред-репо трогается только неизменяемый <c>db.DbPath</c>.</summary>
     public List<CalendarRecord> GetCalendarRecordsByRangeIsolated(DateTime start, DateTime end, ISet<int>? activeIds = null)
     {
-        using var ctx = new AppDbContext(db.DbPath);
+        using var ctx = db.Fork();
         ctx.ApplyPerformancePragmas();
         return SectionReader(ctx).GetCalendarRecordsByRange(start, end, activeIds);
     }
@@ -8388,6 +8869,11 @@ public partial class ConstructorRepository(AppDbContext db)
             }
         }
         finally { if (opened) conn.Close(); }
+        if (VanishingCollectionIds() is { } hidden)
+        {
+            fields.DateCollections.UnionWith(hidden);
+            fields.VisibleDateCollections.ExceptWith(hidden);
+        }
         return fields;
     }
 
@@ -8613,6 +9099,12 @@ public partial class ConstructorRepository(AppDbContext db)
         {
             if (!HasCalendarDayCounts(conn)) return;
             using var cmd = conn.CreateCommand();
+            // В общей SQLite даже пустой DELETE вынужден ждать чужого писателя.
+            if (!db.IsPostgres)
+            {
+                cmd.CommandText = "SELECT 1 FROM calendar_day_counts WHERE Events <= 0 LIMIT 1";
+                if (cmd.ExecuteScalar() is null) return;
+            }
             cmd.CommandText = "DELETE FROM calendar_day_counts WHERE Events <= 0";
             cmd.ExecuteNonQuery();
         }
@@ -8625,7 +9117,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime start, DateTime end, ISet<int>? activeIds) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx).GetCalendarDayCountsByRange(start, end, activeIds);
         });
@@ -8639,7 +9131,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime dayStart, DateTime dayEnd, ISet<int>? activeIds) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var repo = SectionReader(ctx);
 
@@ -8678,7 +9170,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime start, DateTime end, ISet<int>? activeIds, string query, int limit) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
 
             var s = DateTime.SpecifyKind(start, DateTimeKind.Unspecified).ToString("o");
@@ -8917,7 +9409,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime dayStart, DateTime dayEnd, ISet<int>? activeIds, int skip, int take) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx).GetCalendarDayEventsByOffset(dayStart, dayEnd, activeIds, skip, take);
         });
@@ -8929,7 +9421,7 @@ public partial class ConstructorRepository(AppDbContext db)
         int allDay, string? afterStartIso, int afterRecordId, int afterFieldId, int limit) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx).GetCalendarDayEventsPage(
                 dayStart, dayEnd, activeIds, allDay, afterStartIso, afterRecordId, afterFieldId, limit);
@@ -8939,7 +9431,7 @@ public partial class ConstructorRepository(AppDbContext db)
     public Task<int> CountCalendarDayEventsAsync(DateTime dayStart, DateTime dayEnd, ISet<int>? activeIds) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx).CountCalendarDayEvents(dayStart, dayEnd, activeIds);
         });
@@ -8952,7 +9444,7 @@ public partial class ConstructorRepository(AppDbContext db)
         ISet<int>? activeIds, bool allDay, DateTime start, int recordId, int fieldId) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var repo = SectionReader(ctx);
             var before = allDay ? 0 : repo.CountCalendarDayPhase(dayStart, dayEnd, activeIds, 1);
@@ -9240,7 +9732,7 @@ public partial class ConstructorRepository(AppDbContext db)
         int? multiDayPerDay = null, int? allDayPerDay = null) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx)
                 .GetCalendarRecordsByRangeCapped(rangeStart, rangeEnd, activeIds, perDayCap, allDayCap, multiDayPerDay,
@@ -9302,7 +9794,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime rangeStart, DateTime rangeEnd, ISet<int>? activeIds, int perCollectionCap) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx)
                 .GetCalendarSpanningRecords(rangeStart, rangeEnd, activeIds, perCollectionCap);
@@ -9314,7 +9806,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime rangeStart, DateTime rangeEnd, ISet<int>? activeIds, int perCollectionCap) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx)
                 .GetDiagramRecordsCapped(rangeStart, rangeEnd, activeIds, perCollectionCap);
@@ -9326,7 +9818,7 @@ public partial class ConstructorRepository(AppDbContext db)
         DateTime rangeStart, DateTime rangeEnd, ISet<int>? activeIds) =>
         Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             return SectionReader(ctx)
                 .GetDiagramStats(rangeStart, rangeEnd, activeIds);
@@ -9656,8 +10148,7 @@ public partial class ConstructorRepository(AppDbContext db)
     // постранично (keyset по PK (RecordId, FieldId)) через EF и вставляем пакетами
     // подготовленным INSERT — память ограничена размером пакета (важно для бэкафилла
     // на миллионах строк).
-    private void FillCalendarIndex(Func<IQueryable<DbFieldValueEntity>, IQueryable<DbFieldValueEntity>> scope,
-                                   IProgress<int>? progress = null)
+    private void FillCalendarIndex(Func<IQueryable<DbFieldValueEntity>, IQueryable<DbFieldValueEntity>> scope)
     {
         const int batch = 20000;
         // ВСЕ поля-даты, включая скрытые (IsCalStart=0): видимость — фильтр чтения,
@@ -9665,7 +10156,6 @@ public partial class ConstructorRepository(AppDbContext db)
         var calFieldIds = db.DbFields.Where(f => f.FieldType == "date").Select(f => f.Id);
         var baseQ = scope(db.DbFieldValues.Where(v => calFieldIds.Contains(v.FieldId) && v.Value != ""));
 
-        var done    = 0;
         var lastRid = 0;
         var lastFid = 0;
         while (true)
@@ -9715,8 +10205,6 @@ public partial class ConstructorRepository(AppDbContext db)
             }
             if (!wasOpen) conn.Close();
 
-            done += page.Count;
-            progress?.Report(done);
             lastRid = page[^1].RecordId;
             lastFid = page[^1].FieldId;
         }
@@ -9909,66 +10397,21 @@ public partial class ConstructorRepository(AppDbContext db)
     /// (индекс уже построен) колбэк не дергает — на обычных запусках этап не мелькает.</param>
     public void MigrateAndBackfillCalendarDates(Action<long, long>? progress = null)
     {
-        var legacy = db.DbFields.Where(f => f.Name == FieldDate && f.FieldType == "text" && f.IsSystem).ToList();
-        foreach (var f in legacy)
-        {
-            f.FieldType = "date";
-            var hasOther = db.DbFields.Any(o =>
-                o.CollectionId == f.CollectionId && o.Id != f.Id && o.FieldType == "date" && o.IsCalStart);
-            if (!hasOther) f.IsCalStart = true;
-        }
-        if (legacy.Count > 0) db.SaveChanges();
-
-        var calFieldIds = db.DbFields
-            .Where(f => f.FieldType == "date" && f.IsCalStart)
-            .Select(f => f.Id)
-            .ToList();
-        if (calFieldIds.Count == 0) return;
-
-        // Индекс календаря уже построен → БД мигрирована, а новые данные (создание/импорт/
-        // правка) поддерживают StartDt и индекс инкрементально. Значит недобэкафилленных
-        // записей нет — пропускаем тяжелый скан db_field_values на каждом монтировании
-        // (он нужен ровно один раз, при первом открытии старой БД). Ускоряет подключение
-        // больших БД.
-        if (db.CalendarIndex.Any()) return;
-
-        progress?.Invoke(0, 0);   // тяжелая фаза началась (скан значений; объем еще не посчитан)
-
-        var pending = db.DbFieldValues
-            .Where(v => calFieldIds.Contains(v.FieldId) && v.Value != "" && v.Record.StartDt == null)
-            .Select(v => new { v.RecordId, v.Value })
-            .ToList();
-
-        var touched = false;
-        foreach (var x in pending)
-        {
-            if (!DateValue.TryParse(x.Value, out var dv)) continue;
-            var rec = db.DbRecords.Find(x.RecordId);
-            if (rec is null) continue;
-            var (startIso, endIso) = dv.ToRecordColumns();
-            rec.StartDt = startIso;
-            rec.EndDt   = endIso;
-            rec.AllDay  = dv.AllDay;
-            touched = true;
-        }
-        if (touched) db.SaveChanges();
-
-        // Индексная проекция календаря: строим один раз, если пуста (первый запуск после
-        // обновления). Дальше поддерживается инкрементально при записи/копировании.
-        if (!db.CalendarIndex.Any())
-        {
-            // Общее число значений полей-дат — знаменатель процентов на сплэше (по индексу
-            // (FieldId, Value), без скана таблицы).
-            var dateFieldIds = db.DbFields.Where(f => f.FieldType == "date").Select(f => f.Id).ToList();
-            var total = db.DbFieldValues.LongCount(v => dateFieldIds.Contains(v.FieldId) && v.Value != "");
-            FillCalendarIndex(q => q, new SyncProgress<int>(done => progress?.Invoke(done, total)));
-        }
-    }
-
-    // IProgress без маршалинга в SynchronizationContext (стандартный Progress<T> постит
-    // асинхронно): бэкафилл идет в фоне старта, колбэк должен дергаться синхронно и по порядку.
-    private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
-    {
-        public void Report(T value) => handler(value);
+        var legacy = db.DbFields.Where(f => f.Name == FieldDate && f.FieldType == "text" && f.IsSystem);
+        if (legacy.Any())
+            ExecuteAtomicWrite(() =>
+            {
+                foreach (var f in legacy.ToList())
+                {
+                    f.FieldType = "date";
+                    if (!db.DbFields.Any(o => o.CollectionId == f.CollectionId && o.Id != f.Id
+                            && o.FieldType == "date" && o.IsCalStart))
+                        f.IsCalStart = true;
+                }
+                db.SaveChanges();
+                MarkCalendarRepair(0);
+                return 0;
+            });
+        ResumeCalendarRepairs(progress);
     }
 }

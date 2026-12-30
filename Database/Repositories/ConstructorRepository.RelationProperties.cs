@@ -18,8 +18,20 @@ public partial class ConstructorRepository
         if (field is null || !CanReadRelationCollection(field.CollectionId)) return result;
         var cfg = RelationConfig.FromConfig(field.ConfigJson);
         if (cfg is null) return result;
+        // PostgreSQL может построить хеш всей db_records для 200 ссылок страницы.
+        // Равенство в JOIN не переносит на вторую сторону фильтр ANY по массиву.
+        // Номера источников уточняем по обоим индексам в одном снимке запроса.
+        var sources = db.DbRecords.AsNoTracking();
+        if (db.IsPostgres)
+        {
+            // Сначала достаем источники по PK, затем проверяем их коллекцию.
+            // Иначе без статистики сервер даже при двух ANY просматривает индекс
+            // всей коллекции. По уникальному Id больше Count строк быть не может.
+            sources = sources.Where(r => fromRecordIds.Contains(r.Id))
+                .OrderBy(r => r.Id).Take(fromRecordIds.Count);
+        }
         var edges = (from l in db.DbRecordLinks.AsNoTracking()
-                     join source in db.DbRecords.AsNoTracking() on l.FromRecordId equals source.Id
+                     join source in sources on l.FromRecordId equals source.Id
                      where l.FieldId == fieldId && source.CollectionId == field.CollectionId && fromRecordIds.Contains(l.FromRecordId)
                      orderby l.Position, l.Id
                      select new { l.FromRecordId, l.TargetDbId, l.ToRecordId }).ToList();
@@ -74,14 +86,30 @@ public partial class ConstructorRepository
                     .Select(r => new { r.Id, r.CollectionId, r.Position, r.Title }).ToList()
                     .Where(r => r.CollectionId == collectionId).OrderBy(r => r.Position).ThenBy(r => r.Id)
                     .Select(r => new RelationPropertyValue(r.Id, r.Title, r.Title, r.Title, "text", null)).ToList();
+        var field = int.TryParse(fieldKey, out var fid)
+            ? db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fid && f.CollectionId == collectionId)
+            : null;
+        if (field is not null && ids is { Count: <= ChangeScope.Limit } && PlainTextKey(field.FieldType))
+        {
+            // Подпись или страница автосвязей. Скалярная выборка идет по составному
+            // ключу (запись, свойство). Пустые ячейки не должны исключать строку.
+            return db.DbRecords.AsNoTracking().Where(r => ids.Contains(r.Id))
+                .Select(r => new
+                {
+                    r.Id, r.CollectionId, r.Position, r.Title,
+                    Value = db.DbFieldValues.Where(v => v.RecordId == r.Id && v.FieldId == fid)
+                        .Select(v => v.Value).FirstOrDefault() ?? "",
+                }).ToList()
+                .Where(r => r.CollectionId == collectionId).OrderBy(r => r.Position).ThenBy(r => r.Id)
+                .Select(r => new RelationPropertyValue(r.Id, r.Title ?? "", r.Value,
+                    RelationProperty.Format(r.Value, field.FieldType, field.ConfigJson), field.FieldType, field.ConfigJson))
+                .ToList();
+        }
         var records = ids is null
             ? ordered.ToList()
             : db.DbRecords.AsNoTracking().Where(r => ids.Contains(r.Id)).ToList()
                 .Where(r => r.CollectionId == collectionId).OrderBy(r => r.Position).ThenBy(r => r.Id).ToList();
         if (records.Count == 0) return [];
-        var field = int.TryParse(fieldKey, out var fid)
-            ? db.DbFields.AsNoTracking().FirstOrDefault(f => f.Id == fid && f.CollectionId == collectionId)
-            : null;
         if (field is null)
             return records.Select(r => new RelationPropertyValue(r.Id, r.Title ?? "", "", RelationProperty.MissingField, "", null)).ToList();
         var recordIds = records.Select(r => r.Id).ToList();
@@ -162,6 +190,19 @@ public partial class ConstructorRepository
     public Dictionary<int, string> GetRecordPropertyValues(IReadOnlyCollection<int> ids, string fieldKey)
     {
         if (ids.Count == 0) return [];
+        // При полном доступе название и номер коллекции можно прочитать за один
+        // запрос по первичным ключам. Порядок для словаря не нужен. При смене
+        // прав во время чтения заново проверяем каждую возвращаемую коллекцию.
+        // С ограниченными правами названия до разрешения не запрашиваем.
+        if (fieldKey == RelationConfig.TitleField && Permissions?.IsAdmin is not false)
+        {
+            var titles = db.DbRecords.AsNoTracking().Where(r => ids.Contains(r.Id))
+                .Select(r => new { r.Id, r.CollectionId, r.Title });
+            var resolved = new Dictionary<int, string>();
+            foreach (var r in titles)
+                resolved[r.Id] = CanReadRelationCollection(r.CollectionId) ? r.Title : RelationProperty.NoAccess;
+            return resolved;
+        }
         var records = db.DbRecords.AsNoTracking().Where(r => ids.Contains(r.Id))
             .Select(r => new { r.Id, r.CollectionId }).ToList();
         var result = new Dictionary<int, string>();

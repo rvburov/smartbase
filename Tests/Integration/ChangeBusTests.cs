@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using SmartBase.Core.Models;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
 
@@ -11,6 +13,37 @@ namespace SmartBase.Tests.Integration;
 /// </summary>
 public sealed class ChangeBusTests
 {
+    [SkippableTheory]
+    [InlineData("sqlite", false)]
+    [InlineData("sqlite", true)]
+    [InlineData("postgres", false)]
+    [InlineData("postgres", true)]
+    public void Bulk_add_publishes_only_committed_row_ids_even_when_the_next_batch_fails(string profile, bool fail)
+    {
+        using var db = new MultiUserTestDatabase(profile);
+        var col = SampleData.AddCollection(db.Repo, "Пакеты").Id!.Value;
+        var previous = db.Manager.Context.ChangeLog.Max(l => (long?)l.Id) ?? 0;
+        IEnumerable<BulkRecordRow> Rows()
+        {
+            for (int i = 0; i < 7; i++)
+            {
+                if (i == 5 && fail) throw new IOException("Чтение прервано");
+                yield return new BulkRecordRow($"Строка {i}", []);
+            }
+        }
+        var error = Record.Exception(() => db.Repo.BulkAddRecords(col, [], Rows(), 7, default, batchSize: 2));
+        if (fail) Assert.IsType<IOException>(error);
+        else Assert.Null(error);
+        using var check = db.OpenContext();
+        var recordIds = check.DbRecords.AsNoTracking().Where(r => r.CollectionId == col).Select(r => r.Id).Order().ToArray();
+        Assert.Equal(fail ? 4 : 7, recordIds.Length);
+        var row = check.ChangeLog.AsNoTracking().Single(r => r.Id > previous && r.TargetType == "record");
+        Assert.Equal((long)recordIds.Length, row.Count);
+        var encoded = ChangeScope.Decode(row.ScopeJson);
+        Assert.Equal(col, encoded?.Collection);
+        Assert.Equal(recordIds, encoded!.Rows!.Order());
+    }
+
     // Событие статическое, тесты идут параллельно — слушаем только свою базу (по пути).
     private sealed class Listener : IDisposable
     {

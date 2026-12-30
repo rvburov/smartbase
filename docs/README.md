@@ -47,6 +47,20 @@
   [overview](developer/architecture/performance/overview.md) (принципы, индексы, узкие места) ·
   [hot-paths](developer/architecture/performance/hot-paths.md) (таблица, фильтр, импорт, экспорт) ·
   [calendar](developer/architecture/performance/calendar.md) ·
+  [фоновая работа](developer/architecture/performance/service-load.md) ·
+  [сравнение с 3.0.3](developer/architecture/performance/service-measurements/overview.md) ·
+  [Подключение, простой и профиль функций](developer/architecture/performance/service-measurements/startup.md) ·
+  [Открытие и переключение разделов](developer/architecture/performance/service-measurements/views.md) ·
+  [Связи и восстановление пропущенных изменений](developer/architecture/performance/service-measurements/relations.md) ·
+  [Таблица, календарь и задачи на 10 млн строк](developer/architecture/performance/service-measurements/large.md) ·
+  [Запросы страниц PostgreSQL](developer/architecture/performance/service-measurements/pages.md) ·
+  [Очередь, сбои и проверка копий](developer/architecture/performance/service-measurements/recovery.md) ·
+  [Копирование и удаление в SQLite](developer/architecture/performance/service-measurements/sqlite.md) ·
+  [Копирование и удаление в PostgreSQL](developer/architecture/performance/service-measurements/pg.md) ·
+  [Память при длительной работе с коллекциями](developer/architecture/performance/service-measurements/memory.md) ·
+  [Одновременные правки и блокировки](developer/architecture/performance/service-measurements/writers.md) ·
+  [Свойства, импорт и режимы просмотра](developer/architecture/performance/service-measurements/properties.md) ·
+  [первый аудит 10 млн записей](developer/architecture/performance/wide-load-audit.md) ·
   [changelog](developer/architecture/performance/changelog.md) ·
   [library-calibration](developer/architecture/performance/library-calibration.md) (архив замеров удаленного раздела документов).
 

@@ -99,7 +99,8 @@ internal static class WideProfile
         var tSchema = sw.Elapsed;
         Console.WriteLine($"Схема (Database.Migrate): {tSchema.TotalSeconds:0.0} с");
 
-        using var con = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath }.ToString());
+        using var con = SqliteGate.NewConnection(new SqliteConnectionStringBuilder
+            { DataSource = dbPath, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString());
         con.Open();
         Exec(con, "PRAGMA journal_mode=OFF");
         Exec(con, "PRAGMA synchronous=OFF");
@@ -220,8 +221,9 @@ internal static class WideProfile
                 vals.Add(id, typed[9], user);
                 Calendar(cal, id, fDate, col, date);
 
-                // Связь — на более раннюю запись (детерминированный «случайный» выбор); первая — на себя.
-                links.Add(fRel, id, n <= 1 ? One : (object)(1 + (long)((ulong)(n * 2654435761L) % (ulong)(n - 1))), Zero, 1000L);
+                // Первая ведет на вторую (минимум две записи), остальные — на более
+                // ранние. Приложение считает ссылку на саму запись дефектом данных.
+                links.Add(fRel, id, n == 1 ? 2L : 1 + (long)((ulong)(n * 2654435761L) % (ulong)(n - 1)), Zero, 1000L);
 
                 if (v is not null) v.Fill(vals, links, cal, id, n, col, dense);
 
@@ -261,6 +263,9 @@ internal static class WideProfile
         Console.WriteLine($"Индексы: {tIndex.TotalMinutes:0.0} мин");
 
         Exec(con, "PRAGMA journal_mode=DELETE");
+        // Разрешение на нагрузочные записи ставится только в новом, полностью собранном стенде.
+        if (args.Contains("--disposable"))
+            Exec(con, "INSERT INTO db_meta (Key, Value) VALUES ('test.wide.disposable', 'v1')");
         con.Close();
 
         var bytes = new FileInfo(dbPath).Length;

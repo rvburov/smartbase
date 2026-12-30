@@ -31,9 +31,11 @@ public sealed class RelationCopyLifecycleTests
         var before = Edges(manager, relation);
         Assert.False(manager.Context.DbFieldValues.Any(v => v.FieldId == relation));
 
+        var total = 0;
         var copy = batches
-            ? repo.DuplicateFieldData(relation, batchSize: 1, chunkValues: 1)
+            ? repo.DuplicateFieldData(relation, batchSize: 1, chunkValues: 1, reportTotal: n => total = n)
             : repo.DuplicateField(relation);
+        if (batches) Assert.Equal(2, total);
 
         Assert.NotEqual(relation, copy.Id!.Value);
         Assert.Equal(config, RelationConfig.FromConfig(copy.ConfigJson));

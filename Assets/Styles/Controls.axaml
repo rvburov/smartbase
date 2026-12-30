@@ -790,9 +790,11 @@
          краев окна — на менеджере (его собственные поля по умолчанию нулевые). -->
     <Style Selector="WindowNotificationManager">
         <Setter Property="Margin" Value="0,8,8,0" />
+        <Setter Property="ClipToBounds" Value="True" />
     </Style>
     <Style Selector="NotificationCard">
         <Setter Property="Width"      Value="380" />
+        <Setter Property="ClipToBounds" Value="True" />
         <Setter Property="Background" Value="Transparent" />
         <!-- Тень и скругление в шаблоне Fluent заданы прямо на его Border'ах (локальные
              значения, стилем не перебить), поэтому шаблон свой. Имена частей сохранены:

@@ -246,7 +246,24 @@ internal static class Program
                 Check(checks, "1000 отчетов до обработки очереди дали одно обновление текста каждой строки",
                     details.Length == 10 && changes == 10
                     && Enumerable.Range(990, 10).All(i => Text(host).Contains($"Пакет {i}")));
-                Check(checks, "Значок фона также объединил пакет в одно обновление кольца", arcChanges == 1);
+                Check(checks, "Без изменения доли выполнения кольцо не перерисовывалось", arcChanges == 0);
+
+                void Progress(int percent)
+                {
+                    foreach (var job in jobs)
+                        BackgroundJobs.Report(job.Id, job.Title, $"Доля {percent}", percent, 100, icon: job.Icon);
+                    Pump(window, pulses);
+                }
+                Progress(0);
+                Check(checks, "Сброс доли всех работ дал одно обновление кольца", arcChanges == 1);
+                for (int percent = 1; percent <= 99; ++percent) Progress(percent);
+                Check(checks, "У небольшой дуги ограничено число изменений, процент в меню точный",
+                    arcChanges is > 20 and < 35 && BackgroundJobs.Progress() == .99 &&
+                    BackgroundJobs.All.All(j => j.Done == 99) && Text(host).Contains("Доля 99"));
+                var nearEnd = arcChanges;
+                Progress(100);
+                Check(checks, "Завершение работы не ждет следующего шага кольца",
+                    arcChanges == nearEnd + 1 && arc.StrokeDashArray is [> 0, 0]);
             }
             finally
             {

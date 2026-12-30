@@ -47,20 +47,22 @@ public sealed class CalendarDayPager
     // день, что лишило бы первый экран смысла. Каждый источник открывает свой контекст.
     internal static async Task<List<CalendarRecord>> ReadWindowAsync(
         IReadOnlyList<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs,
-        DateTime start, DateTime end, int limit, IReadOnlyList<int>? counts = null)
+        DateTime start, DateTime end, int limit, IReadOnlyList<int>? counts = null, SectionRead.Batch? recovery = null)
     {
-        var jobs = dbs.Select((d, i) =>
+        var batch = recovery ?? new SectionRead.Batch();
+        var jobs = dbs.Select(async (d, i) =>
         {
             var take = counts?[i] ?? limit;
-            if (take == 0 || d.active is { Count: 0 }) return Task.FromResult(new List<CalendarRecord>());
-            return SectionRead.Isolated(d.repo, reader =>
+            if (take == 0 || d.active is { Count: 0 }) return new List<CalendarRecord>();
+            return await batch.ReadAsync(d.repo, $"База {d.dbId}", "события",
+                () => SectionRead.Isolated(d.repo, reader =>
             {
                 var rows = reader.GetCalendarDayEventsPage(start, end, d.active, 1, null, 0, 0, take);
                 if (rows.Count < take)
                     rows.AddRange(reader.GetCalendarDayEventsPage(start, end, d.active, 0, null, 0, 0, take - rows.Count));
                 foreach (var row in rows) row.DbId = d.dbId;
                 return rows;
-            });
+            })) ?? [];
         });
         var parts = await Task.WhenAll(jobs).ConfigureAwait(false);
         return parts.SelectMany(rows => rows).OrderBy(r => r.StartDt.Date)

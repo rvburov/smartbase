@@ -26,6 +26,8 @@ public sealed class SharedCellEditTests
             var fid = SampleData.AddField(repo, cid, "Текст", "text").Id!.Value;
             var rid = SampleData.AddRecord(repo, cid, "до").Id!.Value;
             var row = new TableRowVm(repo, rid, 1, [], "до");
+            row.SetSharedSchema(cid, new Dictionary<int, string> { [fid] = "text" });
+            Task firstRead = Task.CompletedTask;
             using var connection = SqliteGate.NewConnection($"Data Source={path};Pooling=False");
             connection.Open();
             using var blocker = connection.BeginTransaction(deferred: false);
@@ -34,6 +36,9 @@ public sealed class SharedCellEditTests
                 row[fid.ToString()] = "первая";
                 var confirmation = SharedCellEdits.ConfirmPendingAsync(repo);
                 Assert.False(confirmation.IsCompleted);
+                firstRead = SharedCellEdits.BeforeRead(repo, cid);
+                Assert.False(firstRead.IsCompleted);
+                Assert.True(SharedCellEdits.BeforeRead(repo, cid + 1).IsCompletedSuccessfully);
                 row[fid.ToString()] = "последняя";
                 Assert.True(confirmation.IsCompletedSuccessfully);
                 Assert.False(await confirmation);
@@ -43,6 +48,8 @@ public sealed class SharedCellEditTests
             {
                 await submitted.WaitAsync(TimeSpan.FromSeconds(3));
                 Assert.True(SharedCellEdits.Busy(repo));
+                Assert.False(firstRead.IsCompleted);
+                Assert.False(SharedCellEdits.BeforeRead(repo, cid).IsCompleted);
                 Assert.True(SharedCellEdits.HasDrafts);
                 for (var i = 0; i < 125 && !SharedCellEdits.VisibleDrafts().Any(r => r.Path == path); i++)
                     await Task.Delay(20);
@@ -55,6 +62,8 @@ public sealed class SharedCellEditTests
             finally { blocker.Rollback(); }
             for (var i = 0; i < 500 && SharedCellEdits.Busy(repo); i++) await Task.Delay(20);
             Assert.False(SharedCellEdits.Busy(repo));
+            Assert.True(firstRead.IsCompletedSuccessfully);
+            Assert.True(SharedCellEdits.BeforeRead(repo, cid).IsCompletedSuccessfully);
             Assert.Equal("последняя", repo.GetFieldValues(rid)[fid]);
             Assert.Equal("после", repo.GetRecord(rid, refresh: true)!.Title);
         }

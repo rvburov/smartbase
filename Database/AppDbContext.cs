@@ -51,6 +51,10 @@ public class AppDbContext : DbContext
     // не должно ни прочитать чужие данные, ни записать в них отложенную правку.
     internal int ExpectedBaseId { get; set; }
 
+    // Фоновое чтение, копирование и отложенное удаление используют то же
+    // ограничение на номер файла, что и контекст окна, в том числе после обрыва.
+    internal AppDbContext Fork() => new(_dbPath) { ExpectedBaseId = ExpectedBaseId };
+
     public AppDbContext(string dbPath)
     {
         _dbPath    = dbPath;
@@ -108,16 +112,18 @@ public class AppDbContext : DbContext
     private bool _unpooledSharedFile;
     internal static event Action<string, int>? SharedFileVerified;
 
-    private void CheckExpectedFile(DbConnection conn)
+    internal void CheckExpectedFile(DbConnection conn, bool attached = false)
     {
+        if (ExpectedBaseId <= 0) return;
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT Value FROM db_meta WHERE Key = '{Repositories.ConstructorRepository.RelationBaseKey}'";
+        var table = attached ? "src.db_meta" : "db_meta";
+        cmd.CommandText = $"SELECT Value FROM {table} WHERE Key = '{Repositories.ConstructorRepository.RelationBaseKey}'";
         try
         {
             if (int.TryParse(cmd.ExecuteScalar() as string, System.Globalization.NumberStyles.None,
                              System.Globalization.CultureInfo.InvariantCulture, out var id) && id == ExpectedBaseId)
             {
-                if (_unpooledSharedFile) SharedFileVerified?.Invoke(_dbPath, id);
+                if (!attached && _unpooledSharedFile) SharedFileVerified?.Invoke(_dbPath, id);
                 return;
             }
         }
@@ -634,6 +640,18 @@ public class AppDbContext : DbContext
 
         _bulkProfile = bulk;
         var conn = Database.GetDbConnection();
+        // Крупные операции держат свое подключение до конца пакетов. Возврат его
+        // в обычный пул оставлял кеш страниц и отображение большого файла в памяти
+        // до следующего использования. Открытое подключение и его транзакцию не трогаем.
+        if (bulk && conn.State == System.Data.ConnectionState.Closed)
+        {
+            var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(conn.ConnectionString);
+            if (cs.Pooling)
+            {
+                cs.Pooling = false;
+                conn.ConnectionString = cs.ToString();
+            }
+        }
         if (conn.State == System.Data.ConnectionState.Open) ApplyConnectionPragmas(conn);
     }
 
@@ -826,6 +844,10 @@ public class AppDbContext : DbContext
         {
             e.ToTable("record_display");
             e.HasKey(x => new { x.CollectionId, x.RecordId });
+            // Оформление может быть у каждой строки, а скрытых записей обычно мало.
+            // Проверке при открытии достаточно найти одну из них по номеру коллекции.
+            e.HasIndex(x => x.CollectionId).HasDatabaseName("IX_record_display_hidden")
+             .HasFilter("visible = 0");
         });
 
         model.Entity<CellStyleEntity>(e =>
@@ -874,7 +896,8 @@ public class AppDbContext : DbContext
             e.ToTable("change_log");
             e.HasKey(x => x.Id);
             // Без FK: журнал переживает удаление коллекций/записей/пользователей.
-            // Чтение идет keyset-пагинацией по Id (rowid) DESC — индексы не нужны.
+            // Журнал читается по Id. Для очистки по сроку нужен отдельный поиск по времени.
+            e.HasIndex(x => x.Ts);
         });
 
         model.Entity<TaskEventEntity>(e =>
@@ -890,6 +913,7 @@ public class AppDbContext : DbContext
             // накопились чужие события, и «мои после курсора» надо взять индексом, а не
             // фильтром поверх всего хвоста.
             e.HasIndex(x => new { x.RecipientKey, x.Id });
+            e.HasIndex(x => x.Ts);
         });
 
         if (IsPostgres) ApplyLowercaseNames(model);

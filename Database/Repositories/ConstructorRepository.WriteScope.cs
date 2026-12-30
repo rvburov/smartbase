@@ -109,14 +109,27 @@ public partial class ConstructorRepository
     private void LockRecordsForWrite(IEnumerable<int> ids)
     {
         if (!db.IsPostgres) return;
-        foreach (var id in ids.Distinct().Order())
+        var ordered = ids.Distinct().Order().ToArray();
+        // Последовательность блокировок общая с одиночными правками. Большой набор
+        // запираем порциями по тому же индексу, без сетевого запроса на каждую запись.
+        foreach (var part in ordered.Chunk(4096))
         {
             using var command = db.Database.GetDbConnection().CreateCommand();
             command.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
             command.CommandTimeout = db.Database.GetCommandTimeout() ?? 30;
-            command.CommandText = "SELECT id FROM db_records WHERE id = @id FOR UPDATE";
-            AddParam(command, "@id").Value = id;
-            command.ExecuteScalar();
+            if (part.Length == 1)
+            {
+                command.CommandText = "SELECT id FROM db_records WHERE id = @id FOR UPDATE";
+                AddParam(command, "@id").Value = part[0];
+                command.ExecuteScalar();
+            }
+            else
+            {
+                command.CommandText = "SELECT id FROM db_records WHERE id = ANY(@ids) ORDER BY id FOR UPDATE";
+                AddParam(command, "@ids").Value = part;
+                using var rows = command.ExecuteReader();
+                while (rows.Read()) { }
+            }
         }
     }
 
@@ -263,8 +276,7 @@ public partial class ConstructorRepository
                     navigation.Metadata.TargetEntityType.ClrType, navigation.IsLoaded)).ToArray())).ToArray();
             var restoreChanges = context.CaptureTransactionChanges();
             var restoreDatePeriods = CaptureDatePeriodCreations(context);
-            var fileWork = PendingFiles.TryGetValue(context, out var files)
-                ? files.Fields.ToDictionary(f => f.Key, f => f.Value.ToDictionary(r => r.Key, r => r.Value)) : null;
+            var fileWork = PendingFiles.TryGetValue(context, out var files) ? files.Snapshot() : null;
             var relationWork = PendingRelationChanges.TryGetValue(context, out var relations)
                 ? relations.Changes.ToDictionary(r => r.Key, r => r.Value) : null;
             return () =>
@@ -310,9 +322,12 @@ public partial class ConstructorRepository
                     foreach (var property in state.Modified)
                         entry.Property(property.Key).IsModified = property.Value;
                 }
-                if (PendingFiles.TryGetValue(context, out var pendingFiles)) pendingFiles.Fields.Clear();
-                if (fileWork is not null)
-                    foreach (var field in fileWork) PendingFiles.GetValue(context, _ => new()).Fields[field.Key] = field.Value;
+                if (PendingFiles.TryGetValue(context, out var pendingFiles))
+                {
+                    pendingFiles.Clear();
+                    if (fileWork is not null)
+                        foreach (var page in fileWork) pendingFiles.Add(page);
+                }
                 if (PendingRelationChanges.TryGetValue(context, out var pendingRelations)) pendingRelations.Changes.Clear();
                 if (relationWork is not null)
                     foreach (var item in relationWork) PendingRelationChanges.GetValue(context, _ => new()).Changes[item.Key] = item.Value;

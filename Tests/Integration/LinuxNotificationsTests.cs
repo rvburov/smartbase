@@ -1,47 +1,81 @@
-using DesktopNotifications.FreeDesktop;
+using SmartBase.Notifications.Platforms;
+using Tmds.DBus;
 
 namespace SmartBase.Tests.Integration;
 
 /// <summary>
-/// Связка с D-Bus для нативных уведомлений Linux. Тест закрывает конкретную дыру: пакеты
-/// DesktopNotifications.FreeDesktop 1.3.1 и Tmds.DBus разъезжаются по версиям, и разъезд
-/// виден только в момент вызова — сборка проходит, а на машине пользователя менеджер падает
-/// с MissingMethodException или TypeLoadException.
-///
-/// Поймать это глазами нельзя: Program.CreateNotificationManager ловит любое исключение
-/// и пишет предупреждение в лог. Приложение стартует как ни в чем не бывало, значок-счетчик
-/// растет, а баннеров нет. Ровно так уже пряталась поломка Windows-тостов.
-///
-/// Требует шину сеанса D-Bus, поэтому в обычном прогоне уходит в Skipped. По-настоящему
-/// выполняется на Linux-раннере под `dbus-run-session` — см. шаг «Уведомления Linux»
-/// в рабочем процессе сборки на GitHub. Путь к нему здесь намеренно не назван: тот модуль
-/// удаляется отдельно, и ссылка на его файл осталась бы висеть.
+/// В CI тест идет под dbus-run-session. Имя тестовой службы уникально, баннеры
+/// в графическую оболочку не отправляются. Ожидаем ответ и сигнал с настоящей шины.
 /// </summary>
 public sealed class LinuxNotificationsTests
 {
-    private static bool HasSessionBus =>
-        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS"));
-
     [SkippableFact]
-    public void Notification_manager_binds_to_dbus()
+    public async Task Notification_manager_binds_to_dbus()
     {
-        Skip.IfNot(OperatingSystem.IsLinux(), "Бэкенд FreeDesktop есть только на Linux");
-        Skip.IfNot(HasSessionBus, "Нет шины сеанса D-Bus (запускать под dbus-run-session)");
+        Skip.IfNot(OperatingSystem.IsLinux(), "Баннеры D-Bus используются в Linux");
+        Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS")),
+            "Нет шины сеанса D-Bus (запускать под dbus-run-session)");
 
-        // Те же две строки, что в Program.CreateNotificationManager, — проверяем ровно тот путь,
-        // по которому приложение поднимает баннеры.
-        var context = FreeDesktopApplicationContext.FromCurrentProcess();
-        using var manager = new FreeDesktopNotificationManager(context);
+        using var connection = new Connection(Address.Session);
+        await connection.ConnectAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var address = $"org.smartbase.Tests.Banners{Guid.NewGuid():N}";
+        var service = new BannerService();
+        await connection.RegisterObjectAsync(service);
+        await connection.RegisterServiceAsync(address);
+        using var notifier = new LinuxNotifier(address);
+        var clicked = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        notifier.Activated += tag => clicked.TrySetResult(tag);
 
-        // Ошибки связки версий — это MissingMethodException, TypeLoadException и подобные:
-        // метод или тип, на который скомпилирован DesktopNotifications, в Tmds.DBus исчез.
-        // Любая другая ошибка (демон уведомлений не запущен, шина отказала) к разъезду версий
-        // отношения не имеет: на раннере графического сеанса нет, и это нормально.
-        var error = Record.Exception(() => manager.Initialize().GetAwaiter().GetResult());
+        await notifier.ShowAsync("Проверка", "Дело <А> & Б", "calendar-1");
+        Assert.Equal("Дело &lt;А&gt; &amp; Б", service.Body);
+        Assert.Equal(["default", "Открыть"], service.Actions);
+        service.Close(1);
+        await notifier.ShowAsync("Второй", "", "task-2");
+        service.Click(1);
+        service.Click(2);
 
-        Assert.False(
-            error is MissingMethodException or MissingFieldException or TypeLoadException
-                  or BadImageFormatException or FileNotFoundException,
-            $"Версии DesktopNotifications.FreeDesktop и Tmds.DBus разъехались: {error}");
+        Assert.Equal("task-2", await clicked.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    public sealed class BannerService : IDesktopBanners
+    {
+        private Action<(uint Id, string Action)>? _click;
+        private Action<(uint Id, uint Reason)>? _closed;
+        private uint _next;
+
+        public ObjectPath ObjectPath => "/org/freedesktop/Notifications";
+        public string? Body { get; private set; }
+        public string[] Actions { get; private set; } = [];
+
+        public Task<string[]> GetCapabilitiesAsync() =>
+            Task.FromResult<string[]>(["body", "body-markup", "actions"]);
+
+        public Task<uint> NotifyAsync(string appName, uint replacesId, string icon, string title, string body,
+            string[] actions, IDictionary<string, object> hints, int timeout)
+        {
+            Body = body;
+            Actions = actions;
+            return Task.FromResult(++_next);
+        }
+
+        public void Click(uint id) => _click?.Invoke((id, "default"));
+        public void Close(uint id) => _closed?.Invoke((id, 2));
+
+        public Task<IDisposable> WatchActionInvokedAsync(Action<(uint Id, string Action)> handler, Action<Exception> onError)
+        {
+            _click += handler;
+            return Task.FromResult<IDisposable>(new Watch(() => _click -= handler));
+        }
+
+        public Task<IDisposable> WatchNotificationClosedAsync(Action<(uint Id, uint Reason)> handler, Action<Exception> onError)
+        {
+            _closed += handler;
+            return Task.FromResult<IDisposable>(new Watch(() => _closed -= handler));
+        }
+
+        private sealed class Watch(Action remove) : IDisposable
+        {
+            public void Dispose() => remove();
+        }
     }
 }

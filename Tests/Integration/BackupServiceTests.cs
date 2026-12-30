@@ -162,6 +162,35 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task Idle_tick_checks_nine_databases_with_one_command_and_picks_up_new_schedules()
+    {
+        // EF запоминает наличие слушателя при первом запросе контекста.
+        using var enable = new DatePeriodScalingTests.Commands(null);
+        using var db = new TempDatabase();
+        using var dir = new TempDir();
+        var store = dir.File("app.db");
+        using var registry = DatabaseRegistry.Open(db.Path, store);
+        AppSettings.AttachStore(registry);
+        var main = registry.GetAll().Single().Id;
+        for (int i = 0; i < 8; i++) registry.Add($"База {i}", dir.File($"test{i}.db"));
+        using var service = new BackupService(registry);
+        await service.TickNowAsync(); // одноразовое восстановление после запуска
+        async Task Idle()
+        {
+            using var reads = new DatePeriodScalingTests.Commands(store);
+            await service.TickNowAsync();
+            Assert.Contains("app_settings", Assert.Single(reads.Snapshot), StringComparison.OrdinalIgnoreCase);
+        }
+        await Idle();
+        AppSettings.SaveBackupEnabled(main, true);
+        Assert.Null(AppSettings.LoadBackupLastRun(main));
+        await service.TickNowAsync();
+        Assert.NotNull(AppSettings.LoadBackupLastRun(main));
+        AppSettings.SaveBackupEnabled(main, false);
+        await Idle();
+    }
+
+    [Fact]
     public async Task Disabled_database_is_not_backed_up_by_tick()
     {
         using var db       = new TempDatabase();

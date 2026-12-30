@@ -51,7 +51,7 @@
                                 </Grid>
                                 <!-- Заглушка ленивой подгрузки: слева, вровень с заголовком события -->
                                 <TextBlock IsVisible="{Binding IsLoadingPlaceholder}"
-                                           Text="Загрузка…"
+                                           Text="{Binding LoadingText}"
                                            HorizontalAlignment="Left"
                                            Margin="24,0,0,0"
                                            VerticalAlignment="Center"

@@ -962,6 +962,13 @@ public partial class TaskCardVm : ObservableObject
     /// Пустое место под задачу: разметка та же, поэтому строка занимает столько же высоты,
     /// сколько займет настоящая карточка, и прокрутка не прыгает, когда страница приедет.
     /// </summary>
+    internal void ShowReadFailure()
+    {
+        if (!IsPlaceholder) return;
+        TitleValue = "Не удалось прочитать задачу";
+        OnPropertyChanged(nameof(TitleValue));
+    }
+
     public static TaskCardVm Loading() => new()
     {
         IsPlaceholder = true,

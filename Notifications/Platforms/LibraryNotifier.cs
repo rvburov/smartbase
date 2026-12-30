@@ -1,11 +1,13 @@
 using DesktopNotifications;
+using Serilog;
+using SmartBase.Logging;
 
 namespace SmartBase.Notifications.Platforms;
 
 /// <summary>
-/// Windows/Linux: баннер через библиотеку DesktopNotifications (ее <c>INotificationManager</c>
+/// Windows. Показываем баннер через библиотеку DesktopNotifications (ее <c>INotificationManager</c>
 /// создается в Program.BuildAvaloniaApp). Она посылает уведомление от имени приложения (иконка
-/// из ярлыка/AUMID на Windows, из .desktop на Linux) и отдает колбэк клика. Метку записи
+/// из ярлыка/AUMID) и отдает колбэк клика. Метку записи
 /// связываем с объектом <see cref="Notification"/> и достаем в событии активации.
 /// </summary>
 internal sealed class LibraryNotifier : INativeNotifier
@@ -13,7 +15,7 @@ internal sealed class LibraryNotifier : INativeNotifier
     private readonly INotificationManager _manager;
     // Метка (tag) по показанному уведомлению; ограничено, чтобы не расти в долгих сессиях.
     // Show идет с UI-потока, событие активации библиотека поднимает со своего — под локом.
-    private readonly Dictionary<Notification, string> _tags = new();
+    private readonly OrderedDictionary<Notification, string> _tags = new();
     private readonly Lock _lock = new();
     private const int Limit = 200;
 
@@ -25,19 +27,41 @@ internal sealed class LibraryNotifier : INativeNotifier
         _manager.NotificationActivated += OnActivated;
     }
 
-    public void Show(string title, string body, string tag)
+    public void Show(string title, string body, string tag) =>
+        _ = ShowAsync(title, body, tag);
+
+    internal async Task ShowAsync(string title, string body, string tag)
     {
+        Notification? notice = null;
         try
         {
-            var n = new Notification { Title = title, Body = body };
-            lock (_lock)
-            {
-                if (_tags.Count >= Limit) _tags.Clear();
-                _tags[n] = tag;
-            }
-            _ = _manager.ShowNotification(n);
+            notice = new Notification { Title = title, Body = body };
+            // Менеджер может сообщить о клике еще до завершения показа.
+            Remember(notice, tag);
+            await _manager.ShowNotification(notice).ConfigureAwait(false);
         }
-        catch { /* сбой библиотеки/ОС не ломает цикл */ }
+        catch (Exception ex)
+        {
+            Forget(notice);
+            if (Diag.Throttle("notify:show", TimeSpan.FromMinutes(10)))
+                Log.Warning("Служба ОС не показала баннер ({ErrorType:l})", ex.GetType().Name);
+        }
+    }
+
+    private void Remember(Notification notice, string tag)
+    {
+        lock (_lock)
+        {
+            // При заполнении оставляем доступными остальные недавние баннеры.
+            if (_tags.Count >= Limit) _tags.RemoveAt(0);
+            _tags.Add(notice, tag);
+        }
+    }
+
+    private void Forget(Notification? notice)
+    {
+        if (notice is null) return;
+        lock (_lock) _tags.Remove(notice);
     }
 
     // Любая активация (клик по телу = ActionId "default") открывает запись.

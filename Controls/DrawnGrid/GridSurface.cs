@@ -1435,9 +1435,10 @@ public sealed class GridSurface : Control, IEditorSurface
     private string RelationText(TableRowVm row, TableColumnDef def)
     {
         if (_relLinks is null || def.Relation is null || def.Tag is not int fid) return "";
-        if (!_relLinks.TryGet(fid, row.RecordId, out var links) || links.Count == 0) return "";
-        // Название цели — первой строкой (TitleText): закрытый вид — одна строка.
-        return string.Join(def.Relation.SeparatorString, links.Select(l => TitleText.FirstLine(l.Title)));
+        if (_relLinks.Targets(fid, row.RecordId) is not { Count: > 0 } links) return "";
+        // Отображаем и межбазовые цели. У нескольких баз номера записей могут совпасть.
+        if (links.Count == 1) return TitleText.FirstLine(links[0].Display);
+        return string.Join(def.Relation.SeparatorString, links.Select(l => TitleText.FirstLine(l.Display)));
     }
 
     private static bool IsTruthy(string value) => value is "1" or "true" or "True";

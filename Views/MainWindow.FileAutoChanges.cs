@@ -6,7 +6,7 @@ namespace SmartBase.Views;
 
 public partial class MainWindow
 {
-    private readonly Dictionary<(string Path, int Field), Dictionary<int, FileAutoWork>> _fileAutoPending = [];
+    private readonly FileAutoBatch _fileAutoPending = new();
     private readonly HashSet<DatabaseManager> _fileAutoMounted = [];
     private HashSet<string> _fileAutoPaths = [];
     private CancellationTokenSource _fileAutoCancellation = new();
@@ -54,29 +54,22 @@ public partial class MainWindow
     private void QueueFileAutoWork(FileAutoWork work)
     {
         if (_fileAutoClosed) return;
-        var key = (work.DbPath, work.FieldId);
-        if (!_fileAutoPending.TryGetValue(key, out var records)) _fileAutoPending[key] = records = [];
-        if (records.ContainsKey(0)) return;
-        if (work.RecordId is null || records.Count >= 128)
+        _fileAutoPending.Add(work);
+        if (_fileAutoTimer is null)
         {
-            records.Clear();
-            records[0] = work with { RecordId = null };
+            _fileAutoTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            _fileAutoTimer.Tick += FlushFileAutoWork;
         }
-        else records[work.RecordId.Value] = work;
-        _fileAutoTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
-        _fileAutoTimer.Tick -= FlushFileAutoWork;
-        _fileAutoTimer.Tick += FlushFileAutoWork;
-        _fileAutoTimer.Stop();
-        _fileAutoTimer.Start();
+        // От первой правки, чтобы непрерывный ввод не откладывал работу навсегда.
+        if (!_fileAutoRunning && !_fileAutoTimer.IsEnabled) _fileAutoTimer.Start();
     }
 
     private async void FlushFileAutoWork(object? sender, EventArgs args)
     {
         _fileAutoTimer?.Stop();
-        if (_fileAutoClosed || _fileAutoRunning || _fileAutoPending.Count == 0) return;
+        if (_fileAutoClosed || _fileAutoRunning || !_fileAutoPending.Any) return;
         _fileAutoRunning = true;
-        var pending = _fileAutoPending.Values.SelectMany(rows => rows.Values).ToArray();
-        _fileAutoPending.Clear();
+        var pending = _fileAutoPending.Take();
         var token = _fileAutoCancellation.Token;
         try
         {
@@ -87,7 +80,12 @@ public partial class MainWindow
                 if (manager is null) continue;
                 try
                 {
-                    var result = await Task.Run(() => ConstructorRepository.ExecuteFileAutoWork(work, token));
+                    var result = await Core.HeavyWorkQueue.Shared.RunServiceAsync("Подбор файлов",
+                        $"{manager.Name} / поле {work.FieldId}", () =>
+                        {
+                            using var measure = Core.BackgroundMetrics.Files.Measure();
+                            return ConstructorRepository.ExecuteFileAutoWork(work, token);
+                        }, token);
                     if (_fileAutoClosed) break;
                     // После await прежний manager мог быть отключен или заменен новым.
                     // Результат старого владельца не должен трогать закрытый UI-контекст.
@@ -99,8 +97,9 @@ public partial class MainWindow
                     }
                     if (result == ConstructorRepository.FileAutoResolveResult.Ok)
                     {
-                        manager.Constructor.ForgetAutoFileValues(work.FieldId);
-                        ApplyLocalChanges(manager.DbId, structural: false, ChangeBus.Now());
+                        // После записи уведомление с номерами строк уже отправлено
+                        // через ChangeBus. Если изменений нет, обновлять разделы незачем.
+                        manager.Constructor.ForgetAutoFileValues(work.FieldId, work.Selected);
                         _fileAutoFailure = null;
                     }
                     else
@@ -109,6 +108,10 @@ public partial class MainWindow
                         if (message.Length > 0 && message != _fileAutoFailure)
                         { _fileAutoFailure = message; Notify(message); }
                     }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    if (!_fileAutoClosed && _workspace.Mounted.Contains(manager)) QueueFileAutoWork(work);
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -120,7 +123,7 @@ public partial class MainWindow
         finally
         {
             _fileAutoRunning = false;
-            if (!_fileAutoClosed && _fileAutoPending.Count > 0) _fileAutoTimer?.Start();
+            if (!_fileAutoClosed && _fileAutoPending.Any) _fileAutoTimer?.Start();
         }
     }
 }

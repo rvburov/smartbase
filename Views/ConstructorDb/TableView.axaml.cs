@@ -700,6 +700,9 @@ public partial class TableView : UserControl
     /// <summary>Обновление строк пересчитает весь список (отбор, сортировка), см. <see cref="GridPanel.ReloadsAllRows"/>.</summary>
     internal bool ReloadsAllRows => RecordsGrid.ReloadsAllRows;
 
+    internal bool TryRefreshCells(IReadOnlySet<int> ids, int changedDb) =>
+        !ReloadsAllRows && RecordsGrid.Rows?.TryRefreshCells(ids, changedDb) == true;
+
     /// <summary>Пересобрать колонки, СОХРАНЯЯ строки: сдвиг, «Отображение», создание, удаление,
     /// дубль, смена типа, переименование «Названия». При изменении расчета периода страницы
     /// перечитываются: прежние значения уже не соответствуют настройкам. Состояние колонок читается один раз и отдается

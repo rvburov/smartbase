@@ -83,7 +83,12 @@ public partial class MainWindow
     private static async Task IdleStep(Action step)
     {
         for (var i = 0; i < 50 && Logging.Diag.Busy; i++) await Task.Delay(100);
-        await Dispatcher.UIThread.InvokeAsync(() => { if (!Logging.Diag.Busy) step(); },
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (Logging.Diag.Busy) return;
+            using var measure = Core.BackgroundMetrics.Warm.Measure();
+            step();
+        },
                                               DispatcherPriority.ApplicationIdle);
     }
 

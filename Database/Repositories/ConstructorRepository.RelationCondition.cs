@@ -298,7 +298,7 @@ public partial class ConstructorRepository
                 return RelationDbResolver.RepoFor(cfg.TargetDbId)?.EvaluateRelationCondition(cfg.TargetCollectionId, cfg, ids, ct)
                     ?? new(new HashSet<int>(), TargetUnavailable, "");
             if (RelationDbResolver.MountedRepoFor(cfg.TargetDbId) is not { } mounted) return new(new HashSet<int>(), TargetUnavailable, "");
-            using var context = new AppDbContext(mounted.DbPath);
+            using var context = mounted.AutoContext.Fork();
             var isolated = new ConstructorRepository(context) { Permissions = mounted.Permissions };
             return isolated.EvaluateRelationCondition(cfg.TargetCollectionId, cfg, ids, ct);
         }

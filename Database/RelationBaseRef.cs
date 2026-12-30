@@ -14,6 +14,8 @@ internal sealed record RelationBaseRef(int LinkId, string Path, PermissionServic
     public Opened Open()
     {
         var context = new AppDbContext(Path);
+        if (LinkId > 0 && !context.IsPostgres && NetworkPath.IsNetwork(Path))
+            context.ExpectedBaseId = LinkId;
         return new(context, new ConstructorRepository(context) { Permissions = Permissions });
     }
 

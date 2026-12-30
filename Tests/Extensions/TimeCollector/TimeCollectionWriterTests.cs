@@ -140,6 +140,18 @@ public sealed class TimeCollectionWriterTests
         var date  = db.Constructor.GetFields(shell.CollectionId).Single(f => f.Id == shell.DateFieldId);
 
         Assert.False(date.IsCalStart);
+        Fill(db, shell, [Row("Корпус", "АБВ.1", 12.5, Day1), Row("Вал", "АБВ.2", 3, Day2)]);
+        var ids = db.Constructor.GetRecords(shell.CollectionId).Select(row => row.Id).Order().ToArray();
+        Assert.Equal(2, ids.Length);
+        var selected = new HashSet<int> { shell.CollectionId };
+        Assert.Empty(db.Constructor.GetCalendarRecordsByRange(Day1, Day2.AddDays(1), selected));
+
+        // Значения уже в индексе. Пользователю доступно включение без повторного чтения всех строк.
+        Assert.False(db.Constructor.SetDateFieldVisible(shell.DateFieldId, true));
+        var shown = db.Constructor.GetCalendarRecordsByRange(Day1, Day2.AddDays(1), selected);
+        Assert.Equal(ids, shown.Select(entry => (int?)entry.Id).Order().ToArray());
+        db.Constructor.SetDateFieldVisible(shell.DateFieldId, false);
+        Assert.Empty(db.Constructor.GetCalendarRecordsByRange(Day1, Day2.AddDays(1), selected));
     }
 
     // ── Имя коллекции ─────────────────────────────────────────────────────────

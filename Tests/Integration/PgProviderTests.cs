@@ -218,6 +218,7 @@ public sealed class PgProviderTests
         }
 
         using var again = DatabaseManager.Open(101, "pg-test", cs, provider: "postgres"); // монтирование → свип
+        again.WaitMaintenance();
         Assert.Equal(0, PgScalar(cs, $"SELECT COUNT(*) FROM db_collections WHERE id = {orphanId}"));
         Assert.Equal(0, PgScalar(cs, "SELECT COUNT(*) FROM db_meta WHERE key = 'crossmove.pending.collection'"));
     }

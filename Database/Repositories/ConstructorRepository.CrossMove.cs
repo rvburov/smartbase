@@ -31,21 +31,34 @@ public partial class ConstructorRepository
     // Записей на страницу чтения источника и пакет приемника generic-копии.
     private const int GenericBatch = 10_000;
 
+    // У широких коллекций число значений в одной порции может быть в тысячу
+    // раз больше числа записей. В PostgreSQL значения идут потоком в COPY,
+    // но размер таблиц перехода для триггеров по-прежнему зависит от порции.
+    // Для SQLite держим меньшую порцию до захвата блокировки приемника.
+    internal static int MovePageSize(int requested, int fields, bool toPostgres)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requested);
+        var cells = toPostgres ? 1_000_000 : 200_000;
+        return Math.Min(requested, Math.Clamp(cells / Math.Max(1, fields), 1, GenericBatch));
+    }
+
     // Перенос коллекции между провайдерами: копия в приемник (this) под маркером → уникализация
     // имени и снятие маркера одной транзакцией → удаление из источника на отдельном подключении
     // (DeleteMovedSource: откат копии — только пока исходник не тронут).
     private int MoveCollectionGeneric(string sourceDbPath, int srcCollectionId, int? targetGroupId,
                                       IProgress<int>? progress, int? batchSize, int sourceDbId, int targetDbId,
-                                      Action<DeleteMark>? deferSourceDelete)
+                                      Action<DeleteMark>? deferSourceDelete, string? requestedName)
     {
-        using var targetCtx = new AppDbContext(DbPath);
+        using var targetCtx = db.Fork();
         targetCtx.ApplyBulkPerformancePragmas();
         var target = new ConstructorRepository(targetCtx);
 
-        using var srcCtx = new AppDbContext(sourceDbPath);
-        srcCtx.ApplyBulkPerformancePragmas();
-        using var sourceSnapshot = srcCtx.Database.BeginTransaction(
-            srcCtx.IsPostgres ? IsolationLevel.RepeatableRead : IsolationLevel.Serializable);
+        using var guard = new MoveSourceGuard(sourceDbPath, sourceDbId, srcCollectionId, group: false);
+        // В PostgreSQL снимок начинаем после захвата замков: правка, успевшая до
+        // захвата, попадет в копию. У SQLite резерв записи уже держит нужный снимок.
+        using var snapshot = guard.Context.IsPostgres ? new AppDbContext(sourceDbPath) : null;
+        using var sourceSnapshot = snapshot?.Database.BeginTransaction(IsolationLevel.RepeatableRead);
+        var srcCtx = snapshot ?? guard.Context;
         var source = new ConstructorRepository(srcCtx);
         using var relationCopy = target.BeginRelationCopy(sourceDbId, targetDbId, crossDatabase: true);
 
@@ -58,12 +71,15 @@ public partial class ConstructorRepository
         // PendingLostException, копию удаляет она, источник цел.
         try
         {
+            PrepareMoveFile(targetCtx);
             using var tx = targetCtx.Database.BeginTransaction();
+            RequireMoveCommit(targetCtx);
             target.CompleteRelationCopy(relationCopy, source);
-            target.UniquifyCollectionName(newColId, targetGroupId);
+            target.SetMovedCollectionName(newColId, targetGroupId, requestedName);
             FinishPending(targetCtx, pending!);
+            target.WatchPublishedCopy(deferSourceDelete is null);
             tx.Commit();
-            sourceSnapshot.Commit();
+            sourceSnapshot?.Commit();
         }
         catch (Exception ex) when (ex is not PendingLostException)
         {
@@ -72,7 +88,7 @@ public partial class ConstructorRepository
         }
 
         target.RefreshStatsPg(recCount);
-        DeleteMovedSource(target, sourceDbPath, srcCollectionId, group: false, newColId, progress, recCount, batchSize,
+        DeleteMovedSource(target, guard, srcCollectionId, group: false, newColId, progress, recCount, batchSize,
                           deferSourceDelete);
         LogMoved(target, "collection", target.CollectionNameOf(newColId) ?? "", recCount);
         return newColId;
@@ -83,18 +99,19 @@ public partial class ConstructorRepository
     // маркер на корневую группу покрывает всю ветку (уборка удалит ее целиком).
     private int MoveGroupGeneric(string sourceDbPath, int srcGroupId, int? targetParentId,
                                  IProgress<int>? progress, int? batchSize, int sourceDbId, int targetDbId,
-                                 Action<DeleteMark>? deferSourceDelete)
+                                 Action<DeleteMark>? deferSourceDelete, IReadOnlyCollection<int> checkedIds,
+                                 string? requestedName)
     {
-        using var targetCtx = new AppDbContext(DbPath);
+        using var targetCtx = db.Fork();
         targetCtx.ApplyBulkPerformancePragmas();
         var target = new ConstructorRepository(targetCtx);
 
-        using var srcCtx = new AppDbContext(sourceDbPath);
-        srcCtx.ApplyBulkPerformancePragmas();
-        // Вся ветка и ее ребра читаются из одного снимка. Межколлекционные цели могут приехать
-        // последними, поэтому связи переносим лишь после заполнения полной временной карты id.
-        using var sourceSnapshot = srcCtx.Database.BeginTransaction(
-            srcCtx.IsPostgres ? IsolationLevel.RepeatableRead : IsolationLevel.Serializable);
+        using var guard = new MoveSourceGuard(sourceDbPath, sourceDbId, srcGroupId, group: true, expected: checkedIds);
+        // В PostgreSQL снимок начинаем после захвата замков: правка, успевшая до
+        // захвата, попадет в копию. У SQLite резерв записи уже держит нужный снимок.
+        using var snapshot = guard.Context.IsPostgres ? new AppDbContext(sourceDbPath) : null;
+        using var sourceSnapshot = snapshot?.Database.BeginTransaction(IsolationLevel.RepeatableRead);
+        var srcCtx = snapshot ?? guard.Context;
         var source = new ConstructorRepository(srcCtx);
         using var relationCopy = target.BeginRelationCopy(sourceDbId, targetDbId, crossDatabase: true);
 
@@ -131,12 +148,15 @@ public partial class ConstructorRepository
             }
 
             // Ветка полная: имя корня и снятие маркера — одной транзакцией (см. MoveCollectionGeneric).
+            PrepareMoveFile(targetCtx);
             using var tx = targetCtx.Database.BeginTransaction();
+            RequireMoveCommit(targetCtx);
             target.CompleteRelationCopy(relationCopy, source);
-            target.UniquifyGroupName(newRootId, targetParentId);
+            target.SetMovedGroupName(newRootId, targetParentId, requestedName);
             FinishPending(targetCtx, pending);
+            target.WatchPublishedCopy(deferSourceDelete is null);
             tx.Commit();
-            sourceSnapshot.Commit();
+            sourceSnapshot?.Commit();
         }
         catch (Exception ex) when (ex is not PendingLostException)
         {
@@ -146,7 +166,7 @@ public partial class ConstructorRepository
         }
 
         target.RefreshStatsPg(total);
-        DeleteMovedSource(target, sourceDbPath, srcGroupId, group: true, newRootId, progress, total, batchSize,
+        DeleteMovedSource(target, guard, srcGroupId, group: true, newRootId, progress, total, batchSize,
                           deferSourceDelete);
         var movedName = targetCtx.DbGroups.Where(g => g.Id == newRootId)
                                           .Select(g => g.Name).FirstOrDefault() ?? "";
@@ -157,15 +177,16 @@ public partial class ConstructorRepository
     // ── Удаление исходника после полной копии (оба пути переноса) ───────────────
 
     /// <summary>Перенос не закончен: копия в приемнике полная, а исходник удален не до конца.</summary>
-    internal sealed class MoveIncompleteException(Exception inner)
-        : InvalidOperationException("Копия в базе назначения готова, но удалить исходник до конца не удалось: " +
-                                    "остаток удалится при следующем подключении исходной базы.", inner);
+    internal sealed class MoveIncompleteException(Exception inner, bool confirmed = true)
+        : InvalidOperationException(confirmed
+            ? "Копия готова. Очистка исходной базы продолжится при следующем подключении."
+            : "Копия готова. Удаление исходника не подтверждено. Проверьте обе базы перед повтором переноса.", inner);
 
     // Удалить перенесенное из источника. Копия в приемнике к этому моменту постоянная (ее маркер снят).
     // В источнике на время удаления — свой маркер «доудалить» (PendingKind.Moved*): выход из программы
     // посреди удаления оставил бы часть исходных записей рядом с полной копией, их доудалит уборка при
     // монтировании источника. Сбой удаления:
-    //  • в источнике все на месте — копия убирается (откат переноса). Сначала снимается маркер
+    //  • в источнике и в копии все на месте — возможна компенсация. Сначала снимается маркер
     //    источника, и только если снят: иначе уборка удалила бы исходник при уже удаленной копии;
     //  • исходника уже нет — перенос состоялся, сбой был после удаления;
     //  • удален частично (или источник не прочитать) — копия остается: удалить ее после того, как
@@ -175,22 +196,22 @@ public partial class ConstructorRepository
     //
     // defer — удаление исходника в фоне (ConstructorRepository.BackgroundDelete): здесь только
     // проверка запрета и маркер, который сразу скрывает исходник из списков, а отметку получает
-    // вызывающий и удаляет ее DeleteMarked. Сбой до маркера откатывает копию, как выше; сбой
+    // вызывающий и удаляет ее DeleteMarked. Сбой при передаче в очередь или во время
     // фонового удаления копию не трогает — исходник скрыт, остаток доудалит уборка.
-    private static void DeleteMovedSource(ConstructorRepository target, string sourceDbPath, int srcId,
+    private static void DeleteMovedSource(ConstructorRepository target, MoveSourceGuard guard, int srcId,
                                           bool group, int copyId, IProgress<int>? progress, long progressBase,
                                           int? batchSize, Action<DeleteMark>? defer = null)
     {
-        using var srcCtx = new AppDbContext(sourceDbPath);
-        srcCtx.ApplyBulkPerformancePragmas();
+        var sourceDbPath = guard.Path;
+        var srcCtx = guard.Context;
         var src    = new ConstructorRepository(srcCtx);
         var before = src.MovedSourceState(srcId, group);
         PendingCopy? mark = null;
         try
         {
-            if (defer is not null)
-                src.EnsureDeleteAllowedForCollections(group ? src.CollectionIdsInGroup(srcId) : [srcId], null);
-            mark = src.BeginPendingInOwnTransaction(group ? PendingKind.MovedGroup : PendingKind.MovedCollection, srcId);
+            src.EnsureDeleteAllowedForCollections(group ? src.CollectionIdsInGroup(srcId) : [srcId], null, move: true);
+            mark = BeginPending(srcCtx, group ? PendingKind.MovedGroup : PendingKind.MovedCollection, srcId);
+            guard.Commit();
             if (defer is not null)
             {
                 defer(new DeleteMark(sourceDbPath, group, srcId, mark));
@@ -204,6 +225,12 @@ public partial class ConstructorRepository
         {
             // Маркер больше не «идущий»: повторное монтирование источника в этом же процессе уберет остаток.
             if (mark is not null) ActivePending.TryRemove(mark.Key, out _);
+            // После неизвестного исхода COMMIT нельзя компенсировать удалением готовой
+            // копии: на сервере вполне мог сохраниться маркер на удаление источника.
+            // Когда программа передает удаление в фон, копия уже доступна другим
+            // пользователям. Ошибка диспетчера не должна откатить их новые правки.
+            if (defer is not null || guard.AttemptedCommit && !guard.Confirmed)
+                throw new MoveIncompleteException(ex, guard.Confirmed);
             (bool Exists, long Records, int Collections)? after;
             try { after = src.MovedSourceState(srcId, group); }
             catch { after = null; }
@@ -212,14 +239,10 @@ public partial class ConstructorRepository
             {
                 if (mark is null || RemovePendingStrict(srcCtx, mark))
                 {
-                    try
-                    {
-                        if (group) target.DeleteGroupData(copyId, log: false, enforceRestrict: false);
-                        else       target.DeleteCollectionData(copyId, log: false, enforceRestrict: false);
-                    }
-                    catch { /* копию убрать не удалось — данные целы в обеих базах */ }
+                    if (!target.UndoUnchangedCopy(copyId, group))
+                        throw new MoveIncompleteException(ex, confirmed: false);
+                    throw;
                 }
-                throw;
             }
             if (after is { Exists: false })
             {
@@ -229,6 +252,7 @@ public partial class ConstructorRepository
             }
             throw new MoveIncompleteException(ex);
         }
+        finally { target.ReleasePublishedCopy(); }
     }
 
     // Что осталось от переносимого в источнике: есть ли сама коллекция (корень ветки), сколько
@@ -250,9 +274,16 @@ public partial class ConstructorRepository
     {
         try
         {
+            // После удаления копии откат этого изменения при отключении
+            // питания оставил бы в источнике подтверждение будущего удаления.
+            if (ctx.Database.CurrentTransaction is not null) return false;
+            PrepareMoveFile(ctx);
+            using var tx = ctx.Database.BeginTransaction();
+            RequireMoveCommit(ctx);
             var old = p.Value;
-            ctx.DbMeta.Where(m => m.Key == p.Key && m.Value == old).ExecuteDelete();
-            return !ctx.DbMeta.Any(m => m.Key == p.Key);
+            if (ctx.DbMeta.Where(m => m.Key == p.Key && m.Value == old).ExecuteDelete() != 1) return false;
+            tx.Commit();
+            return true;
         }
         catch { return false; }
     }
@@ -306,6 +337,7 @@ public partial class ConstructorRepository
             tgtCtx.SaveChanges();
             newColId = copy.Id;
 
+            var copies = new List<DbFieldEntity>(srcFields.Count);
             foreach (var f in srcFields)
             {
                 var nf = new DbFieldEntity
@@ -318,12 +350,14 @@ public partial class ConstructorRepository
                     IsTaskStatus = f.IsTaskStatus, IsDescription = f.IsDescription,
                     IsDocFile = f.IsDocFile, IsDocType = f.IsDocType,
                 };
-                tgtCtx.DbFields.Add(nf);
-                tgtCtx.SaveChanges();
-                fieldMap[f.Id] = nf.Id;
+                copies.Add(nf);
             }
-
-            relationCopy.AddCollection(srcCollectionId, newColId, fieldMap);
+            // Один вызов SaveChanges на все столбцы. По номеру в списке берем
+            // именно тот объект, которому провайдер присвоил новый ключ.
+            tgtCtx.DbFields.AddRange(copies);
+            tgtCtx.SaveChanges();
+            for (var i = 0; i < copies.Count; i++) fieldMap.Add(srcFields[i].Id, copies[i].Id);
+            relationCopy.AddCollection(srcCollectionId, newColId, fieldMap, recCount);
             pending ??= BeginPending(tgtCtx, PendingKind.MoveCollection, newColId);
             tx.Commit();
         }
@@ -334,29 +368,35 @@ public partial class ConstructorRepository
             //    (CollectionId, Position) — портативен и на SQLite ≥3.15, и на PG), на пакет —
             //    одна транзакция приемника: записи prepared-вставкой с RETURNING Id, затем
             //    значения/проекция/строчные UI-таблицы multi-row INSERT'ами через карту id.
+            var take = MovePageSize(batchSize, fieldMap.Count, tgtCtx.IsPostgres);
+            // Источник и приемник на разных подключениях. Для PostgreSQL читаем
+            // строки непосредственно в COPY. Перед записью в SQLite сначала
+            // дочитываем порцию, чтобы не ждать сеть под блокировкой файла.
+            IEnumerable<T> Read<T>(IEnumerable<T> data) => tgtCtx.IsPostgres ? data : data.ToList();
             long processed = 0;
             int prevPos = int.MinValue, prevId = 0;
             while (processed < recCount)
             {
-                var page = ReadRecordsPage(srcConn, srcDbTx, srcCollectionId, prevPos, prevId, batchSize);
+                var page = ReadRecordsPage(srcConn, srcDbTx, srcCollectionId, prevPos, prevId, take);
                 if (page.Count == 0) break;
 
                 var oldIds = page.Select(r => r.OldId).ToList();
-                var values   = ReadValuesFor(srcConn, srcDbTx, oldIds);
-                var calRows  = ReadCalendarFor(srcConn, srcDbTx, oldIds);
+                var values   = Read(ReadValuesFor(srcConn, srcDbTx, oldIds));
+                var calRows  = Read(ReadCalendarFor(srcConn, srcDbTx, oldIds));
                 var heights  = ReadRowHeightsFor(srcConn, srcDbTx, srcCollectionId, oldIds);
                 var displays = ReadRecordDisplayFor(srcConn, srcDbTx, srcCollectionId, oldIds);
-                var cells    = ReadCellStylesFor(srcConn, srcDbTx, srcCollectionId, oldIds);
+                var cells    = Read(ReadCellStylesFor(srcConn, srcDbTx, srcCollectionId, oldIds));
 
+                using (Core.BackgroundMetrics.CopyBatch.Measure())
                 using (var tx = tgtCtx.Database.BeginTransaction())
                 {
                     var recMap = InsertRecordsBatch(tgtCtx, newColId, page);
                     relationCopy.AddRecords(recMap);
 
-                    InsertTriples(tgtCtx, "db_field_values", "RecordId, FieldId, Value",
-                        values.Select(v => ((long)recMap[v.RecordId], (object)fieldMap[v.FieldId], (object)v.Value)));
+                    var valueCount = InsertRows(tgtCtx, "db_field_values", "RecordId, FieldId, Value",
+                        values.Select(v => new object[] { recMap[v.RecordId], fieldMap[v.FieldId], v.Value }));
 
-                    InsertRows(tgtCtx,
+                    var eventCount = InsertRows(tgtCtx,
                         "calendar_index", "RecordId, FieldId, CollectionId, StartIso, EndIso, AllDay",
                         calRows.Select(ci => new object[]
                             { recMap[ci.RecordId], fieldMap[ci.FieldId], newColId, ci.StartIso, ci.EndIso, ci.AllDay }));
@@ -375,6 +415,7 @@ public partial class ConstructorRepository
                         cells.Select(c => new object?[]
                             { newColId, recMap[c.RecordId], RemapColumnKey(c.Key, fieldMap), c.Bg, c.Fg, c.HAlign, c.VAlign }));
 
+                    relationCopy.NoteMoveData(valueCount, eventCount);
                     BeatPending(tgtCtx, pending);
                     tx.Commit();
                 }
@@ -384,6 +425,8 @@ public partial class ConstructorRepository
                 prevId  = (int)page[^1].OldId;
                 progress?.Report((int)(progressBase + Math.Min(processed, recCount)));
             }
+            if (processed != recCount)
+                throw new CopyChangedException("Не все записи прочитаны при переносе. Исходная коллекция сохранена.");
             if (recCount == 0) progress?.Report((int)progressBase);
 
             // 3) UI-настройки уровня коллекции (строк мало — EF): режим просмотра,
@@ -435,11 +478,13 @@ public partial class ConstructorRepository
     /// (crossmove.pending.*, duplicate.pending.collection). Сбой уборки не валит монтирование:
     /// маркер остается, доудалим в следующий раз.
     /// </summary>
-    public void SweepUnfinishedCrossMove()
+    public bool SweepUnfinishedCrossMove()
     {
+        var clean = true;
         try { SweepPendingCopies(); }
         catch (Exception ex)
         {
+            clean = false;
             Serilog.Log.Warning(ex, "Уборка незавершенных копий в {Db:l} не удалась — повтор при следующем монтировании", db.DisplayPath);
         }
         try
@@ -473,8 +518,10 @@ public partial class ConstructorRepository
         {
             // Маркер остается — доудалим при следующем монтировании; след в журнале нужен,
             // иначе частичная копия живет в базе молча.
-            Serilog.Log.Warning(ex, "Свип незавершенного переноса в {Db:l} не удался — повтор при следующем монтировании", db.DisplayPath);
+            Serilog.Log.Warning(ex, "Очистка незавершенного переноса в {Db:l} не удалась, повтор при следующем подключении", db.DisplayPath);
+            return false;
         }
+        return clean;
     }
 
     // ── Клонирование структуры групп (EF, строк мало) ───────────────────────────
@@ -541,12 +588,12 @@ public partial class ConstructorRepository
         return list;
     }
 
-    private sealed record ValueRow(long RecordId, int FieldId, string Value);
-    private sealed record CalRow(long RecordId, int FieldId, string StartIso, string EndIso, int AllDay);
+    private readonly record struct ValueRow(long RecordId, int FieldId, string Value);
+    private readonly record struct CalRow(long RecordId, int FieldId, string StartIso, string EndIso, int AllDay);
     private sealed record HeightRow(long RecordId, int Height);
     private sealed record DisplayRow(long RecordId, int Visible, int Level, string? Bg, string? Fg, string? HAlign, string? VAlign,
                                      long? BgAt, long? FgAt, long? HAlignAt, long? VAlignAt);
-    private sealed record CellStyleRow(long RecordId, string Key, string? Bg, string? Fg, string? HAlign, string? VAlign);
+    private readonly record struct CellStyleRow(long RecordId, string Key, string? Bg, string? Fg, string? HAlign, string? VAlign);
 
     // Ключ колонки (column_meta / cell_style) в терминах приемника: числовой ключ — это id
     // поля, его переводим по карте; «__title__» и незнакомые ключи едут как есть.
@@ -555,7 +602,7 @@ public partial class ConstructorRepository
             ? nfid.ToString()
             : key;
 
-    private static List<ValueRow> ReadValuesFor(System.Data.Common.DbConnection conn,
+    private static IEnumerable<ValueRow> ReadValuesFor(System.Data.Common.DbConnection conn,
         System.Data.Common.DbTransaction tx, List<long> recordIds)
     {
         using var cmd = conn.CreateCommand();
@@ -563,12 +610,10 @@ public partial class ConstructorRepository
         cmd.CommandText = "SELECT RecordId, FieldId, Value FROM db_field_values " +
                           $"WHERE RecordId IN ({string.Join(",", recordIds)})";
         using var r = cmd.ExecuteReader();
-        var list = new List<ValueRow>();
-        while (r.Read()) list.Add(new ValueRow(Convert.ToInt64(r.GetValue(0)), r.GetInt32(1), r.GetString(2)));
-        return list;
+        while (r.Read()) yield return new ValueRow(Convert.ToInt64(r.GetValue(0)), r.GetInt32(1), r.GetString(2));
     }
 
-    private static List<CalRow> ReadCalendarFor(System.Data.Common.DbConnection conn,
+    private static IEnumerable<CalRow> ReadCalendarFor(System.Data.Common.DbConnection conn,
         System.Data.Common.DbTransaction tx, List<long> recordIds)
     {
         using var cmd = conn.CreateCommand();
@@ -576,10 +621,8 @@ public partial class ConstructorRepository
         cmd.CommandText = "SELECT RecordId, FieldId, StartIso, EndIso, AllDay FROM calendar_index " +
                           $"WHERE RecordId IN ({string.Join(",", recordIds)})";
         using var r = cmd.ExecuteReader();
-        var list = new List<CalRow>();
         while (r.Read())
-            list.Add(new CalRow(Convert.ToInt64(r.GetValue(0)), r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetInt32(4)));
-        return list;
+            yield return new CalRow(Convert.ToInt64(r.GetValue(0)), r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetInt32(4));
     }
 
     private static List<HeightRow> ReadRowHeightsFor(System.Data.Common.DbConnection conn,
@@ -613,7 +656,7 @@ public partial class ConstructorRepository
 
     // Оформление ячеек страницы записей. Key — строковый («__title__» либо id поля),
     // поэтому ремап на новые id полей делает вызывающий (как у column_meta).
-    private static List<CellStyleRow> ReadCellStylesFor(System.Data.Common.DbConnection conn,
+    private static IEnumerable<CellStyleRow> ReadCellStylesFor(System.Data.Common.DbConnection conn,
         System.Data.Common.DbTransaction tx, int collectionId, List<long> recordIds)
     {
         using var cmd = conn.CreateCommand();
@@ -621,11 +664,9 @@ public partial class ConstructorRepository
         cmd.CommandText = "SELECT RecordId, Key, Bg, Fg, HAlign, VAlign FROM cell_style " +
                           $"WHERE CollectionId = {collectionId} AND RecordId IN ({string.Join(",", recordIds)})";
         using var r = cmd.ExecuteReader();
-        var list = new List<CellStyleRow>();
         while (r.Read())
-            list.Add(new CellStyleRow(Convert.ToInt64(r.GetValue(0)), r.GetString(1),
-                                      TextOrNull(r, 2), TextOrNull(r, 3), TextOrNull(r, 4), TextOrNull(r, 5)));
-        return list;
+            yield return new CellStyleRow(Convert.ToInt64(r.GetValue(0)), r.GetString(1),
+                TextOrNull(r, 2), TextOrNull(r, 3), TextOrNull(r, 4), TextOrNull(r, 5));
     }
 
     private static string? TextOrNull(System.Data.Common.DbDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
@@ -652,8 +693,7 @@ public partial class ConstructorRepository
             using (var ids = conn.CreateCommand())
             {
                 ids.Transaction = dbTx;
-                ids.CommandText = "SELECT nextval(pg_get_serial_sequence('db_records', 'id')) " +
-                                  $"FROM generate_series(1, {page.Count})";
+                ids.CommandText = $"SELECT {NextRecordIdPg} FROM generate_series(1, {page.Count})";
                 using var r = ids.ExecuteReader();
                 var at = 0;
                 while (r.Read()) map[page[at++].OldId] = r.GetInt64(0);
@@ -699,24 +739,23 @@ public partial class ConstructorRepository
             pCb.Value      = rec.CreatedBy;
             pUb.Value      = rec.UpdatedBy;
             pClr.Value     = (object?)rec.Color ?? DBNull.Value;
-            map[rec.OldId] = Convert.ToInt64(ins.ExecuteScalar()!);
+            if (ins.ExecuteScalar() is not long id)
+                throw new CopyChangedException("Не удалось подтвердить вставку записи при переносе.");
+            map[rec.OldId] = id;
         }
         return map;
     }
-
-    private static void InsertTriples(AppDbContext tgt, string table, string columns,
-                                      IEnumerable<(long A, object B, object C)> rows)
-        => InsertRows(tgt, table, columns, rows.Select(r => new object[] { r.A, r.B, r.C }));
 
     // Строки в приемник: на SQLite — одной prepared-командой на строку, на PG — потоком COPY.
     // Прежде шли multi-row INSERT по 500 строк с параметрами @p0…@p1499: каждый кусок
     // разбирался заново, а привязка параметра по имени ищет его среди всех параметров команды —
     // цена куска росла как квадрат его размера, и на 300 тыс. записей значения и проекция
     // переносились больше двух минут в обе стороны.
-    private static void InsertRows(AppDbContext tgt, string table, string columns, IEnumerable<object?[]> rows)
+    private static long InsertRows(AppDbContext tgt, string table, string columns, IEnumerable<object?[]> rows)
     {
         var conn = tgt.Database.GetDbConnection();
-        if (conn is Npgsql.NpgsqlConnection pg) { CopyRows(pg, table, columns, rows); return; }
+        if (conn is Npgsql.NpgsqlConnection pg) return CopyRows(pg, table, columns, rows);
+        long sent = 0;
 
         var width = columns.Split(',').Length;
         using var cmd = conn.CreateCommand();
@@ -728,16 +767,21 @@ public partial class ConstructorRepository
         {
             for (var i = 0; i < width; i++) ps[i].Value = row[i] ?? DBNull.Value;
             if (!prepared) { cmd.Prepare(); prepared = true; }
-            cmd.ExecuteNonQuery();
+            if (cmd.ExecuteNonQuery() != 1)
+                throw new CopyChangedException("Не удалось подтвердить вставку данных.");
+            sent++;
         }
+        return sent;
     }
 
     // Поток COPY в текстовом формате: тип каждого столбца разбирает сервер, как у INSERT, —
     // значения пишутся строками, null — \N. Идет в открытой транзакции подключения.
-    private static void CopyRows(Npgsql.NpgsqlConnection pg, string table, string columns, IEnumerable<object?[]> rows)
+    // Число отправленных строк. Перед публикацией отдельно сверяем с приемником.
+    private static long CopyRows(Npgsql.NpgsqlConnection pg, string table, string columns, IEnumerable<object?[]> rows)
     {
         using var w = pg.BeginTextImport($"COPY {table} ({columns}) FROM STDIN");
         var line = new System.Text.StringBuilder();
+        long sent = 0;
         foreach (var row in rows)
         {
             line.Clear();
@@ -748,7 +792,9 @@ public partial class ConstructorRepository
             }
             line.Append('\n');
             w.Write(line);
+            sent++;
         }
+        return sent;
     }
 
     // Значение для текстового COPY: обратная косая, табуляция и переводы строк экранируются

@@ -147,9 +147,8 @@ internal sealed class Program
         return name.EndsWith("-Setup", StringComparison.OrdinalIgnoreCase) ? SetupMode.Install : SetupMode.App;
     }
 
-    // Менеджер библиотеки DesktopNotifications для Windows/Linux (баннеры с иконкой приложения
-    // и колбэком клика). macOS его не использует — там свой бэкенд (MacNotifier). Создается один
-    // раз на процесс; MainWindow берет его через фабрику PlatformNotifications.CreateNotifier.
+    // Менеджер баннеров Windows живет до завершения процесса. В остальных
+    // системах PlatformNotifications создает обработчик для главного окна.
     internal static DesktopNotifications.INotificationManager? NotificationManager { get; private set; }
 
     public static AppBuilder BuildAvaloniaApp()
@@ -161,9 +160,7 @@ internal sealed class Program
                          .LogToTrace();
     }
 
-    // Платформенный менеджер: Windows — WinRT-тосты (нужен ярлык/AUMID, создается контекстом),
-    // Linux — freedesktop D-Bus. macOS/прочее — null (используется MacNotifier / no-op).
-    //
+    // Системным баннерам Windows нужен ярлык с AUMID.
     // Сбой здесь стоит дорого: приложение стартует как ни в чем не бывало, значок-счетчик
     // растет, а баннеров нет — и понять это снаружи нечем. Поэтому и удача, и провал попадают
     // в logs.db (AppLog.Init уже отработал выше, в App-режиме). Ровно так пряталась поломка
@@ -172,21 +169,16 @@ internal sealed class Program
     {
         try
         {
-            DesktopNotifications.INotificationManager? m = null;
-            if (OperatingSystem.IsWindows())
-                m = new DesktopNotifications.Windows.WindowsNotificationManager(
-                        DesktopNotifications.Windows.WindowsApplicationContext.FromCurrentProcess());
-            else if (OperatingSystem.IsLinux())
-                m = new DesktopNotifications.FreeDesktop.FreeDesktopNotificationManager(
-                        DesktopNotifications.FreeDesktop.FreeDesktopApplicationContext.FromCurrentProcess());
-            m?.Initialize().GetAwaiter().GetResult();
-            if (m is not null)
-                Log.Information("Менеджер нативных уведомлений создан: {Backend:l}", m.GetType().Name);
+            if (!OperatingSystem.IsWindows()) return null;
+            DesktopNotifications.INotificationManager m = new DesktopNotifications.Windows.WindowsNotificationManager(
+                DesktopNotifications.Windows.WindowsApplicationContext.FromCurrentProcess());
+            m.Initialize().GetAwaiter().GetResult();
+            Log.Information("Менеджер нативных уведомлений создан: {Backend:l}", m.GetType().Name);
             return m;
         }
         catch (Exception ex)
         {
-            // Нет D-Bus / WinRT / ярлыка — уведомления Windows/Linux показываться не будут
+            // Нет WinRT / ярлыка — уведомления Windows показываться не будут
             // (фабрика вернет no-op). Приложение стартует как обычно, но след остается.
             Log.Warning(ex, "Не удалось создать менеджер нативных уведомлений — баннеры ОС показываться не будут");
             return null;

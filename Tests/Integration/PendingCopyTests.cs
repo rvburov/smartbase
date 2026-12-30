@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using SmartBase.Database;
 using SmartBase.Database.Repositories;
 using SmartBase.Utils;
@@ -14,6 +15,96 @@ namespace SmartBase.Tests.Integration;
 /// </summary>
 public sealed class PendingCopyTests
 {
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public void A_lost_commit_reply_never_discards_an_already_published_copy(string profile)
+    {
+        using var db = new MultiUserTestDatabase(profile);
+        var id = SampleData.AddCollection(db.Repo, "Готовая копия").Id!.Value;
+        using var ctx = db.OpenContext();
+        var p = BeginPending(ctx, PendingKind.MoveCollection, id);
+        FinishPending(ctx, p);
+        SampleData.AddRecord(db.Repo, id, "Уже изменена другим пользователем");
+        var deleted = false;
+        DiscardFailedCopy(ctx, p, () => deleted = true);
+        Assert.False(deleted);
+        Assert.Equal(1, db.Repo.CountRecords(id));
+    }
+
+    [Fact]
+    public void An_unknown_kind_of_abandoned_work_cannot_delete_a_real_collection()
+    {
+        var (_, key) = Mounted(m => Marker(m, "OTHER-PC", 4242, TimeSpan.FromDays(3),
+            kind: "next.version.group"), out var survived, out var markers);
+        Assert.True(survived);
+        Assert.Contains(key, markers);
+    }
+
+    [Fact]
+    public async Task Recovery_on_a_free_queue_cannot_do_the_delete_on_the_mounting_thread()
+    {
+        var path = TempDatabase.NewTempPath();
+        try
+        {
+            int id;
+            using (var owner = DatabaseManager.Open(1, "Стенд", path))
+                id = Marker(owner, "OTHER-PC", 4242, TimeSpan.FromDays(3)).CopyId;
+
+            // Рабочий поток занят, но место в очереди свободно. Даже в этом
+            // случае подключение не ждет очистки и не показывает остатки копии.
+            using var allow = new ManualResetEventSlim();
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var blocker = Core.BulkWorker.Run(() =>
+            {
+                entered.SetResult();
+                Assert.True(allow.Wait(TimeSpan.FromSeconds(20)));
+            });
+            DatabaseManager? next = null;
+            try
+            {
+                try
+                {
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    next = DatabaseManager.Open(1, "Стенд", path);
+                    Assert.Null(next.Constructor.GetCollection(id));
+                    Assert.Equal(5, next.Constructor.CountRecords(id));
+                }
+                finally
+                {
+                    allow.Set();
+                    await blocker;
+                }
+                next.WaitMaintenance();
+                Assert.Equal(0, next.Constructor.CountRecords(id));
+                Assert.Empty(Column(path, $"SELECT Key FROM db_meta WHERE Key LIKE '{PendingPrefix}%'"));
+            }
+            finally { next?.Dispose(); }
+        }
+        finally { TempDatabase.Cleanup(path); }
+    }
+
+    [Fact]
+    public async Task Recovery_waits_for_a_heavy_operation_without_exposing_the_partial_copy()
+    {
+        var path = TempDatabase.NewTempPath();
+        try
+        {
+            int id;
+            using (var owner = DatabaseManager.Open(1, "Стенд", path))
+                id = Marker(owner, "OTHER-PC", 4242, TimeSpan.FromDays(3)).CopyId;
+            using var current = await Core.HeavyWorkQueue.Shared.EnterAsync("Занято", "Стенд", publish: false);
+            using var next = DatabaseManager.Open(1, "Стенд", path);
+            Assert.Null(next.Constructor.GetCollection(id));
+            Assert.Equal(5, next.Constructor.CountRecords(id));
+            current!.Dispose();
+            next.WaitMaintenance();
+            Assert.Equal(0, next.Constructor.CountRecords(id));
+            Assert.Empty(Column(path, $"SELECT Key FROM db_meta WHERE Key LIKE '{PendingPrefix}%'"));
+        }
+        finally { TempDatabase.Cleanup(path); }
+    }
+
     /// <summary>Коллега открыл общую базу посреди чужого дубля: копия соседа (отметка свежая,
     /// другой компьютер) остается вместе с маркером. Прежде ее удаляли как брошенную.</summary>
     [Fact]
@@ -48,6 +139,46 @@ public sealed class PendingCopyTests
         Mounted(m => Marker(m, "OTHER-PC", pid: 4242, beatAgo: PendingStaleAfterSingleTx + TimeSpan.FromMinutes(1), single: true),
                 out survived, out _);
         Assert.False(survived);
+    }
+
+    [Fact]
+    public async Task Immediate_restart_rechecks_only_unchanged_local_orphans_after_grace()
+    {
+        using var db = new TempDatabase();
+        db.Manager.WaitMaintenance();
+        var age = PendingDeadOwnerGrace - TimeSpan.FromSeconds(2);
+        var lost = Marker(db.Manager, Environment.MachineName, DeadPid(), beatAgo: age);
+        var changed = Marker(db.Manager, Environment.MachineName, DeadPid(), beatAgo: age);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var sweep = db.Constructor.ResumePendingAsync("restart", cancel.Token);
+        Assert.False(sweep.IsCompleted);
+        Assert.Equal("1", Scalar(db.Path, $"SELECT COUNT(*) FROM db_collections WHERE Id={lost.CopyId}"));
+        Assert.Null(db.Constructor.GetCollection(lost.CopyId));
+        using (var available = await Core.HeavyWorkQueue.Shared.EnterAsync("Другая работа", "", ct: cancel.Token, publish: false))
+        {
+            Assert.NotNull(available);
+            // Обновление меняет содержимое, сохраняя прежнюю дату.
+            db.Context.Database.ExecuteSql($"UPDATE db_meta SET Value=Value || ' ' WHERE Key={changed.Key}");
+        }
+        var later = Marker(db.Manager, Environment.MachineName, DeadPid(), beatAgo: PendingDeadOwnerGrace + age);
+        await sweep.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("0", Scalar(db.Path, $"SELECT COUNT(*) FROM db_collections WHERE Id={lost.CopyId}"));
+        Assert.Equal("2", Scalar(db.Path,
+            $"SELECT COUNT(*) FROM db_collections WHERE Id IN ({changed.CopyId},{later.CopyId})"));
+    }
+
+    [Fact]
+    public async Task Unmount_stops_the_grace_delay_without_claiming_any_marker()
+    {
+        using var db = new TempDatabase();
+        db.Manager.WaitMaintenance();
+        var lost = Marker(db.Manager, Environment.MachineName, DeadPid(), beatAgo: TimeSpan.FromSeconds(5));
+        using var cancel = new CancellationTokenSource();
+        var sweep = db.Constructor.ResumePendingAsync("closed", cancel.Token);
+        Assert.False(sweep.IsCompleted);
+        cancel.Cancel();
+        await sweep.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal("1", Scalar(db.Path, $"SELECT COUNT(*) FROM db_collections WHERE Id={lost.CopyId}"));
     }
 
     /// <summary>Свой компьютер, процесса владельца нет: копия брошена, но не моложе запаса на
@@ -91,6 +222,7 @@ public sealed class PendingCopyTests
 
             using (var m = DatabaseManager.Open(1, "pending", path))
             {
+                m.WaitMaintenance();
                 // Идущая копия цела, но в списках ее нет, пока маркер не снят.
                 Assert.Equal("1", Scalar(path, $"SELECT COUNT(*) FROM db_collections WHERE Id = {copyId}"));
                 Assert.Equal("0", Scalar(path, $"SELECT COUNT(*) FROM db_collections WHERE Id = {deadCopyId}"));
@@ -168,8 +300,11 @@ public sealed class PendingCopyTests
         Assert.DoesNotContain(copy, Listed());
         Assert.DoesNotContain(repo.GetCollectionsByGroup(null), c => c.Id == copy);
         Assert.DoesNotContain(copy, Searched());
+        Assert.Null(repo.GetCollection(copy));
+        Assert.Null(repo.ReadOpenSnapshot(copy, deferCount: true).Collection);
         Assert.Contains(keep, Listed());
         DropPending(db.Context, copying);
+        Assert.Equal(copy, repo.ReadOpenSnapshot(copy).Collection?.Id);
         Assert.Contains(copy, Listed());
         Assert.Contains(copy, Searched());
 
@@ -177,6 +312,8 @@ public sealed class PendingCopyTests
         Assert.DoesNotContain(repo.GetAllGroups(), g => g.Id == group);
         Assert.DoesNotContain(inGroup, Listed());
         Assert.DoesNotContain(inGroup, Searched());
+        Assert.Null(repo.GetCollection(inGroup));
+        Assert.Null(repo.ReadOpenSnapshot(inGroup).Collection);
         Assert.DoesNotContain(repo.GetCollectionsByGroup(group), c => c.Id == inGroup);
         FinishPending(db.Context, branch);
         Assert.Contains(repo.GetAllGroups(), g => g.Id == group);
@@ -262,7 +399,10 @@ public sealed class PendingCopyTests
 
             // Уцелевшую копию под маркером в списках не видно (Vanishing) — смотрим саму таблицу.
             using (var m = DatabaseManager.Open(1, "pending", path))
+            {
+                m.WaitMaintenance();
                 survived = Scalar(path, $"SELECT COUNT(*) FROM db_collections WHERE Id = {made.CopyId}") == "1";
+            }
             markers = Column(path, $"SELECT Key FROM db_meta WHERE Key LIKE '{PendingPrefix}%'");
             return made;
         }

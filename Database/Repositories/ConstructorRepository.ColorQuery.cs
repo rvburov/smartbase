@@ -99,7 +99,7 @@ public partial class ConstructorRepository
         var crossPaths = CrossDbPathsForKeys(collectionId, others.Keys);
         return Task.Run(() =>
         {
-            using var ctx = new AppDbContext(db.DbPath);
+            using var ctx = db.Fork();
             ctx.ApplyPerformancePragmas();
             var repo     = new ConstructorRepository(ctx) { Permissions = Permissions };
             var resolver = ForeignResolver(crossPaths);

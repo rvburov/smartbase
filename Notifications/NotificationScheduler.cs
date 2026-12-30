@@ -8,8 +8,8 @@ namespace SmartBase.Notifications;
 /// покрываться быстрыми модульными тестами (см. Tests/Unit/NotificationSchedulerTests).
 ///
 /// Правило отбора: событие «наступило», если его <see cref="CalendarRecord.StartDt"/>
-/// попадает в окно <c>(watermark, now]</c>. Источник событий (GetCalendarRecordsByRange)
-/// сознательно ОТДАЕТ ЛИШНЕЕ (буфер многодневных ±62 дня), поэтому окончательную точную
+/// попадает в окно <c>(watermark, now]</c>. Источник событий
+/// читает с запасом вперед, поэтому окончательную точную
 /// отсечку по StartDt делаем здесь. Метка всегда двигается в <paramref name="now"/> —
 /// даже если ничего не наступило, — чтобы одно и то же событие не показать дважды.
 /// </summary>
@@ -51,15 +51,14 @@ public static class NotificationScheduler
 
         // Много наступивших разом (обычно догон после закрытия) — не заваливаем ОС
         // десятками плашек, а показываем одну сводку (без привязки к записи).
-        if (due.Count > maxBanners)
-        {
-            var summary = new Banner("Пропущенные события", $"Наступило событий: {due.Count}", "", null);
-            return new Decision([summary], due.Count, newWatermark);
-        }
+        if (due.Count > maxBanners) return Summary(due.Count, newWatermark);
 
         var banners = due.Select(r => new Banner(r.DisplayTitle, DetailLine(r), TagOf(r), r)).ToList();
         return new Decision(banners, due.Count, newWatermark);
     }
+
+    internal static Decision Summary(int count, DateTime watermark) =>
+        new([new Banner("Пропущенные события", $"Наступило событий: {count}", "", null)], count, watermark);
 
     /// <summary>Вторая строка плашки: время (или «Весь день») и, если есть, коллекция.</summary>
     private static string DetailLine(CalendarRecord r)

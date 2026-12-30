@@ -14,6 +14,36 @@ namespace SmartBase.Tests.Integration;
 /// </summary>
 public sealed class PgSearchTests
 {
+    [SkippableFact]
+    public async Task Cancelling_blocked_data_search_completes_as_cancelled_not_a_fault()
+    {
+        Skip.IfNot(PgTestServer.IsAvailable, "Стенд PostgreSQL sb-pg (порт 5455) не поднят");
+        var cs = PgTestServer.ConnectionString(PgTestServer.Database1);
+        ResetSchema(cs);
+        using var db = DatabaseManager.Open(101, "pg-search", cs, provider: "postgres");
+        var col = SampleData.AddCollection(db.Constructor, "Заказы").Id!.Value;
+        SampleData.AddRecord(db.Constructor, col, "Заказ");
+        var bases = new[] { new DataSearchBase(101, "Поиск", db.Constructor) };
+        var catalog = DataSearchService.ReadCatalog(bases, CancellationToken.None);
+        var query = SmartBase.Core.Search.SearchQuery.Parse("заказ");
+        using var blocker = new NpgsqlConnection(cs);
+        blocker.Open();
+        using var tx = blocker.BeginTransaction();
+        using (var command = new NpgsqlCommand("LOCK TABLE db_records IN ACCESS EXCLUSIVE MODE", blocker, tx))
+            command.ExecuteNonQuery();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = cancellation.Token;
+        var search = Task.Run(() => DataSearchService.SearchRecords(bases, catalog, query, _ => { }, ct), ct);
+        using var waiting = new NpgsqlCommand("""
+            SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation='db_records'::regclass AND NOT granted)
+            """, blocker, tx);
+        while (waiting.ExecuteScalar() is false) await Task.Delay(15, ct);
+        cancellation.Cancel();
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => search);
+        Assert.Equal(ct, error.CancellationToken);
+        Assert.True(search.IsCanceled);
+    }
+
     private static void ResetSchema(string connString)
     {
         using var conn = new NpgsqlConnection(connString);

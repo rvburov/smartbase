@@ -41,16 +41,40 @@ public partial class ConstructorRepository
         return result;
     }
 
+    private sealed class FileScanProgress(Core.HeavyWorkQueue.Lease slot, IProgress<double>? sink, Action cancel)
+        : IProgress<double>
+    {
+        public void Report(double value)
+        {
+            // Оценки этапов служат старому окну. Точный объем каталога заранее неизвестен.
+            slot.Report(double.IsNaN(value) ? "Чтение каталога" : value < .85 ? "Поиск файлов" : "Запись привязок",
+                stop: value < 1 || double.IsNaN(value) ? cancel : null);
+            sink?.Report(value);
+        }
+    }
+
     /// <summary>Скан, индексирование и запросы выполняются на своем контексте в фоне.
     /// NaN в progress означает фазу с неизвестным числом файлов (бегущая полоса).</summary>
     public async Task<FileAutoResolveResult> ResolveAutoFileFieldAsync(int fieldId,
-        IProgress<double>? progress = null, CancellationToken ct = default)
+        IProgress<double>? progress = null, CancellationToken ct = default, string? target = null)
     {
         if (ct.IsCancellationRequested) return FileAutoResolveResult.Cancelled;
         var path = DbPath;
         var permissions = AutoFilePermissions;
         var mounted = UsesSharedCellQueue ? MountedBaseId : (int?)null;
         if (mounted == 0) return FileAutoResolveResult.Unavailable;
+        target ??= (db.IsPostgres ? "PostgreSQL" : Path.GetFileNameWithoutExtension(path)) + $" / поле {fieldId}";
+        using var slot = await Core.HeavyWorkQueue.Shared.EnterAsync("Привязка файлов", target, ct: ct);
+        if (slot is null) return FileAutoResolveResult.Cancelled;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        void Stop()
+        {
+            try { cancel.Cancel(); }
+            catch (ObjectDisposedException) { /* завершилось до нажатия */ }
+        }
+        using var measure = Core.BackgroundMetrics.Files.Measure();
+        var reporter = new FileScanProgress(slot, progress, Stop);
+        slot.Report("Чтение настроек", stop: Stop);
         var result = await Task.Run(() =>
         {
             // Первое чтение настройки тоже обращается к сетевой папке. Оно, проверка
@@ -58,27 +82,33 @@ public partial class ConstructorRepository
             using var context = NewIntegrityContext(path, writable: true);
             context.ExpectedBaseId = mounted ?? 0;
             return new ConstructorRepository(context) { Permissions = permissions }
-                .ResolveAutoFileFieldCore(fieldId, progress, ct, refresh: true);
+                .ResolveAutoFileFieldCore(fieldId, reporter, cancel.Token, refresh: true);
         });
+        if (result == FileAutoResolveResult.Cancelled) slot.Complete("Отменено");
         if (result == FileAutoResolveResult.Ok)
         {
+            slot.Complete();
             try { DetachResolvedFileValues(fieldId); }
             catch (ObjectDisposedException) { /* окно/базу закрыли после успешного коммита */ }
         }
         return result;
     }
 
-    private void DetachResolvedFileValues(int fieldId)
+    private void DetachResolvedFileValues(int fieldId, int[]? records = null)
     {
+        var scope = records?.ToHashSet();
         foreach (var entry in db.ChangeTracker.Entries<Entities.DbFieldValueEntity>()
-                     .Where(e => e.Entity.FieldId == fieldId).ToList()) entry.State = EntityState.Detached;
+                     .Where(e => e.Entity.FieldId == fieldId && e.State == EntityState.Unchanged &&
+                         (scope is null || scope.Contains(e.Entity.RecordId))).ToList())
+            entry.State = EntityState.Detached;
     }
 
     /// <summary>После фоновой записи UI забывает только устаревшие отслеживаемые file-значения.</summary>
     public void ForgetAutoFileValues(int fieldId) => DetachResolvedFileValues(fieldId);
+    internal void ForgetAutoFileValues(int fieldId, int[]? records) => DetachResolvedFileValues(fieldId, records);
 
     private FileAutoResolveResult ResolveAutoFileFieldCore(int fieldId, IProgress<double>? progress,
-        CancellationToken ct, bool refresh, int? recordId = null, string? expectedConfig = null)
+        CancellationToken ct, bool refresh, int[]? records = null, string? expectedConfig = null)
     {
         try
         {
@@ -93,7 +123,7 @@ public partial class ConstructorRepository
             if (!ValidFileSource(rule, field.CollectionId)) return FileAutoResolveResult.NoRule;
 
             using var stage = new AutoFileStage(ct);
-            var fingerprint = ReadFileSourceSnapshot(fieldId, field.CollectionId, rule, recordId,
+            var fingerprint = ReadFileSourceSnapshot(fieldId, field.CollectionId, rule, records,
                 (id, source, previous) => stage.Add(id, source, previous), ct);
             stage.FinishSources();
             progress?.Report(double.NaN);
@@ -126,23 +156,23 @@ public partial class ConstructorRepository
                 || current.ConfigJson != field.ConfigJson) return FileAutoResolveResult.Conflict;
             DemandFreshFileAccess(field.CollectionId);
             if (!ValidFileSource(rule, field.CollectionId)
-                || fingerprint != ReadFileSourceSnapshot(fieldId, field.CollectionId, rule, recordId, null, ct))
+                || fingerprint != ReadFileSourceSnapshot(fieldId, field.CollectionId, rule, records, null, ct))
                 return FileAutoResolveResult.Conflict;
 
-            var changed = ApplyFileStage(fieldId, stage, ct, progress);
+            var affected = new List<int>();
+            var changed = ApplyFileStage(fieldId, stage, ct, progress, affected);
             ct.ThrowIfCancellationRequested();
-            if (changed > 0)
-            {
-                WriteFileAutoAudit(field.CollectionId, changed);
-            }
+            var scope = changed <= ChangeScope.Limit
+                ? ChangeScope.Batch(field.CollectionId, affected, fieldId) : ChangeScope.For(field.CollectionId, fieldId);
+            if (changed > 0) WriteFileAutoAudit(scope, changed);
             transaction.Commit();
             transaction.Dispose();
             try
             {
                 if (changed > 0)
                 {
-                    ChangeBus.Publish(DbPath, [new("update", "records", CollectionNameOf(field.CollectionId))]);
-                    NotifyRelationDataChanged(field.CollectionId, fieldId, recordId);
+                    ChangeBus.Publish(DbPath, [new("update", "records", CollectionNameOf(field.CollectionId)) { Scope = scope }]);
+                    NotifyRelationDataChanged(field.CollectionId, fieldId, affected: scope.Rows);
                 }
                 progress?.Report(1);
             }
@@ -162,16 +192,17 @@ public partial class ConstructorRepository
 
     // Сырой аудит в той же транзакции: SaveChanges общего контекста мог бы заодно
     // сохранить не относящиеся к перескану незавершенные изменения вызывающего кода.
-    private void WriteFileAutoAudit(int collectionId, long changed)
+    private void WriteFileAutoAudit(ChangeScope scope, long changed)
     {
         using var command = db.Database.GetDbConnection().CreateCommand();
         command.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
-        command.CommandText = "INSERT INTO change_log (Ts, UserKey, UserName, Action, TargetType, TargetName, CollectionName, Count, Detail) "
-            + "VALUES (@ts,@user,@name,'update','records','Автоподстановка файлов',@collection,@count,NULL)";
+        command.CommandText = "INSERT INTO change_log (Ts, UserKey, UserName, Action, TargetType, TargetName, CollectionName, Count, Detail, ScopeJson) "
+            + "VALUES (@ts,@user,@name,'update','records','Автоподстановка файлов',@collection,@count,NULL,@scope)";
+        AddParam(command, "@scope", DbType.String).Value = scope.Encode();
         AddParam(command, "@ts", DbType.String).Value = DateTime.UtcNow.ToString("o");
         AddParam(command, "@user", DbType.String).Value = Utils.CurrentUser.Key;
         AddParam(command, "@name", DbType.String).Value = Utils.CurrentUser.DisplayName;
-        AddParam(command, "@collection", DbType.String).Value = CollectionNameOf(collectionId);
+        AddParam(command, "@collection", DbType.String).Value = CollectionNameOf(scope.Collection);
         AddParam(command, "@count", DbType.Int64).Value = changed;
         command.ExecuteNonQuery();
     }
@@ -194,7 +225,7 @@ public partial class ConstructorRepository
     private bool CanWriteAutoFiles(int collectionId) => AutoFilePermissions is not { } permissions
         || permissions.Can(PermAction.EditRecord, collectionId) && permissions.Can(PermAction.ViewCollection, collectionId);
 
-    private string ReadFileSourceSnapshot(int fieldId, int collectionId, FileAutoRule rule, int? recordId,
+    private string ReadFileSourceSnapshot(int fieldId, int collectionId, FileAutoRule rule, int[]? records,
         Action<int, string, string>? accept, CancellationToken ct)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -207,10 +238,22 @@ public partial class ConstructorRepository
             command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
             var source = rule.SourceIsTitle ? "r.Title" : "s.Value";
             var join = rule.SourceIsTitle ? "" : $" LEFT JOIN db_field_values s ON s.RecordId = r.Id AND s.FieldId = {rule.SourceFieldId}";
+            var selected = "";
+            if (records is not null)
+            {
+                if (records.Length is 0 or > ChangeScope.Limit)
+                    throw new ArgumentException("Некорректная порция автопривязки", nameof(records));
+                var keys = new string[records.Length];
+                for (int i = 0; i < records.Length; ++i)
+                {
+                    keys[i] = $"@row{i}";
+                    AddParam(command, keys[i], DbType.Int32).Value = records[i];
+                }
+                selected = $" AND r.Id IN ({string.Join(",", keys)})";
+            }
             command.CommandText = $"SELECT r.Id, COALESCE({source}, ''), COALESCE(v.Value, '') FROM db_records r{join} "
                 + $"LEFT JOIN db_field_values v ON v.RecordId = r.Id AND v.FieldId = {fieldId} "
-                + $"WHERE r.CollectionId = {collectionId}"
-                + (recordId is int selectedRecord ? $" AND r.Id = {selectedRecord}" : "") + " ORDER BY r.Id";
+                + $"WHERE r.CollectionId = {collectionId}{selected} ORDER BY r.Id";
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
@@ -237,7 +280,8 @@ public partial class ConstructorRepository
         hash.AppendData(bytes);
     }
 
-    private long ApplyFileStage(int fieldId, AutoFileStage stage, CancellationToken ct, IProgress<double>? progress)
+    private long ApplyFileStage(int fieldId, AutoFileStage stage, CancellationToken ct, IProgress<double>? progress,
+        List<int> affected)
     {
         var connection = db.Database.GetDbConnection();
         using var delete = connection.CreateCommand();
@@ -255,6 +299,7 @@ public partial class ConstructorRepository
             deleteId.Value = insertId.Value = record;
             delete.ExecuteNonQuery();
             if (next.Length > 0) { value.Value = next; insert.ExecuteNonQuery(); }
+            if (count < ChangeScope.Limit) affected.Add(record);
             if (++count % 1000 == 0) progress?.Report(.85 + .14 * count / Math.Max(1, stage.Count));
         }
         return count;
@@ -272,7 +317,11 @@ public partial class ConstructorRepository
         var collectionId = CollectionOfRecord(recordId);
         if (collectionId is not int collection || !CanWriteAutoFiles(collection)
             || !ValidFileSource(rule, collection)) return null;
-        if (QueueAutoFileWork(fieldId, recordId)) return null;
+        if (CanQueueFileWork())
+        {
+            QueueAutoFileWork(new(DbPath, fieldId, recordId, AutoFilePermissions));
+            return null;
+        }
         try
         {
             DemandFreshFileAccess(collection);

@@ -70,7 +70,7 @@ public partial class ConstructorRepository
 
     // Свойства «Связь» базы: из памяти или чтением на своем подключении. cached = false — всегда
     // чтение и ничего не запоминается (API без окна, тесты).
-    private static DbField[] RelationFields(string path, bool cached)
+    private static DbField[] RelationFields(string path, bool cached, int expectedBaseId)
     {
         long epoch, generation;
         lock (RelationCatalogs)
@@ -83,7 +83,7 @@ public partial class ConstructorRepository
         }
 
         DbField[] fields;
-        using (var catalog = new AppDbContext(path))
+        using (var catalog = new AppDbContext(path) { ExpectedBaseId = expectedBaseId })
             fields = catalog.DbFields.AsNoTracking().TagWith(RelationCatalogTag).Where(f => f.FieldType == "relation")
                 .Select(f => new DbField { Id = f.Id, CollectionId = f.CollectionId, ConfigJson = f.ConfigJson, FieldType = "relation" })
                 .ToArray();

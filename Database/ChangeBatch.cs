@@ -18,17 +18,35 @@ public sealed class ChangeBatch
     /// колонки таблицы перестраиваются; иначе достаточно обновить строки и события.</param>
     /// <param name="Remote">В пачке только чужие правки (поллер): своих среди них нет.</param>
     public sealed record Entry(string DbPath, IReadOnlySet<string> Types, long Stamp, bool Structural,
-                               bool Remote = false, bool HasRemote = false);
+                               bool Remote = false, bool HasRemote = false)
+    {
+        internal IReadOnlySet<int>? EditedRecords { get; init; }
+    }
 
     private sealed class Bucket
     {
         public readonly HashSet<string> Types = [];
+        public HashSet<int>? EditedRecords = [];
         public long Stamp;
         public bool Local, HasRemote;
     }
 
     private readonly Dictionary<string, Bucket> _byDb = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
+    private long _first, _last;
+
+    // Один сигнал диспетчеру на пачку. По окончании паузы достаточно сравнить
+    // две отметки. Непрерывный поток правок не откладывает чужие изменения навсегда.
+    internal TimeSpan? RefreshDelay(long now)
+    {
+        lock (_gate)
+        {
+            if (_byDb.Count == 0) return null;
+            var quiet = 300 - System.Diagnostics.Stopwatch.GetElapsedTime(_last, now).TotalMilliseconds;
+            var limit = 1500 - System.Diagnostics.Stopwatch.GetElapsedTime(_first, now).TotalMilliseconds;
+            return TimeSpan.FromMilliseconds(Math.Clamp(Math.Min(quiet, limit), 0, 300));
+        }
+    }
 
     /// <summary>Есть ли что выдать (без опустошения).</summary>
     public bool IsEmpty
@@ -46,12 +64,28 @@ public sealed class ChangeBatch
         lock (_gate)
         {
             var wasEmpty = _byDb.Count == 0;
+            _first = wasEmpty ? stamp : Math.Min(_first, stamp);
+            _last = wasEmpty ? stamp : Math.Max(_last, stamp);
             if (!_byDb.TryGetValue(dbPath, out var bucket))
                 _byDb[dbPath] = bucket = new Bucket();
 
             bucket.Local |= !remote;
             bucket.HasRemote |= remote;
-            foreach (var c in changes) bucket.Types.Add(c.TargetType);
+            foreach (var c in changes)
+            {
+                bucket.Types.Add(c.TargetType);
+                if (bucket.EditedRecords is not { } records) continue;
+                // Отсутствие номера свойства может означать перемещение или изменение
+                // состава коллекции. Узкий путь только для известных правок ячеек.
+                if (!remote || c is not { Action: "update", TargetType: "record" or "records",
+                        Scope: { Origin: null, Field: not null, Rows: { Length: > 0 } rows } })
+                {
+                    bucket.EditedRecords = null;
+                    continue;
+                }
+                records.UnionWith(rows);
+                if (records.Count > ChangeScope.Limit) bucket.EditedRecords = null;
+            }
             if (stamp > bucket.Stamp) bucket.Stamp = stamp;
             return wasEmpty;
         }
@@ -64,7 +98,8 @@ public sealed class ChangeBatch
         {
             var list = new List<Entry>(_byDb.Count);
             foreach (var (path, b) in _byDb)
-                list.Add(new Entry(path, b.Types, b.Stamp, b.Types.Any(ChangeBus.IsStructural), Remote: !b.Local, HasRemote: b.HasRemote));
+                list.Add(new Entry(path, b.Types, b.Stamp, b.Types.Any(ChangeBus.IsStructural), Remote: !b.Local, HasRemote: b.HasRemote)
+                    { EditedRecords = b.EditedRecords is { Count: > 0 } ? b.EditedRecords : null });
             _byDb.Clear();
             return list;
         }

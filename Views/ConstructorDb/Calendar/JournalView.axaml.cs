@@ -231,6 +231,7 @@ public partial class JournalView : UserControl
 
         if (fresh)
         {
+            _list?.Cancel();
             _list = null;
             LoadingHint.IsVisible = false;
             RowsList.IsHitTestVisible = false;
@@ -288,28 +289,32 @@ public partial class JournalView : UserControl
     private async Task LoadCountsThenBuildAsync(
         int gen, List<(int dbId, ConstructorRepository repo, ISet<int>? active)> dbs, string key,
         bool fresh, CalendarRecord? anchorRecord, double oldOffset,
-        HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection, bool toToday = false)
+        HashSet<(int DbId, int RecId, int FieldId)>? preserveSelection, bool toToday = false,
+        SectionRead.Batch? recovery = null)
     {
+        var batch = recovery ?? new SectionRead.Batch();
         var rangeStart = JournalVirtualList.RangeStart;
         var rangeEnd   = JournalVirtualList.RangeEnd;
         JournalVirtualList list;
         try
         {
-            if (_countsCache is null || _countsKey != key)
+            var available = _countsKey == key ? _countsCache : null;
+            if (available is null)
             {
                 using var slow = Logging.Diag.Measure("счетчики журнала календаря", Logging.Diag.UiOpen, $"баз {dbs.Count}");
-                var counts = await Task.WhenAll(dbs.Select(d => d.active is { Count: 0 }
-                    ? Task.FromResult(new List<(string Day, int Count)>())
-                    : d.repo.LoadCalendarDayCountsAsync(rangeStart, rangeEnd, d.active)));
+                var counts = await Task.WhenAll(dbs.Select(async d => d.active is { Count: 0 }
+                    ? new List<(string Day, int Count)>()
+                    : await batch.ReadAsync(d.repo, $"База {d.dbId}", "дни",
+                        () => d.repo.LoadCalendarDayCountsAsync(rangeStart, rangeEnd, d.active)) ?? []));
                 if (gen != _loadGeneration) { slow.Discard(); return; }
-                _countsCache = counts.Select(l => l.ToDictionary(t => t.Day, t => t.Count)).ToList();
-                _countsKey   = key;
+                available = counts.Select(l => l.ToDictionary(t => t.Day, t => t.Count)).ToList();
+                if (!batch.Missed) { _countsCache = available; _countsKey = key; }
             }
-            var shaped = _countsCache.Select(m => m.Select(kv => (kv.Key, kv.Value)).ToList()).ToList();
-            var sizes = _countsCache.Select(m => m.Values.Sum()).ToArray();
+            var shaped = available.Select(m => m.Select(kv => (kv.Key, kv.Value)).ToList()).ToList();
+            var sizes = available.Select(m => m.Values.Sum()).ToArray();
             var total = sizes.Sum();
             List<CalendarRecord> rows = total is > 0 and <= JournalVirtualList.MemCap
-                ? await CalendarDayPager.ReadWindowAsync(dbs, rangeStart, rangeEnd, total, sizes) : [];
+                ? await CalendarDayPager.ReadWindowAsync(dbs, rangeStart, rangeEnd, total, sizes, batch) : [];
             if (gen != _loadGeneration) return;
             list = new JournalVirtualList(dbs, shaped, preserveSelection, rows);
         }
@@ -326,11 +331,14 @@ public partial class JournalView : UserControl
             return;
         }
         if (gen != _loadGeneration) return;
+        _list?.Cancel();
         _list = list;
         RowsList.IsHitTestVisible = true;
         RowsList.ItemsSource  = list;
         LoadingHint.IsVisible = false;
         ApplyPosition(gen, list, fresh || toToday, anchorRecord, oldOffset);
+        if (await batch.RetryAsync(() => gen == _loadGeneration && IsEffectivelyVisible))
+            await LoadCountsThenBuildAsync(gen, dbs, key, false, null, _scroll.Offset.Y, preserveSelection, recovery: batch);
     }
 
     // Позиция после подмены списка (после отрисовки — нужен Extent): свежая загрузка и переход в
@@ -577,6 +585,7 @@ public partial class JournalRow : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsEvent))]
     private bool _isLoadingPlaceholder;
+    [ObservableProperty] private string _loadingText = "Загрузка…";
 
     public bool IsEvent => !IsHeader && !IsHint && !IsLoadingPlaceholder;
 

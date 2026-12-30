@@ -136,9 +136,14 @@ public partial class ConstructorRepository
                 if (pending.Count > 0 && !Flush()) return;
             }
         }
-        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+        // Cancel у драйвера PostgreSQL может выдать OperationCanceledException с
+        // собственным токеном. Для Task.Run это Faulted, пока не передан токен поиска.
+        // Внешние отмены и настоящие ошибки чтения должны по-прежнему попасть в журнал.
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is
+            (OperationCanceledException or SqliteException { SqliteErrorCode: 9 }
+             or Npgsql.PostgresException { SqlState: "57014" }))
         {
-            throw new OperationCanceledException(ct);
+            throw new OperationCanceledException("Поиск отменен.", ex, ct);
         }
         finally
         {

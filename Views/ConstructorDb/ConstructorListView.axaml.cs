@@ -53,6 +53,9 @@ public partial class ConstructorListView : UserControl
     private bool _counted;   // _total — точное число записей, а не оценка
     private int _columns = 1;   // карточек в ряду
     private CancellationTokenSource? _request;
+    private bool _attached;
+    private long? _lastJump;
+    private IDisposable? _scrollWait;
     private readonly OpeningTimer _openingTimer = new();
     private object? _retry;   // назначенный повтор; снимается любым новым чтением
     private readonly Dictionary<int, (int Position, int Id)> _cursors = [];
@@ -76,13 +79,37 @@ public partial class ConstructorListView : UserControl
             if (e.ViewportDelta.X != 0 && _mode == CollectionViewLayout.Cards) Relayout();
             if (e.ViewportDelta.X != 0) UpdateRowScroll();
             ShowVisible();
+            TrackJump(e.OffsetDelta.Y);
             UpdateWindow();
             RecordsPanel.InvalidateLines();
         };
         RowScrollBar.ValueChanged += (_, e) => ShiftRows(e.NewValue);
         // Колесо с Shift и горизонтальная прокрутка тачпада листают свойства «Списка».
         ListScroll.AddHandler(PointerWheelChangedEvent, OnRowWheel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        ConstructorSettings.Changed += () => Dispatcher.UIThread.Post(OnSettingsChanged);
+    }
+
+    // Статическое событие удерживало закрытое окно со всеми его строками.
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _attached = true;
+        ConstructorSettings.Changed += QueueSettings;
+        OnSettingsChanged();
+        UpdateWindow();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        ConstructorSettings.Changed -= QueueSettings;
+        _attached = false;
+        StopScrollWait();
+        _lastJump = null;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void QueueSettings()
+    {
+        Dispatcher.UIThread.Post(OnSettingsChanged);
     }
 
     /// <summary>Показанный вид: <see cref="CollectionViewLayout.List"/> или <see cref="CollectionViewLayout.Cards"/>.</summary>
@@ -197,6 +224,8 @@ public partial class ConstructorListView : UserControl
     public void Clear()
     {
         _openingTimer.Cancel();
+        StopScrollWait();
+        _lastJump = null;
         _request?.Cancel();
         _request = null;
         _pendingShow = null;
@@ -233,7 +262,7 @@ public partial class ConstructorListView : UserControl
     internal (int Start, int End, int Total, double Pitch, int Columns, IReadOnlyList<string> Shown, bool Busy, int Created,
               int Visible, int Loading, int Blank) Probe =>
         (_start, _end, _total, Pitch, PerLine, _plan is { Provisional: false } p ? p.Shown.Select(f => f.Field.Name).ToList() : [],
-         _request is not null, _pool.Count, _pool.Count(v => v.Root.IsVisible), _pool.Count(v => v.Root.IsVisible && v.Id == 0),
+         _request is not null || _scrollWait is not null, _pool.Count, _pool.Count(v => v.Root.IsVisible), _pool.Count(v => v.Root.IsVisible && v.Id == 0),
          BlankOnScreen());
 
     // Места на экране, где не стоит ни запись, ни «Загрузка…».
@@ -327,9 +356,33 @@ public partial class ConstructorListView : UserControl
         return firstRecord >= start && (endRecord <= end || end >= _total);
     }
 
+    // Одиночный переход и обычное колесо загружают окно сразу. При перемещении
+    // ползунка на несколько экранов подряд не читаем уже пройденные страницы.
+    private void TrackJump(double delta)
+    {
+        if (_plan is null || _total == 0 || ListScroll.Viewport.Height <= 0 ||
+            Math.Abs(delta) < ListScroll.Viewport.Height) return;
+        var now = Environment.TickCount64;
+        var previous = _lastJump;
+        _lastJump = now;
+        StopScrollWait();
+        if (previous is null || now - previous > 100 || Covers(_start, _end)) return;
+        _scrollWait = DispatcherTimer.RunOnce(() =>
+        {
+            _scrollWait = null;
+            UpdateWindow();
+        }, TimeSpan.FromMilliseconds(50));
+    }
+
+    private void StopScrollWait()
+    {
+        _scrollWait?.Dispose();
+        _scrollWait = null;
+    }
+
     private void UpdateWindow()
     {
-        if (_repository is null || _plan is null || _total == 0 || _request is not null) return;
+        if (_repository is null || _plan is null || _total == 0 || _request is not null || _scrollWait is not null) return;
         if (Covers(_start, _end)) return;
         var first = FirstVisibleLine;
         var startLine = Math.Clamp(first - BufferLines, 0, Math.Max(0, TotalLines - WindowLines));
@@ -348,7 +401,7 @@ public partial class ConstructorListView : UserControl
 
     private void OnSettingsChanged()
     {
-        if (_repository is null || _structure is null || _plan is null) return;
+        if (!_attached || _repository is null || _structure is null || _plan is null) return;
         var options = ViewOptions.Current(_mode);
         if (options == _plan.Options) return;
         var first = FirstVisibleLine * PerLine;
@@ -365,7 +418,7 @@ public partial class ConstructorListView : UserControl
         var top = ListScroll.Offset.Y - TopPad;
         var first = Math.Max(0, (int)Math.Floor(top / Pitch + 0.01)) * per;
         var last = Math.Min(_total, (int)Math.Floor((top + ListScroll.Viewport.Height) / Pitch - 0.01 + 1) * per);
-        SetRange(_total == 0 ? TableViewportRange.Empty : TableViewportRange.Of(first + 1, last, _total));
+        SetRange(TableViewportRange.Of(first + 1, last, _total) with { Pending = !_counted });
     }
 
     /// <summary>Видимые записи сейчас — для нижней панели при смене вида.</summary>
@@ -414,6 +467,7 @@ public partial class ConstructorListView : UserControl
                                        int attempt = 0)
     {
         if (_repository is not { } source) return;
+        StopScrollWait();
         _retry = null;
         _request?.Cancel();
         var collection = _collectionId;
@@ -433,9 +487,15 @@ public partial class ConstructorListView : UserControl
             ReferenceEquals(_repository, source) && collection == _collectionId && source.CanReadRelationCollection(collection);
         try
         {
+            if (source.UsesQueuedCellEdits)
+                await SharedCellEdits.BeforeRead(source, collection).WaitAsync(token);
             var page = await source.RelationWorkAsync(reader =>
             {
                 reader.Permissions?.Demand(PermAction.ViewCollection, collection);
+                // Первая страница и заголовок читаются параллельно. Незавершенную копию
+                // нельзя показывать и в том случае, если страница опередила заголовок.
+                if (structure is null && reader.GetCollection(collection) is null)
+                    throw new PermissionDeniedException(PermAction.ViewCollection);
                 var known = structure ?? ViewStructure.Read(reader, collection, fields);
                 var plan = ViewPlan.For(known, options);
                 var rows = start == 0 || hasCursor
@@ -716,32 +776,37 @@ public partial class ConstructorListView : UserControl
 
         public void Show(PreparedRow row, int index, ConstructorListView owner)
         {
-            if (_loading || !ReferenceEquals(row, _row) || index != Index)
-            {
-                _loading = false;
-                _row = row;
-                Index = index;
-                Id = row.Id;
-                Root.Tag = row.Id;
-                ViewWindowPanel.SetIndex(Root, index);
-                Fill(row, index);
-            }
+            // Цвет и выделение меняются через Restyle. У строк, оставшихся на
+            // экране, прокрутка на один шаг не должна заново задавать все кисти.
+            if (ReferenceEquals(row, _row) && index == Index) return;
+            _loading = false;
+            _row = row;
+            Index = index;
+            Id = row.Id;
+            Root.Tag = row.Id;
+            ViewWindowPanel.SetIndex(Root, index);
+            Fill(row, index);
             Mark(owner);
             Root.IsVisible = true;
         }
 
         public void ShowLoading(int index, ConstructorListView owner)
         {
-            if (!_loading || index != Index)
+            if (_loading && index == Index) return;
+            ViewWindowPanel.SetIndex(Root, index);
+            // Когда ползунок перемещается через много экранов, у заполнителя
+            // меняется лишь номер (и чередование цвета у строк списка).
+            if (_loading && (owner.Cards || index % 2 == Index % 2))
             {
-                _loading = true;
-                _row = null;
                 Index = index;
-                Id = 0;
-                Root.Tag = null;
-                ViewWindowPanel.SetIndex(Root, index);
-                FillLoading(index);
+                return;
             }
+            _loading = true;
+            _row = null;
+            Index = index;
+            Id = 0;
+            Root.Tag = null;
+            FillLoading(index);
             Mark(owner);
             Root.IsVisible = true;
         }
@@ -831,6 +896,8 @@ public partial class ConstructorListView : UserControl
 
         public void SetCells(IReadOnlyList<ViewLook> looks, IReadOnlyList<double> widths)
         {
+            // Новые ячейки нужно заполнить, даже если номер записи совпал.
+            Hide();
             _cells = looks.Select(l => new CellView(l, null)).ToArray();
             ((ViewRowPanel)Root.Child!).SetCells(_cells.Select(c => c.Root), widths);
         }

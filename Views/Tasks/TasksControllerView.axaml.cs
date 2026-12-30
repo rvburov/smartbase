@@ -306,10 +306,10 @@ public partial class TasksControllerView : UserControl
                                                         Avalonia.Threading.DispatcherPriority.Background);
     }
 
-    private async Task LoadAsync(bool quiet, IReadOnlySet<int>? changed)
+    private async Task LoadAsync(bool quiet, IReadOnlySet<int>? changed, SectionRead.Batch? recovery = null)
     {
         _loadsRunning++;
-        try { await LoadCoreAsync(quiet, changed); }
+        try { await LoadCoreAsync(quiet, changed, recovery ?? new()); }
         finally
         {
             _loadsRunning--;
@@ -351,7 +351,7 @@ public partial class TasksControllerView : UserControl
         }
     }
 
-    private async Task LoadCoreAsync(bool quiet, IReadOnlySet<int>? changed)
+    private async Task LoadCoreAsync(bool quiet, IReadOnlySet<int>? changed, SectionRead.Batch batch)
     {
         _snapshotComplete = false;
         DataStamp = ChangeBus.Now();
@@ -369,7 +369,7 @@ public partial class TasksControllerView : UserControl
         var oldOffset = TaskList.ScrollOffset;
         // Порог медленности: чтение раздела по всем допущенным базам дольше Diag.UiOpen — в журнал.
         using var slow = Logging.Diag.Measure("загрузка раздела «Задачи»", Logging.Diag.UiOpen, $"баз {_dbs.Count}");
-        var work      = LoadAllAsync(gen, changed);
+        var work      = LoadAllAsync(gen, changed, batch);
 
         if (!quiet)
         {
@@ -411,6 +411,21 @@ public partial class TasksControllerView : UserControl
         // Список подменен целиком, а значит прокрутка уехала в начало. При тихом обновлении
         // возвращаем ее: правка задачи в середине длинного списка не должна выбрасывать наверх.
         if (quiet) TaskList.RestoreScroll(oldOffset);
+        if (batch.Missed) _ = RecoverSourcesAsync(gen, changed, batch);
+    }
+
+    private bool CurrentSection(bool same)
+    {
+        if (!same) return false;
+        if (IsVisible) return true;
+        _loadDeferred = true;
+        return false;
+    }
+
+    private async Task RecoverSourcesAsync(long gen, IReadOnlySet<int>? changed, SectionRead.Batch batch)
+    {
+        if (await batch.RetryAsync(() => CurrentSection(gen == _gen)))
+            await LoadAsync(quiet: true, changed, batch);
     }
 
     // Размеры коллекций читаются ВСЕГДА (счет по индексам — дешево), а сплошной прочит карточек
@@ -421,18 +436,18 @@ public partial class TasksControllerView : UserControl
     private async Task<(List<TaskRecord> Tasks,
                         Dictionary<(int DbId, int ColId), ConstructorRepository.TaskCollectionStats> Stats,
                         bool TasksRead)>
-        LoadAllAsync(long gen, IReadOnlySet<int>? changed)
+        LoadAllAsync(long gen, IReadOnlySet<int>? changed, SectionRead.Batch batch)
     {
         var databases = _dbs.Select(d =>
             (d.DbId, d.Name, d.Repo, Active: _activeByDb?.GetValueOrDefault(d.DbId)?.ToHashSet())).ToList();
         bool Read(int id) => changed is null || changed.Contains(id);
         var perDb = await Task.WhenAll(databases.Where(d => Read(d.DbId)).Select(async d =>
-            (d.DbId, Data: await SectionRead.RunAsync(d.Repo, d.Name, () =>
+            (d.DbId, Data: await batch.ReadAsync(d.Repo, d.Name, "метаданные", () =>
                 SectionRead.Isolated(d.Repo, repo =>
                 {
                     var all = repo.GetAllCollections();
                     return new TaskMetadata(all.Where(c => c.Id is int id && repo.CanView(id)).ToList(),
-                        repo.GetTaskStages(d.Active), repo.GetUserOptions(), repo.GetTaskCollectionStats(d.Active),
+                        repo.GetTaskStages(d.Active), repo.GetUserOptions(), repo.GetTaskPageStats(d.Active),
                         EmptyDatabase: all.Count == 0);
                 })))));
         if (gen != _gen) throw new OperationCanceledException();
@@ -452,7 +467,7 @@ public partial class TasksControllerView : UserControl
             // При переходе с виртуального списка обратно к обычному старых карточек нет.
             var cards = await Task.WhenAll(databases.Where(d => metadata.ContainsKey(d.DbId) &&
                 (_loadedStale || Read(d.DbId))).Select(async d =>
-                (d.DbId, Part: await SectionRead.RunAsync(d.Repo, d.Name,
+                (d.DbId, Part: await batch.ReadAsync(d.Repo, d.Name, "карточки",
                     () => d.Repo.LoadTasksAsync(d.Active, TaskLoadCap)))));
             if (gen != _gen) throw new OperationCanceledException();
             var previousRows = changed is null ? null : _loaded.ToLookup(t => t.DbId);
@@ -614,8 +629,9 @@ public partial class TasksControllerView : UserControl
         _ = RefreshFilterCountsFromDbAsync(++_countGen, now, me);
     }
 
-    private async Task RefreshFilterCountsFromDbAsync(long gen, DateTime now, string me)
+    private async Task RefreshFilterCountsFromDbAsync(long gen, DateTime now, string me, SectionRead.Batch? recovery = null)
     {
+        var batch = recovery ?? new SectionRead.Batch();
         var filters = Filters;
         var totals  = filters.ToDictionary(f => f, _ => 0);
         // Считать точнее потолка пилюли незачем: на единицу больше — уже «999+».
@@ -629,7 +645,7 @@ public partial class TasksControllerView : UserControl
             var meVariants = MeVariants(d.DbId, me);
             var views      = filters.Select(f => ViewFor(f, meVariants, now)).ToList();
             return byCol.Count == 0 ? Task.FromResult<Dictionary<string, int>?>(null)
-                : SectionRead.RunAsync(d.Repo, d.Name, () => d.Repo.CountTaskViewsAsync(byCol, views, cap));
+                : batch.ReadAsync(d.Repo, d.Name, "фильтры", () => d.Repo.CountTaskViewsAsync(byCol, views, cap));
         }).ToArray();
         foreach (var part in await Task.WhenAll(jobs))
         {
@@ -640,7 +656,13 @@ public partial class TasksControllerView : UserControl
         }
 
         if (gen != _countGen) return;
-        NavbarControl.SetFilterCounts(totals, _filter);
+        slow.Dispose();
+        if (await batch.RetryAsync(() => CurrentSection(gen == _countGen)))
+        {
+            await RefreshFilterCountsFromDbAsync(gen, now, me, batch);
+            return;
+        }
+        if (gen == _countGen && !batch.Missed) NavbarControl.SetFilterCounts(totals, _filter);
     }
 
     // Размеры коллекций одной базы — репозиторий знает только свои id.
@@ -683,8 +705,9 @@ public partial class TasksControllerView : UserControl
     // список дочитает сам. Для вида «Все задачи» размеры уже известны из общего счета коллекций,
     // и запросов не будет вовсе; фильтры требуют по запросу на коллекцию — они идут
     // фоном, а прежний список все это время остается на экране.
-    private async Task ShowVirtualAsync(long gen, DateTime now)
+    private async Task ShowVirtualAsync(long gen, DateTime now, SectionRead.Batch? recovery = null)
     {
+        var batch = recovery ?? new SectionRead.Batch();
         var me      = CurrentUser.DisplayName;
         var entries = new List<(int Order, TaskVirtualList.Entry Entry)>();
         // Порог медленности: размеры групп вида (фильтр) — человек ждет список.
@@ -695,7 +718,7 @@ public partial class TasksControllerView : UserControl
         {
             var byCol = StatsOfDb(d.DbId);
             var view = ViewFor(_filter, MeVariants(d.DbId, me), now);
-            var work = byCol.Count == 0 ? null : SectionRead.RunAsync(d.Repo, d.Name,
+            var work = byCol.Count == 0 ? null : batch.ReadAsync(d.Repo, d.Name, "группы",
                 () => d.Repo.CountTaskViewAsync(byCol, view));
             return (d.DbId, d.Repo, byCol, view, work);
         }).ToList();
@@ -730,7 +753,13 @@ public partial class TasksControllerView : UserControl
         }
 
         if (gen != _viewGen) return;
-        TaskList.SetVirtual([.. entries.OrderBy(x => x.Order).Select(x => x.Entry)], NoTasksHint());
+        var offset = TaskList.ScrollOffset;
+        TaskList.SetVirtual([.. entries.OrderBy(x => x.Order).Select(x => x.Entry)],
+                            batch.Missed ? "Часть баз пока недоступна" : NoTasksHint());
+        if (recovery is not null) TaskList.RestoreScroll(offset);
+        slow.Dispose();
+        if (await batch.RetryAsync(() => CurrentSection(gen == _viewGen)))
+            await ShowVirtualAsync(gen, now, batch);
     }
 
     private string NameOfDb(int dbId)
@@ -741,6 +770,7 @@ public partial class TasksControllerView : UserControl
 
     private string NoTasksHint()
     {
+        if (!_snapshotComplete && _dbs.Count > 0) return "Часть баз пока недоступна";
         if (_filter != TaskFilter.All) return $"Нет задач: {_filter.Label.ToLowerInvariant()}";
         var noneChecked = _activeByDb is not null && _activeByDb.Count > 0 &&
                           _activeByDb.Values.All(ids => ids.Count == 0);
@@ -862,14 +892,21 @@ public partial class TasksControllerView : UserControl
         catch (InvalidOperationException ex) { TaskList.ShowError(ex.Message); return false; }
     }
 
-    // На время массовой записи блокируем повторное выполнение операции.
-    private async Task RunBulkAsync(string dbPath, Action work)
+    private async Task RunBulkAsync(string title, IReadOnlyList<TaskRecord> tasks, string dbPath,
+        Action<Core.HeavyWorkQueue.BatchProgress> work)
     {
-        LoadingOverlay.IsVisible = true;
-        try { await Task.Run(work); }
+        try
+        {
+            await SectionBatch.RunAsync(title, _dbs, tasks.Where(t => t.Id.HasValue)
+                .Select(t => (t.DbId, t.CollectionName)), (_, p) => work(p));
+        }
         catch (Exception ex) when (DbErrors.Handle(ex, dbPath)) { }
         catch (InvalidOperationException ex) { TaskList.ShowError(ex.Message); }
-        finally { LoadingOverlay.IsVisible = false; }
+    }
+
+    private sealed class TaskProgress(Action<int> report) : IProgress<int>
+    {
+        public void Report(int value) => report(value);
     }
 
     private async Task DeleteTasksWithConfirm(IReadOnlyList<TaskRecord> tasks)
@@ -909,9 +946,15 @@ public partial class TasksControllerView : UserControl
                 if (!TryWrite(repo, () => repo.DeleteCalendarRecords(ids))) break;
         }
         else
-            await RunBulkAsync(byDb[0].Repo.DbPath, () =>
+            await RunBulkAsync("Удаление задач", tasks, byDb[0].Repo.DbPath, progress =>
             {
-                foreach (var (repo, ids) in byDb) repo.DeleteRecordsIsolated(ids);
+                long done = 0;
+                foreach (var (repo, ids) in byDb)
+                {
+                    var basis = done;
+                    repo.DeleteRecordsIsolated(ids, new TaskProgress(v => progress.Report((basis + v, targets.Count))));
+                    done += ids.Count;
+                }
             });
 
         CollectionsMayHaveChanged?.Invoke(this, EventArgs.Empty);
@@ -945,10 +988,16 @@ public partial class TasksControllerView : UserControl
         if (groups.Count == 0) return;
 
         if (targets.Count > SmallOpCap && groups.All(g => g.ColId is not null))
-            await RunBulkAsync(groups[0].Repo.DbPath, () =>
+            await RunBulkAsync("Дублирование задач", tasks, groups[0].Repo.DbPath, progress =>
             {
+                long done = 0;
                 foreach (var (repo, colId, ids) in groups)
-                    repo.DuplicateRecordsIsolated(colId!.Value, ids);
+                {
+                    var basis = done;
+                    repo.DuplicateRecordsIsolated(colId!.Value, ids,
+                        new TaskProgress(v => progress.Report((basis + v, targets.Count))));
+                    done += ids.Count;
+                }
             });
         else
         {

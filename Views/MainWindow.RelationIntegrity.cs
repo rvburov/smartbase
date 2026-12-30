@@ -68,7 +68,9 @@ public partial class MainWindow
             foreach (var manager in mounted)
             {
                 token.ThrowIfCancellationRequested();
-                var report = await scan(manager.Constructor, token);
+                using var measure = Core.BackgroundMetrics.Catalog.Measure();
+                var report = await Core.BackgroundJobs.ObserveAsync(scan(manager.Constructor, token),
+                    "Проверка структуры связей", manager.Name);
                 if (_integrityClosed || token.IsCancellationRequested) return;
                 if (report is null) { _integrityNotices.Remove(manager.DbId); continue; }
                 if (report.Status != RelationIntegrityStatus.Completed) continue;
@@ -84,9 +86,9 @@ public partial class MainWindow
                     string.Join(";", report.Issues.Where(i => !i.IsInformational).Select(i => i.Key));
                 if (_integrityNotices.GetValueOrDefault(manager.DbId) == stamp) continue;
                 _integrityNotices[manager.DbId] = stamp;
-                Serilog.Log.Information("Проверка связей базы {DbId}: подтверждено {Confirmed}, не проверено {Unverified}",
+                Serilog.Log.Information("Структура связей базы {DbId}: подтверждено {Confirmed}, не проверено {Unverified}",
                     manager.DbId, report.ConfirmedIssues, report.UnverifiedIssues);
-                Notify($"Связи базы «{manager.Name}»: проблем — {report.ConfirmedIssues}, " +
+                Notify($"Структура связей базы «{manager.Name}»: проблем — {report.ConfirmedIssues}, " +
                        $"не проверено — {report.UnverifiedIssues}. Откройте «Настройки → Управление базой данных → Проверить связи».");
             }
         }

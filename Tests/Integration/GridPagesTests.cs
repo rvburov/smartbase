@@ -124,6 +124,70 @@ public sealed class GridPagesTests
         Assert.Equal(walked.Count, walked.Distinct().Count());
     }
 
+    [SkippableFact]
+    public async Task Leaving_a_page_releases_its_blocked_query_before_the_writer_finishes()
+    {
+        using var db = new MultiUserTestDatabase("postgres");
+        var collection = SampleData.AddCollection(db.Repo, "Дальняя страница").Id!.Value;
+        var record = SampleData.AddRecord(db.Repo, collection, "Строка");
+        var rows = new VirtualRowList(db.Repo, collection, [], knownCount: 100_000, countIsEstimate: true);
+        using var blocker = new Npgsql.NpgsqlConnection(db.Path);
+        using var observer = new Npgsql.NpgsqlConnection(db.Path);
+        await blocker.OpenAsync();
+        await observer.OpenAsync();
+        using var tx = blocker.BeginTransaction();
+        using (var command = new Npgsql.NpgsqlCommand("LOCK TABLE db_records IN ACCESS EXCLUSIVE MODE", blocker, tx))
+            command.ExecuteNonQuery();
+        using var readers = new Npgsql.NpgsqlCommand("""
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                AND query ILIKE '%db_records%' AND $1 = ANY(pg_blocking_pids(pid)))
+            """, observer);
+        readers.Parameters.AddWithValue(blocker.ProcessID);
+        async Task<bool> Observed(bool expected)
+        {
+            var since = System.Diagnostics.Stopwatch.StartNew();
+            while (since.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                if (await readers.ExecuteScalarAsync() is bool waiting && waiting == expected) return true;
+                await Task.Delay(30);
+            }
+            return false;
+        }
+        try
+        {
+            rows.EnsureRange(29_990, 30_010);
+            Assert.True(await Observed(true), "Читатель должен попасть под блокировку");
+            rows.StopLoading();
+            Assert.True(await Observed(false), "На сервере осталось чтение закрытой таблицы");
+            Assert.Equal(0, rows.PageRetries);
+        }
+        finally { rows.StopLoading(); tx.Rollback(); }
+        Assert.Equal(record.Id, Assert.Single(db.Repo.GetRecordsPage(collection, 0, 1)).Id);
+    }
+
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public async Task Cancelled_page_does_not_start_another_record_query_or_leak_cancellation(string profile)
+    {
+        using var db = new MultiUserTestDatabase(profile);
+        var id = SampleData.AddCollection(db.Repo, "Отмена").Id!.Value;
+        var record = SampleData.AddRecord(db.Repo, id, "Проверка");
+        using var stop = new CancellationTokenSource();
+        var fetched = false;
+        var reading = db.Repo.LoadVisiblePageAsync(id, reader =>
+        {
+            stop.Cancel();
+            var result = reader.GetRecordsPage(id, 0, 20);
+            fetched = true;
+            return new(result);
+        }, null, null, true, stop.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
+        Assert.False(fetched);
+        var data = await db.Repo.LoadPageAsync(id, r => new(r.GetRecordsPage(id, 0, 20)), null);
+        Assert.Equal(record.Id, Assert.Single(data.Page.Records).Id);
+    }
+
     [Fact]
     public void Tail_keyset_walk_is_table_order_and_includes_empty_string_values()
     {
@@ -554,6 +618,41 @@ public sealed class GridPagesTests
         Assert.Equal(view.Count - 1, sorted[view[^1]]);
     }
 
+    [SkippableTheory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    public async Task Many_row_heights_match_single_row_ranks_with_hidden_empty_and_equal_values(string provider)
+    {
+        using var db = new MultiUserTestDatabase(provider);
+        var repo = db.Repo;
+        int col = SampleData.AddCollection(repo, "С высотой").Id!.Value;
+        int text = SampleData.AddField(repo, col, "Порядок").Id!.Value;
+        var ids = new List<int>();
+        for (int i = 0; i < 26; i++)
+        {
+            int id = SampleData.AddRecord(repo, col, $"Запись {i}", 100 * (i + 1)).Id!.Value;
+            if (i % 4 > 0) repo.SetFieldValue(id, text, i % 3 == 0 ? "Москва" : "Омск");
+            ids.Add(id);
+        }
+        repo.SaveRecordDisplay(col, [(ids[2], false, 0), (ids[4], false, 0)]);
+        ids.Add(524288);
+        foreach (bool hidden in new[] { false, true })
+        {
+            int head = repo.CountNonEmptyValues(col, text, hidden);
+            foreach (var sort in new int?[] { null, text })
+            foreach (bool asc in new[] { false, true })
+            {
+                var ranked = await repo.RankRecordsAsync(col, ids, hidden, sort, asc);
+                foreach (var id in ids)
+                {
+                    var single = sort is null ? repo.RankInTableOrder(col, id, hidden)
+                        : repo.RankInSortedView(col, text, asc, hidden, id, head);
+                    Assert.Equal(single, ranked.TryGetValue(id, out var index) ? index : (int?)null);
+                }
+            }
+        }
+    }
+
     [Fact]
     public async Task Grid_reads_never_query_the_callers_context()
     {
@@ -590,6 +689,109 @@ public sealed class GridPagesTests
         var actual = await repo.GetFilteredRecordIdsAsync(col, new Dictionary<string, HashSet<string>>(), true,
             TableRowVm.TitleKey, asc, "text", default);
         Assert.Equal(asc ? new[] { c, b, a, empty } : new[] { b, a, c, empty }, actual);
+    }
+
+    [Fact]
+    public void Dropping_rows_releases_links_and_only_the_column_window_is_primed()
+    {
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        int clients = SampleData.AddCollection(repo, "Клиенты").Id!.Value;
+        int client = SampleData.AddRecord(repo, clients, "Клиент").Id!.Value;
+        int col = SampleData.AddCollection(repo, "Заказы").Id!.Value;
+        int Link(string name)
+        {
+            var field = SampleData.AddField(repo, col, name, "relation");
+            field.ConfigJson = new RelationConfig(clients, true).ToConfigJson();
+            repo.UpdateField(field);
+            return field.Id!.Value;
+        }
+        var shown = Link("Клиент");
+        var other = Link("Поставщик");
+        int first = SampleData.AddRecord(repo, col, "Первый", 10).Id!.Value;
+        int second = SampleData.AddRecord(repo, col, "Второй", 20).Id!.Value;
+        repo.SetLinkEdges(shown, first, [new RelationTarget(0, client)]);
+        repo.SetLinkEdges(shown, second, [new RelationTarget(0, client)]);
+        var cache = new RelationLinksCache();
+        var rows = new VirtualRowList(repo, col, repo.GetFields(col), relLinks: cache, knownCount: 2);
+        rows.SetFieldWindow([shown]);
+        rows.RefreshStructural(2, estimate: false);
+        Assert.True(cache.TryGetTargets(shown, first, out var targets));
+        Assert.Equal(client, Assert.Single(targets).Target.RecordId);
+        Assert.True(cache.TryGet(shown, second, out _));
+        Assert.False(cache.TryGetTargets(other, first, out _));
+        // Правка заголовка и обновление одной связи не подгружают скрытое поле.
+        rows.RefreshRecord(first);
+        rows.RefreshRelationTargets(client);
+        rows.RefreshLinks(first);
+        Assert.False(cache.TryGetTargets(other, first, out _));
+        Assert.False(cache.TryGetTargets(other, second, out _));
+        rows.SetFields(repo.GetFields(col).Where(f => f.Id != shown).ToList());
+        Assert.False(cache.TryGetTargets(shown, first, out _));
+        Assert.False(cache.TryGetTargets(shown, second, out _));
+        rows.SetFields(repo.GetFields(col));
+        Assert.True(cache.TryGetTargets(shown, first, out _));
+        rows.SetCount(1);
+        Assert.False(cache.TryGetTargets(shown, second, out _));
+        Assert.False(cache.TryGet(shown, second, out _));
+        Assert.True(cache.TryGetTargets(shown, first, out _));
+        rows.Reset();
+        Assert.False(cache.TryGetTargets(shown, first, out _));
+    }
+
+    [Fact]
+    public void Refreshing_rows_after_a_move_does_not_keep_the_removed_link_targets()
+    {
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        var col = SampleData.AddCollection(repo, "Заказы").Id!.Value;
+        var clients = SampleData.AddCollection(repo, "Клиенты").Id!.Value;
+        var field = SampleData.AddField(repo, col, "Заказчик", "relation");
+        field.ConfigJson = new RelationConfig(clients, true).ToConfigJson();
+        repo.UpdateField(field);
+        var fid = field.Id!.Value;
+        var first = SampleData.AddRecord(repo, col, "А", 10).Id!.Value;
+        var cache = new RelationLinksCache();
+        var rows = new VirtualRowList(repo, col, repo.GetFields(col), relLinks: cache, knownCount: 1);
+        rows.RefreshStructural(1, estimate: false);
+        Assert.True(cache.TryGetTargets(fid, first, out _));
+        var added = SampleData.AddRecord(repo, col, "Б", 1).Id!.Value;
+        rows.RefreshLoadedPages();
+        Assert.Equal(added, rows[0].RecordId);
+        Assert.False(cache.TryGetTargets(fid, first, out _));
+        Assert.True(cache.TryGetTargets(fid, added, out _));
+    }
+
+    [Fact]
+    public void Structural_refresh_preserves_captions_that_moved_to_an_earlier_page()
+    {
+        using var db = new TempDatabase();
+        var repo = db.Constructor;
+        int col = SampleData.AddCollection(repo, "Заказы").Id!.Value;
+        int clients = SampleData.AddCollection(repo, "Заказчики").Id!.Value;
+        int client = SampleData.AddRecord(repo, clients, "Цель").Id!.Value;
+        var field = SampleData.AddField(repo, col, "Заказчик", "relation");
+        field.ConfigJson = new RelationConfig(clients, true).ToConfigJson();
+        repo.UpdateField(field);
+        var fid = field.Id!.Value;
+        var count = RowPaging.PageSize + 1;
+        var records = SampleData.AddRecords(repo, col, count);
+        var last = records[^1].Id!.Value;
+        repo.SetLinkEdges(fid, last, [new RelationTarget(0, client)]);
+        var cache = new RelationLinksCache();
+        var rows = new VirtualRowList(repo, col, repo.GetFields(col), relLinks: cache, knownCount: count);
+        rows.RefreshStructural(count, estimate: false);
+        rows.EnsureRange(0, count - 1);
+        rows.StopLoading();
+        rows.RefreshStructural(count, estimate: false);
+        Assert.Equal(last, rows[count - 1].RecordId);
+        Assert.True(cache.TryGetTargets(fid, last, out _));
+
+        repo.DeleteRecord(records[0].Id!.Value);
+        rows.RefreshStructural(count - 1, estimate: false);
+        Assert.Equal(last, rows[count - 2].RecordId);
+        Assert.True(cache.TryGetTargets(fid, last, out var shown));
+        Assert.Equal("Цель", Assert.Single(shown).Display);
     }
 
     // Копирование и вставка (этап 3) читают диапазон строк синхронно из кеша страниц, а страницы

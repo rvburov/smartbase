@@ -205,8 +205,16 @@ public sealed class PgBulkWriteTests
             repo.SetFieldValue(r.Id!.Value, due.Id!.Value, "2026-09-01");
 
         var stats = repo.GetTaskCollectionStats();
-        Assert.NotEmpty(stats);
+        var id = col.Id!.Value;
+        Assert.Equal(recs.Min(r => r.Id!.Value), stats[id].FirstRecordId);
+        var pages = Assert.Single(repo.GetTaskPageStats(new HashSet<int> { id })).Value;
+        Assert.Equal(stats[id] with { FirstRecordId = 0 }, pages);
+        Assert.Equal((pages.Total, pages.Done), repo.CountTasksByCollection()[id]);
         var view   = new ConstructorRepository.TaskView("All", "", ["Тестов Тест"], new DateTime(2026, 9, 16));
+        Assert.Equal(recs.Take(3).Select(r => r.Id!.Value).Order(),
+            repo.GetTaskPageIds(id, pages, view, dated: true, 0, 20));
+        Assert.Equal(recs.Skip(3).Select(r => r.Id!.Value).Order(),
+            repo.GetTaskPageIds(id, pages, view, dated: false, 0, 20));
         var counts = repo.CountTaskViews(stats, [view], cap: 2);
         Assert.Equal(2, counts["All"]);   // задач 5, крышка 2 — счет уперся в крышку, а не упал
     }
